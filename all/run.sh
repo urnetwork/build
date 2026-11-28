@@ -26,8 +26,6 @@ umask 022
 # The all-release OFAC crypto-address refresh (refresh_crypto_sanctions) reads
 #            OFAC's public SDN list and needs no credentials. A failed download
 #            keeps the last committed list, and the release message says so.
-# (optional) ARIN_RELAY_GEOFEEDS=1 also pins the Apple Private Relay and
-#            Cloudflare egress geofeeds as reviewed VPN address lists
 # (optional) ARIN_PREVIOUS_DATABASE_FILE names the arin.mmdb the ARIN canary
 #            compares the new build against, instead of the database the
 #            $BUILD_ENV config selects now. Set it to the last good database
@@ -3492,9 +3490,8 @@ refresh_ip_databases () {
         return 1
     fi
     update_args+=(--subscriber-catalog "$subscriber_catalog")
-    if [ "${ARIN_RELAY_GEOFEEDS:-0}" = 1 ]; then
-        update_args+=(--relay-geofeeds)
-    fi
+    # The relay egress geofeeds and the Spamhaus DROP lists are pinned by
+    # every arindbctl update (server 2026-11-28); there is no flag to pass.
     local config_root="$WARP_HOME/config"
     local geoip_target="$config_root/all/mmdb/$WARP_VERSION"
     local arin_target="$config_root/all/arindb/$WARP_VERSION"
