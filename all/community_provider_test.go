@@ -309,22 +309,49 @@ func TestCommunityProviderReleaseStage(t *testing.T) {
 	harness := `
 release_build() { print -r -- "release_build $*" >> "$EVENTS"; return "${FAKE_BUILD:-0}"; }
 release_complete() { print -r -- "release_complete $*" >> "$EVENTS"; }
-release_image_publication_begin() { print -r -- "begin $*" >> "$EVENTS"; }
+release_image_publication_begin() {
+    local changes
+    changes=$(git -C "$BUILD_HOME" ls-files --others --exclude-standard) || return $?
+    if [[ -n "$changes" ]]; then
+        print -r -- "pinned source changed: $changes" >> "$EVENTS"
+        return 65
+    fi
+    print -r -- "begin $*" >> "$EVENTS"
+}
 release_image_publication_complete() { print -r -- "complete $*" >> "$EVENTS"; }
 release_image_receipt() { print -r -- "receipt $*" >> "$EVENTS"; }
 builder_message() { print -r -- "message $*" >> "$EVENTS"; }
-govulncheck() { print -r -- "govulncheck $*" >> "$EVENTS"; return "${FAKE_VULN:-0}"; }
+govulncheck() {
+    print -r -- "govulncheck $*" >> "$EVENTS"
+    print -r -- "Provider vulnerability scan result."
+    return "${FAKE_VULN:-0}"
+}
 warpctl() { print -r -- "warpctl $* PROVIDER_BINARIES=$PROVIDER_BINARIES pwd=$PWD" >> "$EVENTS"; return "${FAKE_WARPCTL:-0}"; }
 `
-	run := func(t *testing.T, env ...string) []string {
-		home := t.TempDir()
-		events := filepath.Join(home, "events")
-		writeCommunityExecutable(t, filepath.Join(home, "all", "community", "provider", "promote.sh"),
+	const version = "2026.11.19-1103608200"
+	run := func(t *testing.T, reportCount int, env ...string) []string {
+		t.Helper()
+		workspace := t.TempDir()
+		build := filepath.Join(workspace, "build")
+		events := filepath.Join(workspace, "events")
+		checkpoint := filepath.Join(workspace, ".release-checkpoints", version)
+		if err := os.MkdirAll(checkpoint, 0700); err != nil {
+			t.Fatal(err)
+		}
+		promote := filepath.Join("all", "community", "provider", "promote.sh")
+		writeCommunityExecutable(t, filepath.Join(build, promote),
 			"#!/bin/sh\necho \"promote $*\" >> \"$EVENTS\"\n")
+		for _, args := range [][]string{{"init", "--quiet"}, {"add", "--", promote}} {
+			git := exec.Command("git", args...)
+			git.Dir = build
+			if output, err := git.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, output)
+			}
+		}
 		command := exec.Command(zsh, "-c", harness+stage+"\nprint -r -- 'release continues' >> \"$EVENTS\"\n")
 		command.Env = append(os.Environ(),
-			"BUILD_HOME="+home, "WARP_HOME="+home, "EVENTS="+events,
-			"EXTERNAL_WARP_VERSION=2026.11.19-1103608200", "GO_MOD_SUFFIX=/v2026", "BUILD_ENV=main")
+			"BUILD_HOME="+build, "WARP_HOME="+workspace, "EVENTS="+events,
+			"EXTERNAL_WARP_VERSION="+version, "GO_MOD_SUFFIX=/v2026", "BUILD_ENV=main")
 		command.Env = append(command.Env, env...)
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("stage failed: %v\n%s", err, output)
@@ -333,9 +360,30 @@ warpctl() { print -r -- "warpctl $* PROVIDER_BINARIES=$PROVIDER_BINARIES pwd=$PW
 		if err != nil {
 			t.Fatal(err)
 		}
+		reports, err := filepath.Glob(filepath.Join(checkpoint, "govulncheck-community-provider-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reports) != reportCount {
+			t.Fatalf("found %d private scan reports, want %d\n%s", len(reports), reportCount, data)
+		}
+		for _, report := range reports {
+			info, err := os.Stat(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Fatalf("report permissions = %o, want 600", info.Mode().Perm())
+			}
+			contents, err := os.ReadFile(report)
+			if err != nil || string(contents) != "Provider vulnerability scan result.\n" {
+				t.Fatalf("report %s: %q, %v", report, contents, err)
+			}
+		}
 		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 		for i, line := range lines {
-			lines[i] = strings.ReplaceAll(line, home, "$BUILD_HOME")
+			line = strings.ReplaceAll(line, build, "$BUILD_HOME")
+			lines[i] = strings.ReplaceAll(line, workspace, "$WARP_HOME")
 		}
 		return lines
 	}
@@ -345,11 +393,11 @@ warpctl() { print -r -- "warpctl $* PROVIDER_BINARIES=$PROVIDER_BINARIES pwd=$PW
 			t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
-	receipt := "$BUILD_HOME/.release-checkpoints/2026.11.19-1103608200/image-community-provider.json"
+	receipt := "$WARP_HOME/.release-checkpoints/" + version + "/image-community-provider.json"
 	binaries := "$BUILD_HOME/sn/v2026/cli/miner/build"
 
 	t.Run("publishes and promotes", func(t *testing.T) {
-		expectEvents(t, run(t),
+		expectEvents(t, run(t, 2),
 			"release_build image-community-provider "+receipt,
 			"govulncheck -mode=binary "+binaries+"/linux/amd64/provider",
 			"govulncheck -mode=binary "+binaries+"/linux/arm64/provider",
@@ -364,7 +412,7 @@ warpctl() { print -r -- "warpctl $* PROVIDER_BINARIES=$PROVIDER_BINARIES pwd=$PW
 	})
 
 	t.Run("a resumed release promotes the retained image", func(t *testing.T) {
-		expectEvents(t, run(t, "FAKE_BUILD=1"),
+		expectEvents(t, run(t, 0, "FAKE_BUILD=1"),
 			"release_build image-community-provider "+receipt,
 			"receipt community-provider community-provider",
 			"promote 2026.11.19-1103608200",
@@ -373,7 +421,7 @@ warpctl() { print -r -- "warpctl $* PROVIDER_BINARIES=$PROVIDER_BINARIES pwd=$PW
 	})
 
 	t.Run("a govulncheck refusal records no publication and moves no tag", func(t *testing.T) {
-		got := run(t, "FAKE_VULN=3")
+		got := run(t, 1, "FAKE_VULN=3")
 		for _, line := range got {
 			if strings.HasPrefix(line, "begin ") || strings.HasPrefix(line, "warpctl ") || strings.HasPrefix(line, "promote ") {
 				t.Fatalf("refused binaries reached %q:\n%s", line, strings.Join(got, "\n"))
@@ -386,7 +434,7 @@ warpctl() { print -r -- "warpctl $* PROVIDER_BINARIES=$PROVIDER_BINARIES pwd=$PW
 	})
 
 	t.Run("a failed build moves no tag", func(t *testing.T) {
-		got := run(t, "FAKE_WARPCTL=1")
+		got := run(t, 2, "FAKE_WARPCTL=1")
 		for _, line := range got {
 			if strings.HasPrefix(line, "complete ") || strings.HasPrefix(line, "release_complete ") || strings.HasPrefix(line, "promote ") {
 				t.Fatalf("a failed build reached %q:\n%s", line, strings.Join(got, "\n"))
@@ -398,6 +446,6 @@ warpctl() { print -r -- "warpctl $* PROVIDER_BINARIES=$PROVIDER_BINARIES pwd=$PW
 	})
 
 	t.Run("only the main release publishes it", func(t *testing.T) {
-		expectEvents(t, run(t, "BUILD_ENV=beta"), "release continues")
+		expectEvents(t, run(t, 0, "BUILD_ENV=beta"), "release continues")
 	})
 }

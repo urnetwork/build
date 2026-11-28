@@ -3454,7 +3454,8 @@ community_provider_image () {
     local arch report
     if release_build image-community-provider "$receipt"; then
         for arch in amd64 arm64; do
-            report="$BUILD_HOME/.govulncheck-community-provider-$arch.txt"
+            # Keep each scan report in the private checkpoint, outside the sealed source.
+            report=$(mktemp "${receipt%/*}/govulncheck-community-provider-$arch.XXXXXXXX") || return $?
             if ! govulncheck -mode=binary "$binaries/linux/$arch/provider" > "$report" 2>&1; then
                 builder_message "warning: govulncheck rejected the linux/$arch provider for the community provider image:\n$(grep -E '^Vulnerability #|Found in:|Fixed in:' "$report")"
                 return 1
