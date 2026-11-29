@@ -694,8 +694,8 @@ git_push_with_rebase_retry () {
 
 # Publish one generated config commit without incorporating remote changes into
 # the sealed checkout. A temporary index combines disjoint paths on the remote;
-# the two-parent commit retains both histories. Never merge a competing version
-# directory, rewrite main, or retry more than once.
+# the two-parent commit retains both histories. Fail on concurrent changes to
+# generated paths and never rewrite main or retry more than once.
 git_push_generated_paths () (
     local generated_head generated_base remote_head integration_tree integration_head
     local temporary_index_dir='' generated_path
@@ -721,7 +721,7 @@ git_push_generated_paths () (
         print -u2 -- 'Generated config paths changed remotely; publication requires manual reconciliation'
         return 1
     fi
-    temporary_index_dir=$(mktemp -d "${TMPDIR:-/tmp}/ip-config-index.XXXXXXXX") || return $?
+    temporary_index_dir=$(mktemp -d "${TMPDIR:-/tmp}/release-config-index.XXXXXXXX") || return $?
     trap 'rm -rf -- "$temporary_index_dir"' EXIT
     # read-tree's default trivial merge leaves one-sided deletions unmerged,
     # even when the other tree equals the base. Resolve those unchanged-side
@@ -729,7 +729,7 @@ git_push_generated_paths () (
     GIT_INDEX_FILE="$temporary_index_dir/index" git read-tree -m --aggressive "$generated_base" "$remote_head" "$generated_head" || return $?
     integration_tree=$(GIT_INDEX_FILE="$temporary_index_dir/index" git write-tree) || return $?
     integration_head=$(git commit-tree "$integration_tree" -p "$remote_head" -p "$generated_head" \
-        -m 'Merge generated IP databases with concurrent config updates') || return $?
+        -m 'Merge generated release config with concurrent updates') || return $?
     git push origin "${integration_head}:refs/heads/main"
 )
 
@@ -3991,10 +3991,10 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
         URNETWORK_ROOT="$BUILD_HOME" ./build.sh write-config --config "$WARP_HOME/config/main/onboarding.yml")
     error_trap 'onboarding email templates export to Brevo'
     (cd $WARP_HOME/config &&
-        git add main/onboarding.yml &&
-        if ! git diff --cached --quiet; then
-            git commit -m "${EXTERNAL_WARP_VERSION} onboarding email templates" &&
-            git_push_with_rebase_retry
+        git add -- main/onboarding.yml &&
+        if ! git diff --cached --quiet -- main/onboarding.yml; then
+            git commit -m "${EXTERNAL_WARP_VERSION} onboarding email templates" -- main/onboarding.yml &&
+            git_push_generated_paths main/onboarding.yml
         fi)
     error_trap 'onboarding templates config push'
     release_transition onboarding
@@ -4012,10 +4012,10 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
             URNETWORK_ROOT="$BUILD_HOME" ./build.sh write-config --config "$WARP_HOME/config/main/reengagement.yml")
         error_trap 're-engagement email templates export to Brevo'
         (cd $WARP_HOME/config &&
-            git add main/reengagement.yml &&
-            if ! git diff --cached --quiet; then
-                git commit -m "${EXTERNAL_WARP_VERSION} re-engagement email templates" &&
-                git_push_with_rebase_retry
+            git add -- main/reengagement.yml &&
+            if ! git diff --cached --quiet -- main/reengagement.yml; then
+                git commit -m "${EXTERNAL_WARP_VERSION} re-engagement email templates" -- main/reengagement.yml &&
+                git_push_generated_paths main/reengagement.yml
             fi)
         error_trap 're-engagement templates config push'
         release_transition reengagement
