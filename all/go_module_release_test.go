@@ -13,14 +13,19 @@ import (
 	"testing"
 )
 
+// A function of the release entrypoint: run.sh, or ip-databases.zsh, which
+// run.sh sources. Each name is defined exactly once across both.
 func runFunction(t *testing.T, name string) string {
 	t.Helper()
-	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	pattern := regexp.MustCompile(`(?ms)^` + regexp.QuoteMeta(name) + ` \(\) \{\n.*?^\}\n`)
-	matches := pattern.FindAllString(string(runData), -1)
+	matches := []string{}
+	for _, file := range []string{"run.sh", "ip-databases.zsh"} {
+		data, err := os.ReadFile(filepath.Join(rolloutRoot(t), file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches = append(matches, pattern.FindAllString(string(data), -1)...)
+	}
 	if len(matches) != 1 {
 		t.Fatalf("run.sh %s function count = %d, want 1", name, len(matches))
 	}

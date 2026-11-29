@@ -26,8 +26,9 @@ umask 022
 # The all-release OFAC crypto-address refresh (refresh_crypto_sanctions) reads
 #            OFAC's public SDN list and needs no credentials. A failed download
 #            keeps the last committed list, and the release message says so.
-# (optional) ARIN_RELAY_GEOFEEDS=1 also pins the Apple Private Relay and
-#            Cloudflare egress geofeeds as reviewed VPN address lists
+# (optional) BUILD_IP_DATABASES_ONLY=1 runs only the GeoLite2 and ARIN refresh
+#            after the source pulls, under its own version, and stops
+#            (ip-databases.zsh; the builder's daily network.ur.ipdb job).
 # (optional) ARIN_PREVIOUS_DATABASE_FILE names the arin.mmdb the ARIN canary
 #            compares the new build against, instead of the database the
 #            $BUILD_ENV config selects now. Set it to the last good database
@@ -497,6 +498,7 @@ if [ ! "$STAGE_SECONDS" ]; then
     export STAGE_SECONDS=60
 fi
 source "$BUILD_HOME/all/release-checkpoints.zsh"
+source "$BUILD_HOME/all/ip-databases.zsh"
 error_trap 'load release checkpoints'
 source "$BUILD_HOME/all/release-preflight.zsh"
 error_trap 'load read-only deployment preflight'
@@ -888,6 +890,14 @@ error_trap 'pull extension'
 error_trap 'pull localizations'
 (cd $WARP_HOME/mmm && git_main)
 error_trap 'pull mmm'
+
+# The scheduled IP-database-only run (ip-databases.zsh) stops here, with every
+# checkout on main and before any version, draft or checkpoint journal.
+if [[ "${BUILD_IP_DATABASES_ONLY:-}" = 1 ]]; then
+    ip_databases_only
+    error_trap 'IP-database-only refresh'
+    exit 0
+fi
 
 # Read pins from the selected component recipes, including the manager service,
 # before generators, candidates, version allocation or any image publication.
@@ -2394,6 +2404,94 @@ error_trap 'production release requires bringyour registry namespace'
 release_early_preflight "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl" future
 error_trap 'read-only deployment preflight for pinned release'
 
+# GeoLite2 and ARIN databases (ip-databases.zsh), then the OFAC crypto
+# addresses, before the draft release and the app builds, so an app build that
+# fails later no longer skips these config data stages.
+if release_build ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"; then
+refresh_ip_databases
+error_trap 'GeoLite2, ARIN and subscriber evidence release update'
+release_transition ip-databases
+release_complete ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"
+fi
+
+# OFAC crypto addresses (mmm/BTCPAY.md §17.5). The selected Server's cryptoctl
+# downloads OFAC's SDN list and writes the table that server cryptosanctions
+# screens crypto payments against. It is published as
+# config/all/crypto/$WARP_VERSION, the release directory processes read (the
+# newest), and the older directories are removed in the same commit. The list
+# never stops a release: when cryptoctl does not build, or OFAC's download or
+# data is refused, nothing is published, the last committed list stays the
+# newest, and the release message says which list that is.
+refresh_crypto_sanctions () {
+    local config_root="$WARP_HOME/config"
+    local crypto_root="$config_root/all/crypto"
+    local crypto_target="$crypto_root/$WARP_VERSION"
+    local crypto_out="${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions"
+    local crypto_work='' crypto_checkpoint='' crypto_summary='' crypto_failure=''
+    local crypto_release='' crypto_date='' crypto_kept=''
+    if [ -e "$crypto_target" ] || [ -L "$crypto_target" ]; then
+        print -u2 -- "OFAC crypto address version already exists; existing versions are never replaced"
+        return 1
+    fi
+    mkdir -p -- "$crypto_out" || return $?
+    crypto_out=$(cd "$crypto_out" && pwd -P) || return $?
+    crypto_checkpoint="$crypto_out/release-$WARP_VERSION"
+    crypto_work=$(mktemp -d "$crypto_out/refresh.XXXXXXXX") || return $?
+    if ! (cd "$BUILD_HOME/server${GO_MOD_SUFFIX:-}" &&
+            go build -ldflags "-X main.Version=$WARP_VERSION" -o "$crypto_work/cryptoctl" ./cryptoctl); then
+        crypto_failure='cryptoctl did not build from the selected Server (errors above)'
+    elif ! crypto_summary=$("$crypto_work/cryptoctl" update --output "$crypto_work/table" --timeout 15m 2>"$crypto_work/update-errors.txt"); then
+        cat -- "$crypto_work/update-errors.txt" >&2
+        crypto_failure=$(tail -n 1 -- "$crypto_work/update-errors.txt") || crypto_failure=''
+        crypto_failure="${crypto_failure:-cryptoctl update failed}"
+    fi
+    if [ -n "$crypto_failure" ]; then
+        for crypto_release in "$crypto_root"/*(N/); do
+            crypto_date=''
+            if [ -r "$crypto_release/manifest.json" ]; then
+                crypto_date=$(jq -r '.source.publish_date // empty' "$crypto_release/manifest.json" 2>/dev/null) || crypto_date=''
+            fi
+            crypto_kept+="${crypto_kept:+, }\`${crypto_release:t}\`${crypto_date:+ (OFAC SDN list of ${crypto_date})}"
+        done
+        if [ -n "$crypto_kept" ]; then
+            crypto_kept="the last committed list stays selected: ${crypto_kept}"
+        else
+            crypto_kept='no list is committed, so screened crypto payments are held for review until one is'
+        fi
+        mkdir -- "$crypto_checkpoint" || return $?
+        print -r -- "not refreshed: ${crypto_failure}; ${crypto_kept}" > "$crypto_checkpoint/summary.txt" || return $?
+        builder_message "warning: OFAC crypto addresses not refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${crypto_failure}; ${crypto_kept}"
+        return 0
+    fi
+    if [ -e "$crypto_target" ] || [ -L "$crypto_target" ]; then
+        print -u2 -- "OFAC crypto address version appeared during generation; nothing published"
+        return 1
+    fi
+    mkdir -p -- "$crypto_root" || return $?
+    mv -- "$crypto_work/table" "$crypto_target" || return $?
+    for crypto_release in "$crypto_root"/*(N/); do
+        [[ "${crypto_release:t}" = "$WARP_VERSION" ]] && continue
+        rm -rf -- "$crypto_release" || return $?
+    done
+    (cd "$config_root" &&
+        git add -A -- "all/crypto" &&
+        if ! git diff --cached --quiet -- "all/crypto"; then
+            git commit -m "${EXTERNAL_WARP_VERSION} OFAC crypto addresses" -- "all/crypto" &&
+            git_push_generated_paths "all/crypto"
+        fi) || return $?
+    mkdir -- "$crypto_checkpoint" || return $?
+    cp -R -- "$crypto_target" "$crypto_checkpoint/crypto" || return $?
+    print -r -- "$crypto_summary" > "$crypto_checkpoint/summary.txt" || return $?
+    builder_message "OFAC crypto addresses refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${crypto_summary}"
+}
+
+if release_build crypto-sanctions "${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions/release-$WARP_VERSION"; then
+refresh_crypto_sanctions
+error_trap 'OFAC crypto address release update'
+release_transition crypto-sanctions
+release_complete crypto-sanctions "${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions/release-$WARP_VERSION"
+fi
+
 github_create_draft_release () {
     if [ "$1" ]; then
         PRE_RELEASE=true
@@ -3480,259 +3578,6 @@ fi
 
 # Warp services
 
-# Generate both databases from the selected versioned Server before packaging
-# config. Ordinary local builds may keep using their existing cache; this is
-# the explicit all-release refresh workflow, not a service startup gate.
-# arindbctl update refreshes GeoLite2 and ARIN, builds the registration
-# database, pins fresh evidence for the required reviewed subscriber catalog,
-# runs the subscriber augmentation, audits the catalog and validates the result
-# against RIPE Atlas. Only GeoLite2, ARIN and the RIS routing snapshots are
-# required; other evidence that is unavailable upstream is left out and named
-# in arindb/update-manifest.json and the release message.
-refresh_ip_databases () {
-    local geoip_config="${GEOIP_CONF_FILE:-$WARP_HOME/vault/mm-geoip.yml}"
-    local arin_credentials="${ARIN_CREDENTIALS_FILE:-$WARP_HOME/vault/arin.yml}"
-    local arin_rules="${ARIN_RULES_FILE:-$WARP_HOME/config/$BUILD_ENV/arindb.yml}"
-    local subscriber_catalog="${ARIN_SUBSCRIBER_CATALOG_FILE:-$WARP_HOME/config/$BUILD_ENV/arindb-subscribers/catalog.yml}"
-    if [ ! -f "$geoip_config" ] || [ ! -r "$geoip_config" ]; then
-        print -u2 -- "IP refresh requires readable GEOIP_CONF_FILE: $geoip_config"
-        return 1
-    fi
-    if [ ! -f "$arin_credentials" ] || [ ! -r "$arin_credentials" ]; then
-        print -u2 -- "IP refresh requires readable ARIN_CREDENTIALS_FILE: $arin_credentials"
-        return 1
-    fi
-    if [ ! -f "$arin_rules" ] || [ ! -r "$arin_rules" ]; then
-        print -u2 -- "IP refresh requires readable ARIN_RULES_FILE with reviewed classifier rules: $arin_rules"
-        return 1
-    fi
-    local -a update_args
-    update_args=()
-    if [ ! -f "$subscriber_catalog" ] || [ ! -r "$subscriber_catalog" ]; then
-        # Every full release retains the reviewed subscriber identities.
-        # A missing default or override must not drop their augmentation.
-        print -u2 -- "IP refresh requires readable ARIN_SUBSCRIBER_CATALOG_FILE: $subscriber_catalog"
-        return 1
-    fi
-    update_args+=(--subscriber-catalog "$subscriber_catalog")
-    if [ "${ARIN_RELAY_GEOFEEDS:-0}" = 1 ]; then
-        update_args+=(--relay-geofeeds)
-    fi
-    local config_root="$WARP_HOME/config"
-    local geoip_target="$config_root/all/mmdb/$WARP_VERSION"
-    local arin_target="$config_root/all/arindb/$WARP_VERSION"
-    if [ -e "$geoip_target" ] || [ -L "$geoip_target" ] || [ -e "$arin_target" ] || [ -L "$arin_target" ]; then
-        print -u2 -- "IP refresh version already exists; existing cache versions are never replaced"
-        return 1
-    fi
-    local ipdb_out="${BUILD_OUT:-$BUILD_HOME/out}/ip-databases"
-    mkdir -p -- "$ipdb_out" || return $?
-    ipdb_out=$(cd "$ipdb_out" && pwd -P) || return $?
-    local ipdb_work
-    ipdb_work=$(mktemp -d "$ipdb_out/refresh.XXXXXXXX") || return $?
-    (cd "$BUILD_HOME/server${GO_MOD_SUFFIX}" &&
-        go build -ldflags "-X main.Version=$WARP_VERSION" -o "$ipdb_work/arindbctl" ./arindbctl) || return $?
-    # The canary copies the previously selected database beside the new build
-    # as arin-old.mmdb: exactly the file a $BUILD_ENV process opens before
-    # this release is added, or the operator's pin. With the published canary
-    # decision, the copy follows the database the decision protects, so a
-    # rejected latest never becomes the next release's baseline, and a
-    # decision it cannot follow pauses the ARIN refresh while GeoLite2 still
-    # refreshes. A copy arindbctl refuses never fails the release; the update
-    # summary says the release ships without a canary.
-    local copy_note='' arin_pause=''
-    # A paused ARIN refresh deliberately publishes no new ARIN directory.
-    # Retain the actual publication in one fixed checkpoint directory so
-    # resume verifies either outcome without requiring a nonexistent file.
-    local ipdb_checkpoint="$ipdb_out/release-$WARP_VERSION"
-    if [ -n "${ARIN_PREVIOUS_DATABASE_FILE:-}" ]; then
-        update_args+=(--previous-database "$ARIN_PREVIOUS_DATABASE_FILE")
-    elif [ -n "${ARIN_CANARY_DECISION_FILE:-}" ]; then
-        local baseline=''
-        if ! baseline=$("$ipdb_work/arindbctl" canary-baseline \
-                --decision "$ARIN_CANARY_DECISION_FILE" \
-                --previous-config "$config_root" \
-                --previous-env "$BUILD_ENV"); then
-            baseline="pause arindbctl canary-baseline failed"
-        fi
-        case "$baseline" in
-            copy)
-                update_args+=(--previous-config "$config_root" --previous-env "$BUILD_ENV")
-                ;;
-            "pin "?*)
-                update_args+=(--previous-database "${baseline#pin }")
-                copy_note=" (canary baseline pinned to the protected ${baseline#pin })"
-                ;;
-            "pause "?*)
-                arin_pause="${baseline#pause }"
-                ;;
-            *)
-                arin_pause='unrecognized canary-baseline response'
-                ;;
-        esac
-    else
-        update_args+=(--previous-config "$config_root" --previous-env "$BUILD_ENV")
-        copy_note=' (canary copy-forward not gated: ARIN_CANARY_DECISION_FILE is unset)'
-    fi
-    if [ -n "$arin_pause" ]; then
-        # The canary decision cannot be followed, so no ARIN database is
-        # published and the previous ARIN release stays selected. GeoLite2
-        # refreshes on its own.
-        "$ipdb_work/arindbctl" geolite2 refresh \
-            --geoip-config "$geoip_config" \
-            --output "$ipdb_work/geolite2" \
-            --timeout 2h || return $?
-        if [ -e "$geoip_target" ] || [ -L "$geoip_target" ]; then
-            print -u2 -- "GeoLite2 refresh version appeared during generation; nothing published"
-            return 1
-        fi
-        mkdir -p -- "$config_root/all/mmdb" || return $?
-        mv -- "$ipdb_work/geolite2" "$geoip_target" || return $?
-        (cd "$config_root" &&
-            git add -- "all/mmdb/$WARP_VERSION" &&
-            if ! git diff --cached --quiet -- "all/mmdb/$WARP_VERSION"; then
-                git commit -m "${EXTERNAL_WARP_VERSION} GeoLite2 database" -- "all/mmdb/$WARP_VERSION" &&
-                git_push_generated_paths "all/mmdb/$WARP_VERSION"
-            fi) || return $?
-        mkdir -- "$ipdb_checkpoint" || return $?
-        cp -R -- "$geoip_target" "$ipdb_checkpoint/mmdb" || return $?
-        print -r -- "ARIN paused: $arin_pause" > "$ipdb_checkpoint/summary.txt" || return $?
-        builder_message "GeoLite2 database refreshed for \`${EXTERNAL_WARP_VERSION}\`. ARIN refresh paused, so the previous ARIN release stays selected: ${arin_pause}"
-        return 0
-    fi
-    # Nothing is published unless every required database validates. The
-    # subscriber evidence, registration base, audit and validation stay in
-    # $ipdb_work/bundle/subscriber-evidence for review; they are not config.
-    "$ipdb_work/arindbctl" update \
-        --geoip-config "$geoip_config" \
-        --credentials "$arin_credentials" \
-        --rules "$arin_rules" \
-        "${update_args[@]}" \
-        --output "$ipdb_work/bundle" \
-        --timeout 2h || return $?
-    if [ -e "$geoip_target" ] || [ -L "$geoip_target" ] || [ -e "$arin_target" ] || [ -L "$arin_target" ]; then
-        print -u2 -- "IP refresh version appeared during generation; nothing published"
-        return 1
-    fi
-    mkdir -p -- "$config_root/all/mmdb" "$config_root/all/arindb" || return $?
-    mv -- "$ipdb_work/bundle/mmdb" "$geoip_target" || return $?
-    if ! mv -- "$ipdb_work/bundle/arindb" "$arin_target"; then
-        # Restore the still-private first half if the second rename failed.
-        mv -- "$geoip_target" "$ipdb_work/bundle/mmdb" || return $?
-        return 1
-    fi
-    # Processes read only the newest arindb release directory, and its
-    # arin-old.mmdb already holds the canary's copy of the previous database
-    # (server arindbctl/ARINDB.md, "Release directories"). The older
-    # directories go in the same commit, so the config image and every host's
-    # config tree carry one database pair instead of one per release.
-    local old_arin_release
-    for old_arin_release in "$config_root/all/arindb"/*(N/); do
-        [[ "${old_arin_release:t}" = "$WARP_VERSION" ]] && continue
-        rm -rf -- "$old_arin_release" || return $?
-    done
-    (cd "$config_root" &&
-        git add -A -- "all/mmdb/$WARP_VERSION" "all/arindb" &&
-        if ! git diff --cached --quiet -- "all/mmdb/$WARP_VERSION" "all/arindb"; then
-            git commit -m "${EXTERNAL_WARP_VERSION} GeoLite2 and ARIN databases" -- \
-                "all/mmdb/$WARP_VERSION" "all/arindb" &&
-            git_push_generated_paths "all/mmdb/$WARP_VERSION" "all/arindb"
-        fi) || return $?
-    local update_summary=''
-    if [ -r "$ipdb_work/bundle/update-summary.txt" ]; then
-        update_summary=$(<"$ipdb_work/bundle/update-summary.txt")
-    fi
-    mkdir -- "$ipdb_checkpoint" || return $?
-    cp -R -- "$geoip_target" "$ipdb_checkpoint/mmdb" || return $?
-    cp -R -- "$arin_target" "$ipdb_checkpoint/arindb" || return $?
-    print -r -- "${update_summary:-no update summary}${copy_note}" > "$ipdb_checkpoint/summary.txt" || return $?
-    builder_message "GeoLite2 and ARIN databases refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${update_summary:-no update summary}${copy_note}"
-}
-
-if release_build ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"; then
-refresh_ip_databases
-error_trap 'GeoLite2, ARIN and subscriber evidence release update'
-release_transition ip-databases
-release_complete ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"
-fi
-
-# OFAC crypto addresses (mmm/BTCPAY.md §17.5). The selected Server's cryptoctl
-# downloads OFAC's SDN list and writes the table that server cryptosanctions
-# screens crypto payments against. It is published as
-# config/all/crypto/$WARP_VERSION, the release directory processes read (the
-# newest), and the older directories are removed in the same commit. The list
-# never stops a release: when cryptoctl does not build, or OFAC's download or
-# data is refused, nothing is published, the last committed list stays the
-# newest, and the release message says which list that is.
-refresh_crypto_sanctions () {
-    local config_root="$WARP_HOME/config"
-    local crypto_root="$config_root/all/crypto"
-    local crypto_target="$crypto_root/$WARP_VERSION"
-    local crypto_out="${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions"
-    local crypto_work='' crypto_checkpoint='' crypto_summary='' crypto_failure=''
-    local crypto_release='' crypto_date='' crypto_kept=''
-    if [ -e "$crypto_target" ] || [ -L "$crypto_target" ]; then
-        print -u2 -- "OFAC crypto address version already exists; existing versions are never replaced"
-        return 1
-    fi
-    mkdir -p -- "$crypto_out" || return $?
-    crypto_out=$(cd "$crypto_out" && pwd -P) || return $?
-    crypto_checkpoint="$crypto_out/release-$WARP_VERSION"
-    crypto_work=$(mktemp -d "$crypto_out/refresh.XXXXXXXX") || return $?
-    if ! (cd "$BUILD_HOME/server${GO_MOD_SUFFIX:-}" &&
-            go build -ldflags "-X main.Version=$WARP_VERSION" -o "$crypto_work/cryptoctl" ./cryptoctl); then
-        crypto_failure='cryptoctl did not build from the selected Server (errors above)'
-    elif ! crypto_summary=$("$crypto_work/cryptoctl" update --output "$crypto_work/table" --timeout 15m 2>"$crypto_work/update-errors.txt"); then
-        cat -- "$crypto_work/update-errors.txt" >&2
-        crypto_failure=$(tail -n 1 -- "$crypto_work/update-errors.txt") || crypto_failure=''
-        crypto_failure="${crypto_failure:-cryptoctl update failed}"
-    fi
-    if [ -n "$crypto_failure" ]; then
-        for crypto_release in "$crypto_root"/*(N/); do
-            crypto_date=''
-            if [ -r "$crypto_release/manifest.json" ]; then
-                crypto_date=$(jq -r '.source.publish_date // empty' "$crypto_release/manifest.json" 2>/dev/null) || crypto_date=''
-            fi
-            crypto_kept+="${crypto_kept:+, }\`${crypto_release:t}\`${crypto_date:+ (OFAC SDN list of ${crypto_date})}"
-        done
-        if [ -n "$crypto_kept" ]; then
-            crypto_kept="the last committed list stays selected: ${crypto_kept}"
-        else
-            crypto_kept='no list is committed, so screened crypto payments are held for review until one is'
-        fi
-        mkdir -- "$crypto_checkpoint" || return $?
-        print -r -- "not refreshed: ${crypto_failure}; ${crypto_kept}" > "$crypto_checkpoint/summary.txt" || return $?
-        builder_message "warning: OFAC crypto addresses not refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${crypto_failure}; ${crypto_kept}"
-        return 0
-    fi
-    if [ -e "$crypto_target" ] || [ -L "$crypto_target" ]; then
-        print -u2 -- "OFAC crypto address version appeared during generation; nothing published"
-        return 1
-    fi
-    mkdir -p -- "$crypto_root" || return $?
-    mv -- "$crypto_work/table" "$crypto_target" || return $?
-    for crypto_release in "$crypto_root"/*(N/); do
-        [[ "${crypto_release:t}" = "$WARP_VERSION" ]] && continue
-        rm -rf -- "$crypto_release" || return $?
-    done
-    (cd "$config_root" &&
-        git add -A -- "all/crypto" &&
-        if ! git diff --cached --quiet -- "all/crypto"; then
-            git commit -m "${EXTERNAL_WARP_VERSION} OFAC crypto addresses" -- "all/crypto" &&
-            git_push_generated_paths "all/crypto"
-        fi) || return $?
-    mkdir -- "$crypto_checkpoint" || return $?
-    cp -R -- "$crypto_target" "$crypto_checkpoint/crypto" || return $?
-    print -r -- "$crypto_summary" > "$crypto_checkpoint/summary.txt" || return $?
-    builder_message "OFAC crypto addresses refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${crypto_summary}"
-}
-
-if release_build crypto-sanctions "${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions/release-$WARP_VERSION"; then
-refresh_crypto_sanctions
-error_trap 'OFAC crypto address release update'
-release_transition crypto-sanctions
-release_complete crypto-sanctions "${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions/release-$WARP_VERSION"
-fi
 
 # The config-updater image carries this release's config, so on the deploy
 # path it is built after the Brevo template export below has written its

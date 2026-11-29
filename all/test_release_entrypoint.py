@@ -227,6 +227,21 @@ class CanonicalEntrypoint(unittest.TestCase):
         result=subprocess.run(command,env=cls.env,capture_output=True,text=True,timeout=60)
         if result.returncode:
             raise AssertionError("fixture seal failed: "+result.stdout+result.stderr)
+        # A release refreshes the IP databases and the OFAC crypto addresses
+        # right after its deployment preflight, before the draft release and
+        # the SDK stages, so a resume after a later failure finds both config
+        # data stages complete. Record them complete with retained synthetic
+        # outputs at the paths run.sh declares; the fake tools refuse the
+        # refreshes themselves.
+        warp_version="+".join(VERSION.rsplit("-",1))
+        for stage in ("ip-databases","crypto-sanctions"):
+            output=Path(cls.env["BUILD_OUT"])/stage/("release-"+warp_version)
+            cls.write(output/"receipt.txt","synthetic completed "+stage+"\n")
+            for action in ("begin","complete"):
+                command=[sys.executable,str(cls.build/"all/release-state.py"),"locked",str(cls.root),"--",sys.executable,str(cls.build/"all/release-state.py"),action,str(cls.root),VERSION,stage,str(output)]
+                result=subprocess.run(command,env=cls.env,capture_output=True,text=True,timeout=60)
+                if result.returncode:
+                    raise AssertionError("fixture "+stage+" "+action+" failed: "+result.stdout+result.stderr)
 
     @classmethod
     def tearDownClass(cls):
@@ -259,6 +274,9 @@ class CanonicalEntrypoint(unittest.TestCase):
         first=self.invoke("--resume",VERSION)
         self.assertEqual(first.returncode,37,first.stdout+first.stderr)
         self.assertIn("--resume "+VERSION,first.stdout+first.stderr)
+        # The completed config data stages, which precede the SDK, are reused.
+        for stage in ("ip-databases","crypto-sanctions"):
+            self.assertIn("reuse "+stage+": verified",first.stdout+first.stderr)
         first_events=(self.root/"events").read_text().splitlines()
         self.assertEqual(first_events.count("make:build/sdk/build"),1)
         self.assertEqual(first_events.count("sdk-mobile"),1)
