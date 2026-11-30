@@ -67,11 +67,12 @@ dns_ns_signer() {
 # the env's services.yml runs, as `warpctl ls config-services` lists them, the
 # edges holding no NS first, in name order, then DNS_NS_SIGNERS's, the NS edges'
 # signers, in its order. A name DNS_NS_SIGNERS gives that services.yml does not
-# run fails closed (64), and so does a release holding the zone with signers and
-# no DNS_NS_SIGNERS (65), since an NS edge's signer would deploy unheld.
+# run, or gives twice, fails closed (64), and so does a release holding the zone
+# with signers and no DNS_NS_SIGNERS (65), since an NS edge's signer would deploy
+# unheld.
 dns_signer_services() {
     local listed service
-    local -a signers ns_signers ordered
+    local -a signers ns_signers ordered seen
     listed="$(warpctl ls config-services "$BUILD_ENV")" || return $?
     for service in ${(f)listed}; do
         [[ "$service" == dnssigner-?* ]] && signers+=("$service")
@@ -82,6 +83,11 @@ dns_signer_services() {
             printf 'DNS_NS_SIGNERS names %s, which services.yml does not run\n' "$service" >&2
             return 64
         fi
+        if (( ${seen[(Ie)$service]} )); then
+            printf 'DNS_NS_SIGNERS names %s twice\n' "$service" >&2
+            return 64
+        fi
+        seen+=("$service")
     done
     if dns_rollout_holds && (( ${#signers} && ! ${#ns_signers} )); then
         printf 'the dns signers wait: DNS_NS_SIGNERS names no NS edge signer while DNSEDGE_ROLLOUT=1\n' >&2
@@ -93,6 +99,7 @@ dns_signer_services() {
     ordered+=("${ns_signers[@]}")
     (( ${#ordered} == 0 )) || printf '%s\n' "${ordered[@]}"
 }
+
 # The sidecar's services, whose SLO burn gates every rollout wave they are in
 # (D-OPS-9, §19.8; OPS-M3-02).
 sidecar_burn_gated_services=(evs gkm sockets dns tlsedge mxedge mxedge-platform smtpedge)

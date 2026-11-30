@@ -873,7 +873,8 @@ func TestRolloutHoldsEveryConnectWaveWhileTheZoneIsHeld(t *testing.T) {
 }
 
 // The signers' list is read and trusted before anything deploys: a services.yml that cannot be listed stops the
-// release with its code, a DNS_NS_SIGNERS name services.yml does not run fails closed with 64, and a release holding
+// release with its code, a DNS_NS_SIGNERS name services.yml does not run, or one given twice, fails closed with 64,
+// and a release holding
 // the zone with signers and no DNS_NS_SIGNERS waits with 65, since an NS edge's signer would deploy unheld.
 func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 	for _, c := range []struct {
@@ -882,6 +883,7 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 	}{
 		{environment: []string{"FAIL_CONFIG_SERVICES=43"}, code: 43},
 		{environment: []string{"DNS_NS_SIGNERS=dnssigner-edge-z"}, code: 64},
+		{environment: []string{"DNS_NS_SIGNERS=dnssigner-edge-a dnssigner-edge-a"}, code: 64},
 		{environment: []string{"DNSEDGE_ROLLOUT=1"}, code: 65},
 	} {
 		result := runRollout(t, c.environment...)
