@@ -3835,14 +3835,13 @@ release_image_receipt gkm
 error_trap 'verify retained gkm image digest'
 builder_message "service gkm \`${EXTERNAL_WARP_VERSION}\` available"
 
-# The sidecar's dns engine (DNS-M5-18): one binary, the API role's image from
-# server/cli/dns and the edge role's from server/cli/dnsedge. The edge runs as two
-# services, dnsedge-1 and dnsedge-2, one NS host each, so a release never takes
-# both NS at once (warp-w5w6-dnsedge-one-host); warpctl names an image after its
-# Makefile's directory, so the one verified dnsedge image is published under
-# each service name, as manager's is under app. Each service joined the rollout's
-# waves with its block (warp-w5w6-w6-ownership; OPS-M5-03): dns staged, the two
-# dns edges each in one pass, dnsedge-1 first.
+# The sidecar's dns engine (DNS-M5-18): the API role's image from server/cli/dns. The zone's edge role,
+# dnsedge, ships in connect's image since owner decision 808, and each edge host's signer (owner decision
+# 809) is server/cli/dnssigner's one image, published under every dnssigner-<host> service the env's
+# services.yml runs, which `warpctl ls config-services` lists (QD-1458's eleventh answer), as manager's is
+# under app: warpctl names an image after its Makefile's directory, and the bare name dnssigner is no
+# service. dns joins the rollout's staged waves; the signers deploy host by host in its single pass, the NS
+# hosts' last (deploy-rollout.zsh, DNS_NS_SIGNERS).
 if release_build image-dns "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dns.json"; then
 release_image_publication_begin dns
 error_trap 'verify unpublished dns image'
@@ -3856,44 +3855,37 @@ release_image_receipt dns
 error_trap 'verify retained dns image digest'
 builder_message "service dns \`${EXTERNAL_WARP_VERSION}\` available"
 
-if release_build image-dnsedge "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnsedge.json"; then
-release_image_publication_begin dnsedge
-error_trap 'verify unpublished dnsedge image'
-(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/dnsedge/Makefile)
-error_trap 'warpctl build dnsedge'
-release_image_publication_complete dnsedge
-error_trap 'record dnsedge image digest'
-release_complete image-dnsedge "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnsedge.json"
+if release_build image-dnssigner "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnssigner.json"; then
+release_image_publication_begin dnssigner
+error_trap 'verify unpublished dnssigner image'
+(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/dnssigner/Makefile)
+error_trap 'warpctl build dnssigner'
+release_image_publication_complete dnssigner
+error_trap 'record dnssigner image digest'
+release_complete image-dnssigner "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnssigner.json"
 fi
-release_image_receipt dnsedge
-error_trap 'verify retained dnsedge image digest'
-builder_message "service dnsedge \`${EXTERNAL_WARP_VERSION}\` available"
+release_image_receipt dnssigner
+error_trap 'verify retained dnssigner image digest'
+builder_message "service dnssigner \`${EXTERNAL_WARP_VERSION}\` available"
 
-if release_build image-dnsedge-1 "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnsedge-1.json"; then
-release_image_publication_begin dnsedge-1
-error_trap 'verify unpublished dnsedge-1 image'
-(cd $BUILD_HOME && warpctl import $BUILD_ENV "bringyour/${BUILD_ENV}-dnsedge:${EXTERNAL_WARP_VERSION}" --service_name=dnsedge-1)
-error_trap 'warpctl import dnsedge image as dnsedge-1'
-release_image_publication_complete dnsedge-1
-error_trap 'record dnsedge-1 image digest'
-release_complete image-dnsedge-1 "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnsedge-1.json"
+# One import a signer service, each checkpointed under its own name, before the rollout deploys it.
+dns_signer_config_services="$(cd $BUILD_HOME && warpctl ls config-services $BUILD_ENV)"
+error_trap 'list the dns signers in services.yml'
+for dns_signer_service in ${(f)dns_signer_config_services}; do
+[[ "$dns_signer_service" == dnssigner-?* ]] || continue
+if release_build "image-$dns_signer_service" "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-$dns_signer_service.json"; then
+release_image_publication_begin "$dns_signer_service"
+error_trap "verify unpublished $dns_signer_service image"
+(cd $BUILD_HOME && warpctl import $BUILD_ENV "bringyour/${BUILD_ENV}-dnssigner:${EXTERNAL_WARP_VERSION}" --service_name="$dns_signer_service")
+error_trap "warpctl import dnssigner image as $dns_signer_service"
+release_image_publication_complete "$dns_signer_service"
+error_trap "record $dns_signer_service image digest"
+release_complete "image-$dns_signer_service" "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-$dns_signer_service.json"
 fi
-release_image_receipt dnsedge-1
-error_trap 'verify retained dnsedge-1 image digest'
-builder_message "service dnsedge-1 \`${EXTERNAL_WARP_VERSION}\` available"
-
-if release_build image-dnsedge-2 "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnsedge-2.json"; then
-release_image_publication_begin dnsedge-2
-error_trap 'verify unpublished dnsedge-2 image'
-(cd $BUILD_HOME && warpctl import $BUILD_ENV "bringyour/${BUILD_ENV}-dnsedge:${EXTERNAL_WARP_VERSION}" --service_name=dnsedge-2)
-error_trap 'warpctl import dnsedge image as dnsedge-2'
-release_image_publication_complete dnsedge-2
-error_trap 'record dnsedge-2 image digest'
-release_complete image-dnsedge-2 "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dnsedge-2.json"
-fi
-release_image_receipt dnsedge-2
-error_trap 'verify retained dnsedge-2 image digest'
-builder_message "service dnsedge-2 \`${EXTERNAL_WARP_VERSION}\` available"
+release_image_receipt "$dns_signer_service"
+error_trap "verify retained $dns_signer_service image digest"
+builder_message "service $dns_signer_service \`${EXTERNAL_WARP_VERSION}\` available"
+done
 
 # The sidecar's M5 and M7 edges (OPS-M5-03, OPS-M7-01; DESIGN §19.4): sockets (SOCK-M5-08), tlsedge
 # (TLS-M5-11), mxedge's router (MAIL-M7-19) from server/cli/mxedge and its platform listener (MAIL-M5-04)

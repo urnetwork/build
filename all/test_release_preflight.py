@@ -19,13 +19,24 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 SERVICES = ("config-updater", "grafana", "mmm", "lb", "taskworker", "api", "connect",
             "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge",
-            "mxedge-platform", "gossip", "alt", "proxy", "smtpedge", "dnsedge-1",
-            "dnsedge-2")
+            "mxedge-platform", "gossip", "alt", "proxy", "smtpedge")
+# the fixture's services.yml signers, as warpctl ls config-services lists them, and the order the release checks them
+CONFIG_SERVICES = ("api", "connect", "dnssigner-edge-b", "dns", "dnssigner-edge-a")
+SIGNERS = ("dnssigner-edge-a", "dnssigner-edge-b")
 
 FAKE_PROVIDER = r'''
 import fcntl, json, os, pathlib, signal, subprocess, sys, time
 root = pathlib.Path(os.environ["PREFLIGHT_FIXTURE"])
 args = sys.argv[1:]
+if args[:2] == ["ls", "config-services"]:
+    # the env's services.yml, as warp's loader lists it
+    with (root/"config-services.jsonl").open("a") as stream:
+        stream.write(json.dumps(args)+"\n")
+    if os.environ.get("PREFLIGHT_FIXTURE_MODE") == "signer-list-failure":
+        sys.exit(43)
+    for service in os.environ.get("PREFLIGHT_FIXTURE_CONFIG_SERVICES", "").split():
+        print(service)
+    sys.exit(0)
 name = "native" if args == ["release-preflight"] else args[2]
 mode = os.environ.get("PREFLIGHT_FIXTURE_MODE", "success")
 def event(kind):
@@ -118,7 +129,10 @@ os.execv(sys.executable,[sys.executable,*args])
         self.env = dict(os.environ, BUILD_HOME=str(self.build), WARP_HOME=str(self.root),
                         BUILD_ENV="main", WARP_VERSION="9999.0.0+0",
                         EXTERNAL_WARP_VERSION="9999.0.0-0", PREFLIGHT_FIXTURE=str(self.root),
+                        PREFLIGHT_FIXTURE_CONFIG_SERVICES=" ".join(CONFIG_SERVICES),
                         PATH=str(self.bin) + os.pathsep + os.environ["PATH"])
+        for variable in ("DNS_NS_SIGNERS", "DNSEDGE_ROLLOUT"):
+            self.env.pop(variable, None)
         self.env.pop("WARP_SKIP_DEPLOY", None)
         self.env.pop("PYTHONDONTWRITEBYTECODE", None)
         self.children = []
@@ -209,8 +223,13 @@ exit "$code"
                 self.assertEqual([(event["kind"], event["name"]) for event in events[:2]],
                                  [("start", "native"), ("end", "native")])
                 started = [event for event in events if event["kind"] == "start" and event["name"] != "native"]
-                self.assertCountEqual([event["name"] for event in started], SERVICES)
-                self.assertEqual(len(started), len(SERVICES))
+                self.assertCountEqual([event["name"] for event in started], SERVICES + SIGNERS)
+                self.assertEqual(len(started), len(SERVICES) + len(SIGNERS))
+                # the signers' worker lists them from services.yml once and checks each in deploy order
+                self.assertEqual([event["name"] for event in started if event["name"].startswith("dnssigner-")], list(SIGNERS))
+                listings = [json.loads(line) for line in (self.root / "config-services.jsonl").read_text().splitlines()]
+                self.assertEqual(listings, [["ls", "config-services", "main"]])
+                (self.root / "config-services.jsonl").unlink()
                 active = peak = 0
                 for event in events[2:]:
                     active += 1 if event["kind"] == "start" else -1
@@ -222,7 +241,7 @@ exit "$code"
                     expected = ["deploy", "main", name, "9999.0.0+0", "--percent=100", "--timeout", "0"]
                     if name in ("mmm", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"):
                         expected += ["--only-older", "--initialize-unset"]
-                    elif name in ("smtpedge", "dnsedge-1", "dnsedge-2"):
+                    elif name == "smtpedge" or name in SIGNERS:
                         expected += ["--initialize-unset"]
                     elif name in ("grafana", "taskworker", "api", "connect", "web", "app", "mcp"):
                         expected += ["--only-older"]
@@ -231,6 +250,13 @@ exit "$code"
                         expected += ["--allow-missing-image"]
                     self.assertEqual(event["args"], expected)
                 self.assert_clean(0)
+
+    # a signer list that cannot be read fails the preflight with its code, as any service's failed check does
+    def test_a_signer_list_that_cannot_be_read_fails_the_preflight(self):
+        process = self.launch("signer-list-failure")
+        self.assertEqual(process.wait(timeout=12), 43, self.log.read_text())
+        self.assertFalse([event for event in self.events() if event["name"].startswith("dnssigner-")])
+        self.assert_clean(43)
 
     def test_native_failure_starts_no_services(self):
         process = self.launch("native-failure")

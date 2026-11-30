@@ -10,19 +10,23 @@
 #
 # Sidecar's services are classed here ahead of their images, as §19.11 of its
 # design has them, with mxedge-platform, mxedge's platform listener, staged beside
-# it (QD-243). dnsedge runs as two services, dnsedge-1 and dnsedge-2, one host
-# each (warp-w5w6-dnsedge-one-host), so a release never takes both NS at once:
-# each deploys in one pass, and dnsedge-2 only once dns_rollout_stop_check says the
-# first serves clean (Q-OPS-5). The bare role name dnsedge stays unknown.
+# it (QD-243). The zone's edge role, dnsedge, runs in connect's blocks and rides
+# connect's staged waves (owner decisions 808, 810), and each edge host's signer
+# is a service of its own, dnssigner-<host>, deployed in one pass one host at a
+# time, the edges holding no NS first and each NS edge's once the stop rule holds
+# (owner decision 809). The bare names dnssigner and dnsedge stay unknown.
 
-# Q-OPS-5's stop rule before the second NS: a clean canary signature and equal NS
-# serials on the target release. Point DNS_ROLLOUT_CHECK at `monitor check-burn
-# --status-url=<private ns1 block /status URL>`. Before and after the canary, the
-# ready g1 process must confirm fresh signatures it served on every public ns1
-# TCP and UDP address at the requested version (SIGNALS.md §30). With
-# none set nothing can read them, which stops the step, as a burn state the monitor
-# cannot read does (plan-OPS-small-readings #11). An operator who has checked by
-# hand overrides by naming the service in ROLLOUT_STOP_OVERRIDE.
+# Q-OPS-5's stop rule: a clean canary signature and equal NS serials on the target
+# release, read through every NS address and bound to connect's blocks, whose
+# dnsedge answers the zone. Point DNS_ROLLOUT_CHECK at `monitor check-burn` with a
+# --status-url=<private /status URL> for each connect block behind the NS
+# addresses; the build supplies --service=connect --expected-version=<WARP_VERSION>.
+# Before and after the canary every listed block must read ready, one at least at
+# the requested version, and confirm the fresh signatures it served on every
+# public NS TCP and UDP address (SIGNALS.md §30). With none set nothing can read
+# them, which stops the step, as a burn state the monitor cannot read does
+# (plan-OPS-small-readings #11). An operator who has checked by hand overrides by
+# naming the held service in ROLLOUT_STOP_OVERRIDE.
 dns_rollout_stop_check() {
     local service="$1"
     if [[ " ${ROLLOUT_STOP_OVERRIDE:-} " == *" $service "* ]]; then
@@ -34,13 +38,60 @@ dns_rollout_stop_check() {
         return 1
     fi
     local evidence line
-    evidence="$(${(z)DNS_ROLLOUT_CHECK} --service=dnsedge-1 --expected-version="$WARP_VERSION")" || return 1
+    evidence="$(${(z)DNS_ROLLOUT_CHECK} --service=connect --expected-version="$WARP_VERSION")" || return 1
     printf '%s\n' "$evidence"
     for line in "${(@f)evidence}"; do
-        [[ "$line" == "dnsedge-1/g1 serving $WARP_VERSION tcp+udp dns-canary clear" ]] && return 0
+        [[ "$line" == "connect serving $WARP_VERSION tcp+udp dns-canary clear" ]] && return 0
     done
-    printf '%s waits: no ready dnsedge-1/g1 and clear canary for %s\n' "$service" "$WARP_VERSION" >&2
+    printf '%s waits: no ready connect block at %s and clear canary\n' "$service" "$WARP_VERSION" >&2
     return 1
+}
+
+# Whether this release holds connect's waves and the NS edges' signers on the
+# stop rule: DNSEDGE_ROLLOUT=1, which the operator sets once the env's sidecar.yml
+# turns dnsedge on (QD-1458's twelfth answer). Unset, no connect block serves the
+# zone, so there is nothing for the rule to read.
+dns_rollout_holds() {
+    [[ "${DNSEDGE_ROLLOUT:-}" == 1 ]]
+}
+
+# Whether a signer is an NS edge's: one DNS_NS_SIGNERS names.
+dns_ns_signer() {
+    local -a ns_signers
+    ns_signers=(${(z)DNS_NS_SIGNERS:-})
+    (( ${ns_signers[(Ie)$1]} ))
+}
+
+# The dns signers' services in the order the release deploys them, one a line
+# (owner decision 809; QD-1458's eleventh answer): every dnssigner-<host> service
+# the env's services.yml runs, as `warpctl ls config-services` lists them, the
+# edges holding no NS first, in name order, then DNS_NS_SIGNERS's, the NS edges'
+# signers, in its order. A name DNS_NS_SIGNERS gives that services.yml does not
+# run fails closed (64), and so does a release holding the zone with signers and
+# no DNS_NS_SIGNERS (65), since an NS edge's signer would deploy unheld.
+dns_signer_services() {
+    local listed service
+    local -a signers ns_signers ordered
+    listed="$(warpctl ls config-services "$BUILD_ENV")" || return $?
+    for service in ${(f)listed}; do
+        [[ "$service" == dnssigner-?* ]] && signers+=("$service")
+    done
+    ns_signers=(${(z)DNS_NS_SIGNERS:-})
+    for service in "${ns_signers[@]}"; do
+        if (( ! ${signers[(Ie)$service]} )); then
+            printf 'DNS_NS_SIGNERS names %s, which services.yml does not run\n' "$service" >&2
+            return 64
+        fi
+    done
+    if dns_rollout_holds && (( ${#signers} && ! ${#ns_signers} )); then
+        printf 'the dns signers wait: DNS_NS_SIGNERS names no NS edge signer while DNSEDGE_ROLLOUT=1\n' >&2
+        return 65
+    fi
+    for service in "${(@o)signers}"; do
+        (( ${ns_signers[(Ie)$service]} )) || ordered+=("$service")
+    done
+    ordered+=("${ns_signers[@]}")
+    (( ${#ordered} == 0 )) || printf '%s\n' "${ordered[@]}"
 }
 # The sidecar's services, whose SLO burn gates every rollout wave they are in
 # (D-OPS-9, §19.8; OPS-M3-02).
@@ -86,9 +137,10 @@ warp_rollout_deploy() {
     case "$service" in
         config-updater|lb|proxy|gossip|alt)
             ;;
-        smtpedge|dnsedge-1|dnsedge-2)
-            # a preflight checks the class alone; the stop rule reads the first NS at deploy time
-            if [[ "$service" = dnsedge-2 && "${3:-}" != preflight ]] && ! dns_rollout_stop_check "$service"; then
+        smtpedge|dnssigner-?*)
+            # a preflight checks the class alone; an NS edge's signer reads the
+            # stop rule at deploy time while the release holds the zone
+            if [[ "$service" == dnssigner-?* && "${3:-}" != preflight ]] && dns_rollout_holds && dns_ns_signer "$service" && ! dns_rollout_stop_check "$service"; then
                 return 65
             fi
             deploy_args+=(--initialize-unset)
@@ -166,12 +218,19 @@ warp_rollout() {
     staged_services=(mmm lb taskworker api connect web app mcp dns gkm evs sockets tlsedge mxedge mxedge-platform)
     # Gossip has no status route, while Alt and Proxy intentionally bypass the
     # load balancer. Without --only-older, a cumulative rollout would retag and
-    # restart already selected unobservable blocks in every later wave. The dns
-    # edges are host-pinned with no lb status route: each deploys its one host in
-    # one pass, dnsedge-1 first, and dnsedge-2 only once dnsedge-1 serves clean
-    # (Q-OPS-5, dns_rollout_stop_check). smtpedge, host-pinned and unexposed, goes
-    # ahead of them (D-OPS-11), so a stop before the second NS leaves it deployed.
-    single_pass_services=(gossip alt proxy smtpedge dnsedge-1 dnsedge-2)
+    # restart already selected unobservable blocks in every later wave. smtpedge,
+    # host-pinned and unexposed, deploys in one pass too (D-OPS-11), and so does
+    # each edge host's dns signer, host-pinned with no lb status route, after it:
+    # one host at a time, the edges holding no NS first and each NS edge's once
+    # the stop rule holds (owner decision 809; dns_signer_services), so a stop
+    # before an NS edge's signer leaves the others deployed.
+    single_pass_services=(gossip alt proxy smtpedge)
+    local -a dns_signers
+    local dns_signer_order
+    # read before anything deploys, so a signer list that cannot be read or
+    # trusted stops the release at its start
+    dns_signer_order="$(dns_signer_services)" || return $?
+    dns_signers=(${(f)dns_signer_order})
 
     warp_rollout_sample 0 || return $?
 
@@ -201,12 +260,28 @@ warp_rollout() {
                 fi
             fi
         done
+        # Q-OPS-5's stop rule on every step of connect's rollout while the
+        # release holds the zone (owner decision 810; QD-1458's twelfth answer):
+        # the first wave reads the canary alone, connect's whole check, since no
+        # block is at the release yet, and each later one the release's blocks
+        # serving clean. Either stops the wave before any of it deploys.
+        if dns_rollout_holds; then
+            if (( percent == 25 )); then
+                if ! warp_rollout_gate connect; then
+                    printf 'the %s%% wave stops: connect\n' "$percent" >&2
+                    return 65
+                fi
+            elif ! dns_rollout_stop_check connect; then
+                printf 'the %s%% wave stops: connect\n' "$percent" >&2
+                return 65
+            fi
+        fi
         for service in "${staged_services[@]}"; do
             warp_rollout_deploy "$service" "$percent" || return $?
         done
 
         if (( percent == 100 )); then
-            for service in "${single_pass_services[@]}"; do
+            for service in "${single_pass_services[@]}" "${dns_signers[@]}"; do
                 warp_rollout_deploy "$service" 100 || return $?
             done
         fi

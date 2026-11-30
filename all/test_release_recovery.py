@@ -901,9 +901,9 @@ class ShellSideEffectGuards(unittest.TestCase):
     def test_all_canonical_image_builds_and_imports_bracket_publication_intent(self):
         source = (HERE / "run.sh").read_text()
         stages = list(re.finditer(r'(?m)^\s*if release_build image-([a-z0-9-]+) ', source))
-        self.assertEqual({stage[1] for stage in stages}, {"config-updater","grafana","lb","taskworker","api","connect","mcp","evs","gkm","dns","dnsedge","dnsedge-1","dnsedge-2","sockets","tlsedge","mxedge","mxedge-platform","smtpedge","gossip","alt","proxy","web","mmm","manager","app"})
-        # images republished under another service's name: manager's as app, dnsedge's as each NS's
-        imports = {"app", "dnsedge-1", "dnsedge-2"}
+        self.assertEqual({stage[1] for stage in stages}, {"config-updater","grafana","lb","taskworker","api","connect","mcp","evs","gkm","dns","dnssigner","sockets","tlsedge","mxedge","mxedge-platform","smtpedge","gossip","alt","proxy","web","mmm","manager","app"})
+        # images republished under another service's name: manager's as app
+        imports = {"app"}
         for stage in stages:
             name = stage[1]
             end = source.index("release_complete image-" + name + " ", stage.end())
@@ -913,6 +913,16 @@ class ShellSideEffectGuards(unittest.TestCase):
             observed = block.index("release_image_publication_complete " + name)
             self.assertLess(begin, operation, name)
             self.assertLess(operation, observed, name)
+        # dnssigner's republished under each signer services.yml runs, one checkpoint a signer
+        loop = re.search(r'(?m)^\s*if release_build "image-\$dns_signer_service" ', source)
+        self.assertIsNotNone(loop)
+        end = source.index('release_complete "image-$dns_signer_service" ', loop.end())
+        block = source[loop.start():end]
+        begin = block.index('release_image_publication_begin "$dns_signer_service"')
+        operation = block.index("warpctl import ")
+        observed = block.index('release_image_publication_complete "$dns_signer_service"')
+        self.assertLess(begin, operation)
+        self.assertLess(operation, observed)
 
     def test_actual_apple_upload_helper_stops_uncertain_and_skips_observed_complete(self):
         with tempfile.TemporaryDirectory(prefix="release-apple-guard-") as directory:
