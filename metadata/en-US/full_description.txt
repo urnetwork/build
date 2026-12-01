@@ -1,18 +1,28 @@
-Privacy-First Decentralized Network
+The Privacy Network
 
-All of the privacy and all of the fun. Join a decentralized VPN that advances the state of the art of privacy, availability, security, and performance.
+Whole-internet encryption, powered by people, available on all major platforms.
+
+Your traffic is encrypted on your device and routed through a mesh of community nodes. No single node sees the full path. We keep no logs.
+
+A traditional VPN asks you to trust it with your traffic. URnetwork splits that trust between two relay parties. By default, the community-run exit never sees your IP. URnetwork's server knows your account, but with the seal on, it can't read your traffic.
 
 With URnetwork you get:
 
-- Multiple IPs at once. When you connect, every dot represents a unique IP. The IPs continually change and traffic is distributed amongst IPs for best performance.
+- Anonymous access through community providers in a large selection of countries.
 
-- No more insecure protocols. Older insecure protocols are disabled and seamlessly upgraded to modern encrypted protocols.
+- Post-Quantum Encryption between you and decentralized providers.
 
-- Built-in anonymity. Hard guarantees of anonymity using a large decentralized multi-hop network.
+- Split tunneling and custom DNS.
 
-- 100% open source and reproducible. See the exact code on the client and server. No logs, no spies.
+- Blocking of ads, trackers, and known malware and botnet addresses.
 
-URnetwork uses VPNService to route your device traffic to provider devices. Traffic is encrypted using an open-source, web-standards protocol. Additionally traffic is anonymized using the URnetwork protocol.
+- No ads. No logs. App and server source on GitHub.
+
+- Independently audited. Cure53 audited the connect protocol, data plane, session encryption and peer identity in November 2026, and all findings were fixed and verified by Cure53: https://ur.io/audit
+
+URnetwork is free with a daily data allowance. UR Pro adds more data, hosted proxies, WireGuard profiles and a SOCKS proxy.
+
+URnetwork uses VpnService to route your device traffic through the network. Sharing your own connection as a provider is optional and stays off unless you turn it on.
 
 URnetwork links an external Solana wallet. We do not have custody of your wallet or facilitate swaps within the app.
 
