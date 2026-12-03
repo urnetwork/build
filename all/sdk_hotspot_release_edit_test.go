@@ -171,3 +171,37 @@ func TestSdkBuildReleaseRequiresTheTaggedProxyForTheAndroidBind(t *testing.T) {
 		}
 	}
 }
+
+// The desktop c abi (sdk/cgo) builds the hotspot proxy too (cgo/exports_hotspot.go),
+// so its module requires the tagged proxy and userwireguard. A replacement left
+// behind names the proxy checkout, whose go.mod the proxy's own fork has moved
+// into its versioned directory by then, and the tidy of sdk/cgo fails there.
+func TestSdkCgoReleaseRequiresTheTaggedProxyForTheDesktopHotspotProxy(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFiles(t, root, map[string]string{
+		"go.mod": "module github.com/urnetwork/sdk/cgo\n\ngo 1.27.4\n\n" +
+			"require github.com/urnetwork/sdk v0.0.0\n\n" +
+			"require (\n\tgithub.com/urnetwork/connect v0.0.0\n\tgithub.com/urnetwork/proxy v0.0.0 // indirect\n\tgithub.com/urnetwork/userwireguard v0.0.0 // indirect\n)\n\n" +
+			"replace github.com/urnetwork/sdk => ..\n\n" +
+			"replace github.com/urnetwork/connect => ../../connect\n\n" +
+			"replace github.com/urnetwork/proxy => ../../proxy\n\n" +
+			"replace github.com/urnetwork/userwireguard => ../../userwireguard\n",
+	})
+
+	edits := runStageModuleEdits(t, "(cd $BUILD_HOME/sdk/cgo &&\n", "sdk cgo edit")
+	runReleaseModuleEdits(t, root, edits)
+
+	goMod := readFixtureFile(t, filepath.Join(root, "go.mod"))
+	if strings.Contains(goMod, "replace") {
+		t.Errorf("the released sdk cgo go.mod keeps a sibling replacement:\n%s", goMod)
+	}
+	for _, required := range []string{
+		"github.com/urnetwork/proxy/v2026 v2026.11.28-1110000000",
+		"github.com/urnetwork/userwireguard/v2026 v2026.11.28-1110000000",
+		"github.com/urnetwork/sdk/v2026 v2026.11.28-1110000000",
+	} {
+		if !strings.Contains(goMod, required) {
+			t.Errorf("the released sdk cgo go.mod does not require %q:\n%s", required, goMod)
+		}
+	}
+}
