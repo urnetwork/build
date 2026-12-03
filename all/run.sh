@@ -2082,9 +2082,10 @@ error_trap 'proxy edit'
 error_trap 'proxy push branch'
 
 
-# The android binding also binds the sdk's hotspot proxy (sdk/hotspot), which
-# imports the proxy repo; its requirements come with it. The cgo and js modules
-# build no package that imports it, so they need neither.
+# The android binding and the desktop c abi (sdk/cgo) build the sdk's hotspot
+# proxy (sdk/hotspot), which imports the proxy repo, and it brings userwireguard:
+# both modules require the tagged proxy and userwireguard. The js module builds
+# no package that imports it, so it needs neither.
 (cd $BUILD_HOME/sdk/build &&
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
@@ -2102,6 +2103,8 @@ error_trap 'sdk build edit'
     go_mod_edit_require github.com/urnetwork/glog &&
     go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
+    go_mod_edit_require github.com/urnetwork/proxy &&
+    go_mod_edit_require github.com/urnetwork/userwireguard &&
     go_mod_edit_require github.com/urnetwork/sdk)
 error_trap 'sdk cgo edit'
 
