@@ -2521,6 +2521,8 @@ github_release_upload () {
     if (( reconcile_status == 0 )); then
         local retained_sha=$(shasum -a 256 "$2" | awk '{print $1}')
         VIRUSTOTAL_ARTIFACTS+=("|[$1](https://github.com/urnetwork/build/releases/download/v${EXTERNAL_WARP_VERSION}/$1)|\`$retained_sha\`|retained verified publication|")
+        builder_sums_record "$1" "$2"
+        error_trap "record the sha256 of $1"
         return 0
     elif (( reconcile_status != 10 )); then
         exit "$reconcile_status"
@@ -2535,6 +2537,106 @@ github_release_upload () {
     error_trap "github release upload $1"
     python3 "$BUILD_HOME/all/release-publication.py" asset "$GITHUB_RELEASE_ID" "$1" "$2" >/dev/null
     error_trap "verify published github release artifact $1"
+    builder_sums_record "$1" "$2"
+    error_trap "record the sha256 of $1"
+}
+
+# builder_sums_record NAME PATH: notes the sha256 of a file this release now
+# has on GitHub, checked above, for the release's BUILDER-SHA256SUMS. The
+# record is kept per version next to the other checkpoints, so a resumed run
+# still lists what earlier runs uploaded. A file never leaves a draft, so the
+# record only grows.
+builder_sums_record () {
+    local record="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums/record"
+    mkdir -p "${record:h}" || return 1
+    print -r -- "$(shasum -a 256 "$2" | awk '{print $1}')  $1" >> "$record"
+}
+
+# builder_sums_sign DIR: writes DIR/BUILDER-SHA256SUMS from the record and
+# signs it with this machine's chip key into DIR/BUILDER-SHA256SUMS.sigs. The
+# list's first line is "urnetwork-build-sums 1 v<version>"; then one
+# "<sha256>  <name>" line per file, sorted by name. The signature covers the
+# label urnetwork-build-1 (chipsign's build purpose), with no prompt. When a
+# resumed run makes the same list, the earlier signature is kept: the chip's
+# signatures differ each time, and a draft never takes a second file of the
+# same name. On failure it returns 1 with the reason in builder_sums_problem.
+builder_sums_sign () {
+    local dir="$1"
+    local record="$dir/record" list="$dir/BUILDER-SHA256SUMS" sigs="$dir/BUILDER-SHA256SUMS.sigs"
+    local fresh="$dir/BUILDER-SHA256SUMS.new" signature duplicate
+    builder_sums_problem=""
+    if [[ -z "${BUILD_CHIPSIGN:-}" || -z "${BUILD_CHIP_KEY:-}" || -z "${BUILD_CHIP_KEY_ID:-}" ]]; then
+        builder_sums_problem="BUILD_CHIPSIGN, BUILD_CHIP_KEY and BUILD_CHIP_KEY_ID are not set (xops builder/build.sh sets them)"
+        return 1
+    fi
+    if [[ ! -x "$BUILD_CHIPSIGN" || ! -f "$BUILD_CHIP_KEY" ]]; then
+        builder_sums_problem="no chip tool at $BUILD_CHIPSIGN, or no key file at $BUILD_CHIP_KEY"
+        return 1
+    fi
+    if [[ ! -s "$record" ]]; then
+        builder_sums_problem="no uploaded file of this release was recorded"
+        return 1
+    fi
+    {
+        print -r -- "urnetwork-build-sums 1 v${EXTERNAL_WARP_VERSION}"
+        grep -v -E '  BUILDER-SHA256SUMS(\.sigs)?$' "$record" | LC_ALL=C sort -u -k2,2 -k1,1
+    } > "$fresh" || {
+        builder_sums_problem="could not write $fresh"
+        return 1
+    }
+    duplicate=$(tail -n +2 "$fresh" | awk '{print $2}' | uniq -d | head -n 1)
+    if [[ -n "$duplicate" ]]; then
+        builder_sums_problem="two different files named $duplicate were uploaded"
+        return 1
+    fi
+    if [[ -f "$list" && -f "$sigs" ]] && cmp -s "$fresh" "$list"; then
+        rm -f "$fresh"
+        return 0
+    fi
+    mv -f "$fresh" "$list" && rm -f "$sigs" || {
+        builder_sums_problem="could not replace $list"
+        return 1
+    }
+    signature=$("$BUILD_CHIPSIGN" sign --key "$BUILD_CHIP_KEY" --key-id "$BUILD_CHIP_KEY_ID" \
+        --reason "Sign the nightly's list of its files" < "$list" 2> "$dir/chipsign.err") || {
+        builder_sums_problem="the chip did not sign: $(tail -n 3 "$dir/chipsign.err" 2>/dev/null)"
+        return 1
+    }
+    # an ML-DSA-87 signature is 4627 bytes: 6172 characters of base64
+    if [[ ${#signature} -ne 6172 || "$signature" == *[!A-Za-z0-9+/=]* ]]; then
+        builder_sums_problem="the chip tool returned something that is not an ML-DSA-87 signature"
+        return 1
+    fi
+    print -r -- "urnetwork-signatures 1" > "$sigs" &&
+        print -r -- "ml-dsa-87 $BUILD_CHIP_KEY_ID $signature" >> "$sigs" || {
+        rm -f "$sigs"
+        builder_sums_problem="could not write $sigs"
+        return 1
+    }
+}
+
+# builder_sums_publish [prerelease]: the last uploads to a draft, before it is
+# published (factury H4, design 3.6 step 1). The release program trusts a
+# file's hash only when GitHub's hash and this machine's signed list agree, so
+# a stand-in for api.github.com cannot get a changed file signed. The main
+# release first gets the provider install scripts (connect scripts/), with
+# the version in their names: they replace themselves only with a copy the
+# release's signed SHA256SUMS lists. If the list cannot be signed, the run
+# stops here, says why, and the draft is not published.
+builder_sums_publish () {
+    local dir="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums" script
+    local -a scripts=(Provider_Install_Linux.sh Provider_Install_macOS.sh Provider_Install_Win32.ps1 urnet-tools.ps1 urnetwork-updater.ps1)
+    if [ ! "$1" ]; then
+        for script in $scripts; do
+            github_release_upload "${script%.*}-${EXTERNAL_WARP_VERSION}.${script##*.}" "$BUILD_HOME/connect/scripts/$script"
+        done
+    fi
+    if ! builder_sums_sign "$dir"; then
+        builder_message "error: \`v${EXTERNAL_WARP_VERSION}\` is not published: the build machine could not sign its list of files (BUILDER-SHA256SUMS): $builder_sums_problem"
+        exit 1
+    fi
+    github_release_upload BUILDER-SHA256SUMS "$dir/BUILDER-SHA256SUMS"
+    github_release_upload BUILDER-SHA256SUMS.sigs "$dir/BUILDER-SHA256SUMS.sigs"
 }
 
 # Stable SDK package assets are staged for a later stable release, not shipped
@@ -2652,6 +2754,8 @@ github_create_release () {
     local finalized_status=$?
     if (( finalized_status == 10 )); then return 0; fi
     if (( finalized_status != 0 )); then exit "$finalized_status"; fi
+    # the signed list of this machine's files, before anything is published
+    builder_sums_publish "$1"
     if [ "$1" ]; then
         PRE_RELEASE=true
         HEADER="This is an architecture-specific release of v${EXTERNAL_WARP_VERSION%?}0"

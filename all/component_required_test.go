@@ -167,7 +167,7 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload")
+	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record")
 	if strings.Contains(source, "sdk_package_stage desktop") {
 		stage := componentFunctions(t, "sdk_package_stage")
 		if stage == "" {
