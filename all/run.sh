@@ -432,6 +432,111 @@ require_windows_artifacts () {
     done
 }
 
+# The Authenticode signature on the Windows installers, made with osslsigncode
+# on this host after the VM build and before release_complete, so the MSIs that
+# BUILDER-SHA256SUMS lists and the release carries are the signed ones. The
+# program files inside an MSI stay as the VM built them: signing those needs
+# the key inside the VM (windows/app/build.ps1 -SignThumbprint).
+#
+# Until a certificate is configured this says so and skips: the MSIs then ship
+# without an Authenticode signature, as before. Configured is one of
+#   PKCS#11 (a hardware token, or a signing service's PKCS#11 module):
+#     WINDOWS_CODESIGN_PKCS11_MODULE  the module's path
+#     WINDOWS_CODESIGN_PKCS11_KEY     the key's pkcs11: URI
+#     WINDOWS_CODESIGN_CERT           the certificate chain, PEM, leaf first
+#     WINDOWS_CODESIGN_PASSWORD_FILE  a file with the PIN, if the module wants one
+#   PKCS#12 (a key file; public CAs no longer issue these, so for tests):
+#     WINDOWS_CODESIGN_PKCS12         the .p12 or .pfx
+#     WINDOWS_CODESIGN_PASSWORD_FILE  a file with its password
+# and, for either, both of
+#     WINDOWS_CODESIGN_LEAF_SHA256    the signing certificate's SHA-256 (of its
+#                                     DER, 64 lowercase hex): every signature
+#                                     must verify as this certificate's
+#     WINDOWS_CODESIGN_TIMESTAMP_URL  the CA's RFC 3161 timestamp server(s),
+#                                     space-separated, tried in order
+# Optional: WINDOWS_CODESIGN_CA_FILE and WINDOWS_CODESIGN_TSA_CA_FILE, the roots
+# the signature and its timestamp verify with (default: osslsigncode's), and
+# OSSLSIGNCODE, the program (default: osslsigncode on PATH; brew install
+# osslsigncode). Once configured, a signature that cannot be made or verified
+# stops the build before anything is published.
+windows_codesign () {
+    local output_directory="$1" tool="${OSSLSIGNCODE:-osslsigncode}" msi signed url
+    local -a key_args timestamp_args verify_args msis
+    if [[ -z "${WINDOWS_CODESIGN_PKCS11_MODULE:-}${WINDOWS_CODESIGN_PKCS11_KEY:-}${WINDOWS_CODESIGN_PKCS12:-}" ]]; then
+        builder_message "windows code signing skipped: no certificate is configured (WINDOWS_CODESIGN_PKCS11_MODULE or WINDOWS_CODESIGN_PKCS12, see windows_codesign in all/run.sh); the MSIs ship without an Authenticode signature"
+        return 0
+    fi
+    if [[ -n "${WINDOWS_CODESIGN_PKCS12:-}" ]]; then
+        if [[ -n "${WINDOWS_CODESIGN_PKCS11_MODULE:-}${WINDOWS_CODESIGN_PKCS11_KEY:-}" ]]; then
+            builder_message "error: windows code signing: configure PKCS#11 or PKCS#12, not both"
+            return 2
+        fi
+        if [[ ! -r "$WINDOWS_CODESIGN_PKCS12" || ! -r "${WINDOWS_CODESIGN_PASSWORD_FILE:-}" ]]; then
+            builder_message "error: windows code signing: WINDOWS_CODESIGN_PKCS12 and WINDOWS_CODESIGN_PASSWORD_FILE must be readable files"
+            return 2
+        fi
+        key_args=(-pkcs12 "$WINDOWS_CODESIGN_PKCS12" -readpass "$WINDOWS_CODESIGN_PASSWORD_FILE")
+    else
+        if [[ ! -r "${WINDOWS_CODESIGN_PKCS11_MODULE:-}" || "${WINDOWS_CODESIGN_PKCS11_KEY:-}" != pkcs11:* || ! -r "${WINDOWS_CODESIGN_CERT:-}" ]]; then
+            builder_message "error: windows code signing: PKCS#11 needs WINDOWS_CODESIGN_PKCS11_MODULE (a readable module), WINDOWS_CODESIGN_PKCS11_KEY (a pkcs11: URI) and WINDOWS_CODESIGN_CERT (a readable PEM chain)"
+            return 2
+        fi
+        key_args=(-pkcs11module "$WINDOWS_CODESIGN_PKCS11_MODULE" -key "$WINDOWS_CODESIGN_PKCS11_KEY" -certs "$WINDOWS_CODESIGN_CERT")
+        if [[ -n "${WINDOWS_CODESIGN_PASSWORD_FILE:-}" ]]; then
+            key_args+=(-readpass "$WINDOWS_CODESIGN_PASSWORD_FILE")
+        fi
+    fi
+    if [[ ! "${WINDOWS_CODESIGN_LEAF_SHA256:-}" =~ '^[0-9a-f]{64}$' ]]; then
+        builder_message "error: windows code signing: WINDOWS_CODESIGN_LEAF_SHA256 must be the certificate's SHA-256, 64 lowercase hex"
+        return 2
+    fi
+    for url in ${=WINDOWS_CODESIGN_TIMESTAMP_URL:-}; do
+        if [[ "$url" != http://* && "$url" != https://* ]]; then
+            builder_message "error: windows code signing: $url is not an http(s) timestamp server"
+            return 2
+        fi
+        timestamp_args+=(-ts "$url")
+    done
+    if (( ${#timestamp_args} == 0 )); then
+        builder_message "error: windows code signing: WINDOWS_CODESIGN_TIMESTAMP_URL must name the CA's RFC 3161 timestamp server"
+        return 2
+    fi
+    if ! command -v "$tool" > /dev/null; then
+        builder_message "error: windows code signing: $tool is not installed (brew install osslsigncode)"
+        return 2
+    fi
+    verify_args=(-require-leaf-hash "sha256:$WINDOWS_CODESIGN_LEAF_SHA256" -ignore-cdp)
+    if [[ -n "${WINDOWS_CODESIGN_CA_FILE:-}" ]]; then verify_args+=(-CAfile "$WINDOWS_CODESIGN_CA_FILE"); fi
+    if [[ -n "${WINDOWS_CODESIGN_TSA_CA_FILE:-}" ]]; then verify_args+=(-TSA-CAfile "$WINDOWS_CODESIGN_TSA_CA_FILE"); fi
+    msis=("$output_directory"/*.msi(N))
+    if (( ${#msis} == 0 )); then
+        builder_message "error: windows code signing: no MSI in $output_directory"
+        return 2
+    fi
+    for msi in "${msis[@]}"; do
+        # signed beside it, then moved over it only once it verifies
+        signed="$msi.signing"
+        rm -f "$signed" "$signed.log"
+        if ! "$tool" sign "${key_args[@]}" -h sha256 -add-msi-dse -n URnetwork -i https://ur.io \
+                "${timestamp_args[@]}" -in "$msi" -out "$signed" > "$signed.log" 2>&1; then
+            builder_message "error: windows code signing: signing ${msi:t} failed: $(tail -n 3 "$signed.log")"
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        if ! "$tool" verify "${verify_args[@]}" -in "$signed" >> "$signed.log" 2>&1; then
+            builder_message "error: windows code signing: the signature on ${msi:t} does not verify as WINDOWS_CODESIGN_LEAF_SHA256's certificate: $(tail -n 3 "$signed.log")"
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        if ! mv -f "$signed" "$msi"; then
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        rm -f "$signed.log"
+        builder_message "windows code signing: signed and verified ${msi:t}"
+    done
+}
+
 # Every selected Linux role/architecture and the existing single Flatpak are required.
 require_linux_artifacts () {
     local output_directory="$1" version="$2" architecture package_arch role flatpak_arch
@@ -2521,6 +2626,8 @@ github_release_upload () {
     if (( reconcile_status == 0 )); then
         local retained_sha=$(shasum -a 256 "$2" | awk '{print $1}')
         VIRUSTOTAL_ARTIFACTS+=("|[$1](https://github.com/urnetwork/build/releases/download/v${EXTERNAL_WARP_VERSION}/$1)|\`$retained_sha\`|retained verified publication|")
+        builder_sums_record "$1" "$2"
+        error_trap "record the sha256 of $1"
         return 0
     elif (( reconcile_status != 10 )); then
         exit "$reconcile_status"
@@ -2535,6 +2642,106 @@ github_release_upload () {
     error_trap "github release upload $1"
     python3 "$BUILD_HOME/all/release-publication.py" asset "$GITHUB_RELEASE_ID" "$1" "$2" >/dev/null
     error_trap "verify published github release artifact $1"
+    builder_sums_record "$1" "$2"
+    error_trap "record the sha256 of $1"
+}
+
+# builder_sums_record NAME PATH: notes the sha256 of a file this release now
+# has on GitHub, checked above, for the release's BUILDER-SHA256SUMS. The
+# record is kept per version next to the other checkpoints, so a resumed run
+# still lists what earlier runs uploaded. A file never leaves a draft, so the
+# record only grows.
+builder_sums_record () {
+    local record="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums/record"
+    mkdir -p "${record:h}" || return 1
+    print -r -- "$(shasum -a 256 "$2" | awk '{print $1}')  $1" >> "$record"
+}
+
+# builder_sums_sign DIR: writes DIR/BUILDER-SHA256SUMS from the record and
+# signs it with this machine's chip key into DIR/BUILDER-SHA256SUMS.sigs. The
+# list's first line is "urnetwork-build-sums 1 v<version>"; then one
+# "<sha256>  <name>" line per file, sorted by name. The signature covers the
+# label urnetwork-build-1 (chipsign's build purpose), with no prompt. When a
+# resumed run makes the same list, the earlier signature is kept: the chip's
+# signatures differ each time, and a draft never takes a second file of the
+# same name. On failure it returns 1 with the reason in builder_sums_problem.
+builder_sums_sign () {
+    local dir="$1"
+    local record="$dir/record" list="$dir/BUILDER-SHA256SUMS" sigs="$dir/BUILDER-SHA256SUMS.sigs"
+    local fresh="$dir/BUILDER-SHA256SUMS.new" signature duplicate
+    builder_sums_problem=""
+    if [[ -z "${BUILD_CHIPSIGN:-}" || -z "${BUILD_CHIP_KEY:-}" || -z "${BUILD_CHIP_KEY_ID:-}" ]]; then
+        builder_sums_problem="BUILD_CHIPSIGN, BUILD_CHIP_KEY and BUILD_CHIP_KEY_ID are not set (xops builder/build.sh sets them)"
+        return 1
+    fi
+    if [[ ! -x "$BUILD_CHIPSIGN" || ! -f "$BUILD_CHIP_KEY" ]]; then
+        builder_sums_problem="no chip tool at $BUILD_CHIPSIGN, or no key file at $BUILD_CHIP_KEY"
+        return 1
+    fi
+    if [[ ! -s "$record" ]]; then
+        builder_sums_problem="no uploaded file of this release was recorded"
+        return 1
+    fi
+    {
+        print -r -- "urnetwork-build-sums 1 v${EXTERNAL_WARP_VERSION}"
+        grep -v -E '  BUILDER-SHA256SUMS(\.sigs)?$' "$record" | LC_ALL=C sort -u -k2,2 -k1,1
+    } > "$fresh" || {
+        builder_sums_problem="could not write $fresh"
+        return 1
+    }
+    duplicate=$(tail -n +2 "$fresh" | awk '{print $2}' | uniq -d | head -n 1)
+    if [[ -n "$duplicate" ]]; then
+        builder_sums_problem="two different files named $duplicate were uploaded"
+        return 1
+    fi
+    if [[ -f "$list" && -f "$sigs" ]] && cmp -s "$fresh" "$list"; then
+        rm -f "$fresh"
+        return 0
+    fi
+    mv -f "$fresh" "$list" && rm -f "$sigs" || {
+        builder_sums_problem="could not replace $list"
+        return 1
+    }
+    signature=$("$BUILD_CHIPSIGN" sign --key "$BUILD_CHIP_KEY" --key-id "$BUILD_CHIP_KEY_ID" \
+        --reason "Sign the nightly's list of its files" < "$list" 2> "$dir/chipsign.err") || {
+        builder_sums_problem="the chip did not sign: $(tail -n 3 "$dir/chipsign.err" 2>/dev/null)"
+        return 1
+    }
+    # an ML-DSA-87 signature is 4627 bytes: 6172 characters of base64
+    if [[ ${#signature} -ne 6172 || "$signature" == *[!A-Za-z0-9+/=]* ]]; then
+        builder_sums_problem="the chip tool returned something that is not an ML-DSA-87 signature"
+        return 1
+    fi
+    print -r -- "urnetwork-signatures 1" > "$sigs" &&
+        print -r -- "ml-dsa-87 $BUILD_CHIP_KEY_ID $signature" >> "$sigs" || {
+        rm -f "$sigs"
+        builder_sums_problem="could not write $sigs"
+        return 1
+    }
+}
+
+# builder_sums_publish [prerelease]: the last uploads to a draft, before it is
+# published (factury H4, design 3.6 step 1). The release program trusts a
+# file's hash only when GitHub's hash and this machine's signed list agree, so
+# a stand-in for api.github.com cannot get a changed file signed. The main
+# release first gets the provider install scripts (connect scripts/), with
+# the version in their names: they replace themselves only with a copy the
+# release's signed SHA256SUMS lists. If the list cannot be signed, the run
+# stops here, says why, and the draft is not published.
+builder_sums_publish () {
+    local dir="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums" script
+    local -a scripts=(Provider_Install_Linux.sh Provider_Install_macOS.sh Provider_Install_Win32.ps1 urnet-tools.ps1 urnetwork-updater.ps1)
+    if [ ! "$1" ]; then
+        for script in $scripts; do
+            github_release_upload "${script%.*}-${EXTERNAL_WARP_VERSION}.${script##*.}" "$BUILD_HOME/connect/scripts/$script"
+        done
+    fi
+    if ! builder_sums_sign "$dir"; then
+        builder_message "error: \`v${EXTERNAL_WARP_VERSION}\` is not published: the build machine could not sign its list of files (BUILDER-SHA256SUMS): $builder_sums_problem"
+        exit 1
+    fi
+    github_release_upload BUILDER-SHA256SUMS "$dir/BUILDER-SHA256SUMS"
+    github_release_upload BUILDER-SHA256SUMS.sigs "$dir/BUILDER-SHA256SUMS.sigs"
 }
 
 # Stable SDK package assets are staged for a later stable release, not shipped
@@ -2652,6 +2859,8 @@ github_create_release () {
     local finalized_status=$?
     if (( finalized_status == 10 )); then return 0; fi
     if (( finalized_status != 0 )); then exit "$finalized_status"; fi
+    # the signed list of this machine's files, before anything is published
+    builder_sums_publish "$1"
     if [ "$1" ]; then
         PRE_RELEASE=true
         HEADER="This is an architecture-specific release of v${EXTERNAL_WARP_VERSION%?}0"
@@ -3202,6 +3411,8 @@ OUT_DIR="$DESKTOP_OUT/windows" "$BUILD_HOME/all/build-windows.sh"
 error_trap 'windows build'
 require_windows_artifacts "$DESKTOP_OUT/windows" "$EXTERNAL_WARP_VERSION"
 error_trap 'required windows artifacts'
+windows_codesign "$DESKTOP_OUT/windows"
+error_trap 'windows code signing'
 release_complete windows "$DESKTOP_OUT/windows" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 fi
 require_windows_artifacts "$DESKTOP_OUT/windows" "$EXTERNAL_WARP_VERSION"
