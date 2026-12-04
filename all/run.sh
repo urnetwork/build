@@ -432,6 +432,111 @@ require_windows_artifacts () {
     done
 }
 
+# The Authenticode signature on the Windows installers, made with osslsigncode
+# on this host after the VM build and before release_complete, so the MSIs that
+# BUILDER-SHA256SUMS lists and the release carries are the signed ones. The
+# program files inside an MSI stay as the VM built them: signing those needs
+# the key inside the VM (windows/app/build.ps1 -SignThumbprint).
+#
+# Until a certificate is configured this says so and skips: the MSIs then ship
+# without an Authenticode signature, as before. Configured is one of
+#   PKCS#11 (a hardware token, or a signing service's PKCS#11 module):
+#     WINDOWS_CODESIGN_PKCS11_MODULE  the module's path
+#     WINDOWS_CODESIGN_PKCS11_KEY     the key's pkcs11: URI
+#     WINDOWS_CODESIGN_CERT           the certificate chain, PEM, leaf first
+#     WINDOWS_CODESIGN_PASSWORD_FILE  a file with the PIN, if the module wants one
+#   PKCS#12 (a key file; public CAs no longer issue these, so for tests):
+#     WINDOWS_CODESIGN_PKCS12         the .p12 or .pfx
+#     WINDOWS_CODESIGN_PASSWORD_FILE  a file with its password
+# and, for either, both of
+#     WINDOWS_CODESIGN_LEAF_SHA256    the signing certificate's SHA-256 (of its
+#                                     DER, 64 lowercase hex): every signature
+#                                     must verify as this certificate's
+#     WINDOWS_CODESIGN_TIMESTAMP_URL  the CA's RFC 3161 timestamp server(s),
+#                                     space-separated, tried in order
+# Optional: WINDOWS_CODESIGN_CA_FILE and WINDOWS_CODESIGN_TSA_CA_FILE, the roots
+# the signature and its timestamp verify with (default: osslsigncode's), and
+# OSSLSIGNCODE, the program (default: osslsigncode on PATH; brew install
+# osslsigncode). Once configured, a signature that cannot be made or verified
+# stops the build before anything is published.
+windows_codesign () {
+    local output_directory="$1" tool="${OSSLSIGNCODE:-osslsigncode}" msi signed url
+    local -a key_args timestamp_args verify_args msis
+    if [[ -z "${WINDOWS_CODESIGN_PKCS11_MODULE:-}${WINDOWS_CODESIGN_PKCS11_KEY:-}${WINDOWS_CODESIGN_PKCS12:-}" ]]; then
+        builder_message "windows code signing skipped: no certificate is configured (WINDOWS_CODESIGN_PKCS11_MODULE or WINDOWS_CODESIGN_PKCS12, see windows_codesign in all/run.sh); the MSIs ship without an Authenticode signature"
+        return 0
+    fi
+    if [[ -n "${WINDOWS_CODESIGN_PKCS12:-}" ]]; then
+        if [[ -n "${WINDOWS_CODESIGN_PKCS11_MODULE:-}${WINDOWS_CODESIGN_PKCS11_KEY:-}" ]]; then
+            builder_message "error: windows code signing: configure PKCS#11 or PKCS#12, not both"
+            return 2
+        fi
+        if [[ ! -r "$WINDOWS_CODESIGN_PKCS12" || ! -r "${WINDOWS_CODESIGN_PASSWORD_FILE:-}" ]]; then
+            builder_message "error: windows code signing: WINDOWS_CODESIGN_PKCS12 and WINDOWS_CODESIGN_PASSWORD_FILE must be readable files"
+            return 2
+        fi
+        key_args=(-pkcs12 "$WINDOWS_CODESIGN_PKCS12" -readpass "$WINDOWS_CODESIGN_PASSWORD_FILE")
+    else
+        if [[ ! -r "${WINDOWS_CODESIGN_PKCS11_MODULE:-}" || "${WINDOWS_CODESIGN_PKCS11_KEY:-}" != pkcs11:* || ! -r "${WINDOWS_CODESIGN_CERT:-}" ]]; then
+            builder_message "error: windows code signing: PKCS#11 needs WINDOWS_CODESIGN_PKCS11_MODULE (a readable module), WINDOWS_CODESIGN_PKCS11_KEY (a pkcs11: URI) and WINDOWS_CODESIGN_CERT (a readable PEM chain)"
+            return 2
+        fi
+        key_args=(-pkcs11module "$WINDOWS_CODESIGN_PKCS11_MODULE" -key "$WINDOWS_CODESIGN_PKCS11_KEY" -certs "$WINDOWS_CODESIGN_CERT")
+        if [[ -n "${WINDOWS_CODESIGN_PASSWORD_FILE:-}" ]]; then
+            key_args+=(-readpass "$WINDOWS_CODESIGN_PASSWORD_FILE")
+        fi
+    fi
+    if [[ ! "${WINDOWS_CODESIGN_LEAF_SHA256:-}" =~ '^[0-9a-f]{64}$' ]]; then
+        builder_message "error: windows code signing: WINDOWS_CODESIGN_LEAF_SHA256 must be the certificate's SHA-256, 64 lowercase hex"
+        return 2
+    fi
+    for url in ${=WINDOWS_CODESIGN_TIMESTAMP_URL:-}; do
+        if [[ "$url" != http://* && "$url" != https://* ]]; then
+            builder_message "error: windows code signing: $url is not an http(s) timestamp server"
+            return 2
+        fi
+        timestamp_args+=(-ts "$url")
+    done
+    if (( ${#timestamp_args} == 0 )); then
+        builder_message "error: windows code signing: WINDOWS_CODESIGN_TIMESTAMP_URL must name the CA's RFC 3161 timestamp server"
+        return 2
+    fi
+    if ! command -v "$tool" > /dev/null; then
+        builder_message "error: windows code signing: $tool is not installed (brew install osslsigncode)"
+        return 2
+    fi
+    verify_args=(-require-leaf-hash "sha256:$WINDOWS_CODESIGN_LEAF_SHA256" -ignore-cdp)
+    if [[ -n "${WINDOWS_CODESIGN_CA_FILE:-}" ]]; then verify_args+=(-CAfile "$WINDOWS_CODESIGN_CA_FILE"); fi
+    if [[ -n "${WINDOWS_CODESIGN_TSA_CA_FILE:-}" ]]; then verify_args+=(-TSA-CAfile "$WINDOWS_CODESIGN_TSA_CA_FILE"); fi
+    msis=("$output_directory"/*.msi(N))
+    if (( ${#msis} == 0 )); then
+        builder_message "error: windows code signing: no MSI in $output_directory"
+        return 2
+    fi
+    for msi in "${msis[@]}"; do
+        # signed beside it, then moved over it only once it verifies
+        signed="$msi.signing"
+        rm -f "$signed" "$signed.log"
+        if ! "$tool" sign "${key_args[@]}" -h sha256 -add-msi-dse -n URnetwork -i https://ur.io \
+                "${timestamp_args[@]}" -in "$msi" -out "$signed" > "$signed.log" 2>&1; then
+            builder_message "error: windows code signing: signing ${msi:t} failed: $(tail -n 3 "$signed.log")"
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        if ! "$tool" verify "${verify_args[@]}" -in "$signed" >> "$signed.log" 2>&1; then
+            builder_message "error: windows code signing: the signature on ${msi:t} does not verify as WINDOWS_CODESIGN_LEAF_SHA256's certificate: $(tail -n 3 "$signed.log")"
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        if ! mv -f "$signed" "$msi"; then
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        rm -f "$signed.log"
+        builder_message "windows code signing: signed and verified ${msi:t}"
+    done
+}
+
 # Every selected Linux role/architecture and the existing single Flatpak are required.
 require_linux_artifacts () {
     local output_directory="$1" version="$2" architecture package_arch role flatpak_arch
@@ -3306,6 +3411,8 @@ OUT_DIR="$DESKTOP_OUT/windows" "$BUILD_HOME/all/build-windows.sh"
 error_trap 'windows build'
 require_windows_artifacts "$DESKTOP_OUT/windows" "$EXTERNAL_WARP_VERSION"
 error_trap 'required windows artifacts'
+windows_codesign "$DESKTOP_OUT/windows"
+error_trap 'windows code signing'
 release_complete windows "$DESKTOP_OUT/windows" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 fi
 require_windows_artifacts "$DESKTOP_OUT/windows" "$EXTERNAL_WARP_VERSION"

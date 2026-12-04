@@ -167,7 +167,7 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record")
+	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign")
 	if strings.Contains(source, "sdk_package_stage desktop") {
 		stage := componentFunctions(t, "sdk_package_stage")
 		if stage == "" {
@@ -185,6 +185,10 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 		"ROLES=daemon gui",
 		"ARCH=arm64",
 		"WINDOWS_BUILD_ARCHITECTURES=amd64,arm64",
+		// no Windows code signing unless a test configures it
+		"WINDOWS_CODESIGN_PKCS11_MODULE=",
+		"WINDOWS_CODESIGN_PKCS11_KEY=",
+		"WINDOWS_CODESIGN_PKCS12=",
 	}, overrides...)...)
 	output, err := command.CombinedOutput()
 	if ctx.Err() != nil {
