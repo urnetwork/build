@@ -27,7 +27,7 @@ cat > "$BUILD_HOME/chipsign" <<'CHIPSIGN'
 #!/bin/sh
 printf 'chip:sign\n' >> "$BUILD_HOME/events"
 if [ "$CHIP_FAIL" = 1 ]; then echo "chipsign: the chip refused" >&2; exit 1; fi
-if [ "$1" != sign ] || [ "$3" != "$BUILD_CHIP_KEY" ] || [ "$5" != dffce3700fc77f9b ]; then echo "chipsign: wrong arguments" >&2; exit 2; fi
+if [ "$1" != sign ] || [ "$3" != "$BUILD_CHIP_KEY" ] || [ "$5" != f16e7e1d7bd53451 ]; then echo "chipsign: wrong arguments" >&2; exit 2; fi
 cat > "$BUILD_HOME/chipsign-signed"
 # a stand-in signature, as long as an ML-DSA-87 one: 6172 base64 characters
 head -c 4627 /dev/zero | base64 | tr -d '\n'
@@ -36,7 +36,7 @@ CHIPSIGN
 chmod +x "$BUILD_HOME/chipsign"
 : > "$BUILD_HOME/build.chipkey"
 if [ "$NO_KEY" != 1 ]; then
-    export BUILD_CHIPSIGN="$BUILD_HOME/chipsign" BUILD_CHIP_KEY="$BUILD_HOME/build.chipkey" BUILD_CHIP_KEY_ID=dffce3700fc77f9b
+    export BUILD_CHIPSIGN="$BUILD_HOME/chipsign" BUILD_CHIP_KEY="$BUILD_HOME/build.chipkey" BUILD_CHIP_KEY_ID=f16e7e1d7bd53451
 fi
 builder_message() { printf 'message:%s\n' "$1" >> "$event_log"; }
 `
@@ -122,7 +122,7 @@ func TestBuilderSumsSignedAndUploadedBeforePublishing(t *testing.T) {
 		t.Fatalf("BUILDER-SHA256SUMS:\n%s\nwant:\n%s", list, want)
 	}
 	lines := strings.Split(strings.TrimSuffix(sigs, "\n"), "\n")
-	if len(lines) != 2 || lines[0] != "urnetwork-signatures 1" || !strings.HasPrefix(lines[1], "ml-dsa-87 dffce3700fc77f9b ") || len(lines[1]) != len("ml-dsa-87 dffce3700fc77f9b ")+6172 {
+	if len(lines) != 2 || lines[0] != "urnetwork-signatures 1" || !strings.HasPrefix(lines[1], "ml-dsa-87 f16e7e1d7bd53451 ") || len(lines[1]) != len("ml-dsa-87 f16e7e1d7bd53451 ")+6172 {
 		t.Fatalf("BUILDER-SHA256SUMS.sigs:\n%.200s", sigs)
 	}
 }
