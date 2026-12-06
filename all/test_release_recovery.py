@@ -449,26 +449,31 @@ refresh_crypto_sanctions() {
         paths = {"web":[self.workspace/"build/web/web/build/preview.ur.xyz"],
                  "mmm":[self.workspace/"mmm/mmm/build/preview.ur.io",self.workspace/"mmm/mmm/build/lag.dev"]}
         receipts = {}
+        sources = {"build/sidecar": {"head": "checked", "diff": "clean"}}
         for name, outputs in paths.items():
             for target in outputs:
                 target.mkdir(parents=True)
                 (target/"index.html").write_text("checked candidate")
-            receipts[name] = {"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(outputs),"sources":{"pinned":"source"}}
+            receipts[name] = {"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(outputs),"sources":sources}
             state.atomic_json(directory/(name+"-candidate.json"),receipts[name])
         # setUp mocks candidate collection for unrelated unit tests; exercise
         # the real implementation here through its unpatched module copy.
-        checked = publication.state.candidate_gate_snapshot(self.workspace, VERSION)
+        checked = publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
         self.assertEqual(set(checked),{"web","mmm"})
+        for changed_sources in ({}, {"build/sidecar": {"head": "advanced", "diff": "clean"}},
+                                {"build/sidecar": {"head": "checked", "diff": "edited"}}):
+            with self.assertRaisesRegex(publication.state.Refusal, "Sidecar source is missing or changed"):
+                publication.state.candidate_gate_snapshot(self.workspace, VERSION, changed_sources)
         state.atomic_json(directory/"web-candidate.json",dict(receipts["web"],gate="web build without checks"))
         with self.assertRaisesRegex(publication.state.Refusal,"passed web"):
-            publication.state.candidate_gate_snapshot(self.workspace,VERSION)
+            publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
         state.atomic_json(directory/"web-candidate.json",receipts["web"])
         (paths["web"][0]/"index.html").write_text("")
         with self.assertRaises(publication.state.Refusal):
-            publication.state.candidate_gate_snapshot(self.workspace,VERSION)
+            publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
         (directory/"web-candidate.json").unlink()
         with self.assertRaises(OSError):
-            publication.state.candidate_gate_snapshot(self.workspace,VERSION)
+            publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
 
 
 class HostBoundaries(unittest.TestCase):

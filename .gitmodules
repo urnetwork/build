@@ -53,3 +53,7 @@
 [submodule "goidenticons"]
 	path = goidenticons
 	url = git@github.com:urnetwork/goidenticons.git
+# MMM's security build and audit read the metadata list and design from this pin.
+[submodule "sidecar"]
+	path = sidecar
+	url = git@github.com:urnetwork/sidecar.git

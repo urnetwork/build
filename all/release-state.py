@@ -545,7 +545,7 @@ def tool_snapshot(workspace=None):
     return result
 
 
-def candidate_gate_snapshot(workspace, version):
+def candidate_gate_snapshot(workspace, version, sources):
     result = {}
     directory = state_root(workspace) / version
     declared = {
@@ -555,8 +555,17 @@ def candidate_gate_snapshot(workspace, version):
     }
     for name, paths in declared.items():
         receipt = json.loads((directory / (name + "-candidate.json")).read_text())
-        if receipt.get("gate") != name + " make check (WEB_BUILD_CHECKS=1)" or not receipt.get("sources"):
+        checked_sources = receipt.get("sources")
+        if (receipt.get("gate") != name + " make check (WEB_BUILD_CHECKS=1)"
+                or not isinstance(checked_sources, dict) or not checked_sources):
             raise Refusal("missing or invalid passed " + name + " candidate-gate evidence; preparation is not resumable")
+        # The later MMM image rebuild reads the same external source as its
+        # candidate gate. A new pin or local edit requires checking the site again.
+        sidecar_source = "build/sidecar"
+        if name == "mmm" and (
+            sidecar_source not in sources or checked_sources.get(sidecar_source) != sources[sidecar_source]
+        ):
+            raise Refusal("Sidecar source is missing or changed after the MMM candidate gate")
         if [item["path"] for item in receipt.get("outputs", [])] != paths:
             raise Refusal("candidate-gate outputs differ from the canonical site contract")
         verify_outputs(receipt)
@@ -840,7 +849,7 @@ def main():
                  "environment": environment_snapshot(), "toolchain": tool_snapshot(args.workspace),
                  "candidate_evidence": evidence, "stages": {}, "effects": {}, "transitions": []}
         value["published_refs"] = published_refs_snapshot(args.workspace, version)
-        value["candidate_gates"] = candidate_gate_snapshot(args.workspace, version)
+        value["candidate_gates"] = candidate_gate_snapshot(args.workspace, version, value["sources"])
         value["origin_sources"] = value["sources"]
         value["prepared_destinations"] = declared_paths(rest)
         value["seal"] = digest(encoded(value))
