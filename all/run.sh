@@ -2095,6 +2095,16 @@ fdroid_build_path_check () {
 }
 
 
+# Connect's scripts move with its Go module on the release branch.
+provider_release_scripts_dir="$BUILD_HOME/connect${GO_MOD_SUFFIX}/scripts"
+provider_release_scripts=(
+    "$provider_release_scripts_dir/Provider_Install_Linux.sh"
+    "$provider_release_scripts_dir/Provider_Install_macOS.sh"
+    "$provider_release_scripts_dir/Provider_Install_Win32.ps1"
+    "$provider_release_scripts_dir/urnet-tools.ps1"
+    "$provider_release_scripts_dir/urnetwork-updater.ps1"
+)
+
 if [[ -z "${BUILD_RESUME:-}" ]]; then
 (cd $BUILD_HOME/glog &&
     go_mod_edit_module github.com/urnetwork/glog &&
@@ -2159,6 +2169,9 @@ error_trap 'goidenticons push branch'
     go mod edit -dropretract '[v0.0.1, v0.1.13]' &&
     go_mod_fork 'api')
 error_trap 'connect edit'
+
+require_build_artifacts "${provider_release_scripts[@]}"
+error_trap 'required provider release scripts after Connect module fork'
 
 (cd $BUILD_HOME/connect && 
     git_commit &&
@@ -2724,16 +2737,16 @@ builder_sums_sign () {
 # published (factury H4, design 3.6 step 1). The release program trusts a
 # file's hash only when GitHub's hash and this machine's signed list agree, so
 # a stand-in for api.github.com cannot get a changed file signed. The main
-# release first gets the provider install scripts (connect scripts/), with
+# release first gets the provider install scripts from the Connect module, with
 # the version in their names: they replace themselves only with a copy the
 # release's signed SHA256SUMS lists. If the list cannot be signed, the run
 # stops here, says why, and the draft is not published.
 builder_sums_publish () {
-    local dir="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums" script
-    local -a scripts=(Provider_Install_Linux.sh Provider_Install_macOS.sh Provider_Install_Win32.ps1 urnet-tools.ps1 urnetwork-updater.ps1)
+    local dir="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums" script_path script
     if [ ! "$1" ]; then
-        for script in $scripts; do
-            github_release_upload "${script%.*}-${EXTERNAL_WARP_VERSION}.${script##*.}" "$BUILD_HOME/connect/scripts/$script"
+        for script_path in "${provider_release_scripts[@]}"; do
+            script="${script_path:t}"
+            github_release_upload "${script%.*}-${EXTERNAL_WARP_VERSION}.${script##*.}" "$script_path"
         done
     fi
     if ! builder_sums_sign "$dir"; then

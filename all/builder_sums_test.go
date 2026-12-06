@@ -19,9 +19,10 @@ import (
 
 const builderSumsSetup = `
 printf 'fixture:%s\n' "$BUILD_HOME" >> "$event_log"
-mkdir -p "$BUILD_HOME/out" "$BUILD_HOME/connect/scripts"
+GO_MOD_SUFFIX="$PROVIDER_MODULE_SUFFIX"
+mkdir -p "$BUILD_HOME/out" "$BUILD_HOME/connect${GO_MOD_SUFFIX}/scripts"
 for script in Provider_Install_Linux.sh Provider_Install_macOS.sh Provider_Install_Win32.ps1 urnet-tools.ps1 urnetwork-updater.ps1; do
-    printf 'script %s\n' "$script" > "$BUILD_HOME/connect/scripts/$script"
+    printf 'script %s\n' "$script" > "$BUILD_HOME/connect${GO_MOD_SUFFIX}/scripts/$script"
 done
 cat > "$BUILD_HOME/chipsign" <<'CHIPSIGN'
 #!/bin/sh
@@ -53,8 +54,9 @@ printf 'release-published\n' >> "$event_log"
 
 func runBuilderSums(t *testing.T, runs int, overrides ...string) (componentResult, string) {
 	t.Helper()
-	setup := componentFunctions(t, "builder_sums_record", "builder_sums_sign", "builder_sums_publish") + builderSumsSetup
-	defaults := []string{"ASSETS=a.apk b.zip", "PRERELEASE=", "CHIP_FAIL=", "NO_KEY="}
+	paths := componentRegion(t, "provider_release_scripts_dir=", "\n\n")
+	setup := componentFunctions(t, "builder_sums_record", "builder_sums_sign", "builder_sums_publish") + builderSumsSetup + paths
+	defaults := []string{"ASSETS=a.apk b.zip", "PRERELEASE=", "CHIP_FAIL=", "NO_KEY=", "PROVIDER_MODULE_SUFFIX="}
 	result := runComponent(t, strings.Repeat(builderSumsRun, runs), setup, append(defaults, overrides...)...)
 	return result, result.output
 }
@@ -91,7 +93,7 @@ func sha256Line(content, name string) string {
 }
 
 func TestBuilderSumsSignedAndUploadedBeforePublishing(t *testing.T) {
-	result, output := runBuilderSums(t, 1, "ASSETS=b.zip a.apk")
+	result, output := runBuilderSums(t, 1, "ASSETS=b.zip a.apk", "PROVIDER_MODULE_SUFFIX=/v2026")
 	if result.exitCode != 0 {
 		t.Fatalf("exit %d\n%s\n%s", result.exitCode, output, result.events)
 	}
