@@ -6,15 +6,17 @@
 #
 #   ur-channels.zsh <version>
 #
-# A channel only promotes a signed release. The release's SHA256SUMS and SHA256SUMS.sig come from
-# where ur-promote.zsh staged them on mmm, the signature is verified against RELEASE-KEY.pub before
-# anything is read from them, and every checksum a channel carries is taken from those sums, never
+# A channel only promotes a signed release. The release's SHA256SUMS, SHA256SUMS.sig and
+# SHA256SUMS.mldsa come from where ur-promote.zsh staged them on mmm, and both signatures are verified,
+# the RSA-4096 one against RELEASE-KEY.pub and the ML-DSA-87 one against RELEASE-KEY.mldsa (owner
+# decision 822), before anything is read from them, and every checksum a channel carries is taken from those sums, never
 # from a download: nothing here fetches anything. apt and yum are not v1 channels: the owner dropped
 # them (plan-REPO-v1-channels, QD-023), and the .deb and .rpm stay direct downloads that the same
 # signed sums cover.
 #
-# UR_RELEASE_KEY names the published key and UR_PROMOTE_MMM the mmm checkout, as for ur-promote.zsh
-# (default: the sidecar checkout's RELEASE-KEY.pub and mmm, beside this build checkout).
+# UR_RELEASE_KEY and UR_RELEASE_KEY_MLDSA name the published keys, UR_SIGN the ur-sign program and
+# UR_PROMOTE_MMM the mmm checkout, as for ur-promote.zsh (default: the sidecar checkout's
+# RELEASE-KEY.pub and RELEASE-KEY.mldsa, and mmm, beside this build checkout).
 # UR_CHANNELS_OUT is where the channels go (default: ${BUILD_OUT:-<build>/out}/ur-channels/<version>),
 # replaced whole when they render and left as it was on a refusal. Publishing them is the owner's
 # (EXT-8): this pushes nothing and opens nothing.
@@ -36,6 +38,7 @@ version="$1"
 here="${0:A:h}"
 script_root="${0:A:h:h:h}"
 release_key="${UR_RELEASE_KEY:-$script_root/sidecar/RELEASE-KEY.pub}"
+release_key_mldsa="${UR_RELEASE_KEY_MLDSA:-$script_root/sidecar/RELEASE-KEY.mldsa}"
 mmm="${UR_PROMOTE_MMM:-$script_root/mmm}"
 out="${UR_CHANNELS_OUT:-${BUILD_OUT:-${here:h}/out}/ur-channels/$version}"
 
@@ -45,24 +48,38 @@ promoted="$mmm/ur.io/astro/public/recurd/ur/$version"
     ur_channels_die "$promoted holds no SHA256SUMS: only a promoted release has channels (ur-promote.zsh)"
 [[ -s "$promoted/SHA256SUMS.sig" ]] ||
     ur_channels_die "$promoted holds no SHA256SUMS.sig: only a signed release has channels"
+[[ -s "$promoted/SHA256SUMS.mldsa" ]] ||
+    ur_channels_die "$promoted holds no SHA256SUMS.mldsa: only a release with both signatures has channels"
 
-# the published key: one Ed25519 line, or no release is signed yet
-[[ -s "$release_key" ]] ||
-    ur_channels_die "$release_key does not exist: the release key ceremony (EXT-3) has not run, so no release is signed"
+# the published keys: one RSA-4096 line and one ML-DSA-87 line, or nothing to verify with until the
+# ceremony; an Ed25519 or shorter RSA key, or an ML-DSA-65 one, is an old form and refused (owner decision 822)
+[[ -s "$release_key" ]] || ur_channels_die "$release_key does not exist: the release key ceremony (EXT-3) has not run, so no release is signed"
+[[ -s "$release_key_mldsa" ]] || ur_channels_die "$release_key_mldsa does not exist: the release key ceremony (EXT-3) has not run, so no release is signed"
 key_lines=$(grep -c . "$release_key")
 key_type=$(awk 'NF { print $1; exit }' "$release_key")
-[[ "$key_lines" == 1 && "$key_type" == ssh-ed25519 ]] || ur_channels_die "$release_key is not one ssh-ed25519 key"
+[[ "$key_lines" == 1 && "$key_type" == ssh-rsa ]] || ur_channels_die "$release_key is not one ssh-rsa key: the release keys are RSA-4096 and ML-DSA-87 (owner decision 822)"
+key_bits=$(ssh-keygen -l -f "$release_key" 2> /dev/null | awk '{ print $1 }')
+[[ "$key_bits" == 4096 ]] || ur_channels_die "$release_key is not a 4096-bit RSA key"
+ur_sign="${UR_SIGN:-ur-sign}"
+command -v "$ur_sign" > /dev/null || ur_channels_die "no ur-sign program: build the sidecar repository's cmd/ur-sign and name it in UR_SIGN"
+mldsa_fingerprint=$("$ur_sign" fingerprint "$release_key_mldsa") || ur_channels_die "$release_key_mldsa is not one ML-DSA-87 key"
+rsa_fingerprint=$(ssh-keygen -l -f "$release_key" | awk '{ print $2 }')
 
 work=$(mktemp -d) || exit 1
 staging="$out.rendering.$$"
 trap 'rm -rf "$work" "$staging"' EXIT
 
 # the copies verified are the copies read
-cp "$promoted/SHA256SUMS" "$work/SHA256SUMS" && cp "$promoted/SHA256SUMS.sig" "$work/SHA256SUMS.sig" || exit 1
+cp "$promoted/SHA256SUMS" "$work/SHA256SUMS" && cp "$promoted/SHA256SUMS.sig" "$work/SHA256SUMS.sig" &&
+    cp "$promoted/SHA256SUMS.mldsa" "$work/SHA256SUMS.mldsa" || exit 1
 print -r -- "ur-release namespaces=\"ur-release\" $(awk 'NF { print $1, $2; exit }' "$release_key")" > "$work/allowed_signers"
 ssh-keygen -Y verify -f "$work/allowed_signers" -I ur-release -n ur-release -s "$work/SHA256SUMS.sig" < "$work/SHA256SUMS" > "$work/verify.log" 2>&1 || {
     cat "$work/verify.log" >&2
     ur_channels_die "$promoted/SHA256SUMS.sig does not verify against $release_key"
+}
+"$ur_sign" verify "$release_key_mldsa" "$work/SHA256SUMS" "$work/SHA256SUMS.mldsa" > "$work/verify.log" 2>&1 || {
+    cat "$work/verify.log" >&2
+    ur_channels_die "$promoted/SHA256SUMS.mldsa does not verify against $release_key_mldsa"
 }
 
 # the one well-formed line the signed sums hold for a name

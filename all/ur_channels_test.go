@@ -2,7 +2,7 @@
 
 // ur's v1 package channels (REPO-M6-01): ur-channels.zsh renders a Homebrew cask and formula and
 // winget's manifests from a release that ur-sign-release.zsh signed and ur-promote.zsh promoted, both
-// run for real here with a throwaway key, and from nothing else. apt and yum are not v1 channels
+// run for real here with throwaway RSA-4096 and ML-DSA-87 keys, and from nothing else. apt and yum are not v1 channels
 // (plan-REPO-v1-channels, QD-023), so nothing renders a tree for them.
 
 package allbuild
@@ -52,7 +52,7 @@ func runChannels(t *testing.T, releaseKey string, mmm string, out string, versio
 		}
 	}
 	command := exec.Command("zsh", filepath.Join(rolloutRoot(t), "ur-channels.zsh"), version)
-	command.Env = environmentWith("PATH="+stubs+":"+os.Getenv("PATH"), "UR_RELEASE_KEY="+releaseKey, "UR_PROMOTE_MMM="+mmm, "UR_CHANNELS_OUT="+out)
+	command.Env = environmentWith("PATH="+stubs+":"+os.Getenv("PATH"), "UR_RELEASE_KEY="+releaseKey, "UR_RELEASE_KEY_MLDSA="+releaseMldsaPublic(releaseKey), "UR_SIGN="+urSignProgram(t), "UR_PROMOTE_MMM="+mmm, "UR_CHANNELS_OUT="+out)
 	output, err := command.CombinedOutput()
 	result := componentResult{output: string(output)}
 	if exitError, ok := err.(*exec.ExitError); ok {
@@ -269,6 +269,17 @@ func TestChannelsRefuseAnUnsignedRelease(t *testing.T) {
 			}
 			return public, urTestVersion
 		}},
+		{label: "no ML-DSA-87 signature", reason: "holds no SHA256SUMS.mldsa", spoil: func(t *testing.T, key string, public string, mmm string) (string, string) {
+			if err := os.Remove(filepath.Join(promotedDir(mmm, urTestVersion), "SHA256SUMS.mldsa")); err != nil {
+				t.Fatal(err)
+			}
+			return public, urTestVersion
+		}},
+		{label: "another key's ML-DSA-87 signature", reason: "SHA256SUMS.mldsa does not verify", spoil: func(t *testing.T, key string, public string, mmm string) (string, string) {
+			otherKey, _ := throwawayReleaseKey(t)
+			resignMldsa(t, otherKey, filepath.Join(promotedDir(mmm, urTestVersion), "SHA256SUMS"))
+			return public, urTestVersion
+		}},
 		{label: "sums changed after signing", reason: "does not verify", spoil: func(t *testing.T, key string, public string, mmm string) (string, string) {
 			path := filepath.Join(promotedDir(mmm, urTestVersion), "SHA256SUMS")
 			data, err := os.ReadFile(path)
@@ -326,6 +337,7 @@ func TestChannelsRefuseSumsWithoutAnArtifact(t *testing.T) {
 	if output, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", "ur-release", path).CombinedOutput(); err != nil {
 		t.Fatalf("ssh-keygen: %v\n%s", err, output)
 	}
+	resignMldsa(t, key, path)
 	out := filepath.Join(t.TempDir(), "channels")
 	result, _ := runChannels(t, public, mmm, out, urTestVersion)
 	if result.exitCode != 1 || !strings.Contains(result.output, "lists no one ur-"+urTestVersion+"-windows-arm64.zip") {
