@@ -490,6 +490,33 @@ print -r -- "STAGED<<$(ls "$BUILD_HOME/metadata/en-US/changelogs")>>STAGED"
 	}
 }
 
+func TestRunGitHubReleaseReconciliationParsesReleaseID(t *testing.T) {
+	setup := componentFunctions(t, "github_create_draft_release") + `
+git() { print -r -- 0123456789abcdef0123456789abcdef01234567; }
+python3() {
+    if [[ "$1" != "$BUILD_HOME/all/release-publication.py" || "$2" != release ]]; then
+        return 41
+    fi
+    print -r -- "$RELEASE_RESPONSE"
+}
+`
+	const uploadURL = "https://uploads.github.com/repos/urnetwork/build/releases/42/assets"
+	t.Run("published release with escaped body", func(t *testing.T) {
+		result := runComponent(t, "github_create_draft_release\n", setup,
+			`RELEASE_RESPONSE={"id":42,"draft":false,"body":"First line\nSecond line with \"quotes\" and C:\\tools"}`)
+		if result.exitCode != 0 || !strings.Contains(result.output, uploadURL) {
+			t.Fatalf("could not use the reconciled release ID: %+v", result)
+		}
+	})
+	t.Run("response without release ID", func(t *testing.T) {
+		result := runComponent(t, "github_create_draft_release\n", setup,
+			`RELEASE_RESPONSE={"draft":false}`)
+		if result.exitCode == 0 || strings.Contains(result.output, "github upload to") || strings.Contains(result.events, "release-continued") {
+			t.Fatalf("continued without a release ID: %+v", result)
+		}
+	})
+}
+
 // The release body: the full changelog (static changelog first) linked, shown
 // short and folded when the changelog is generated; the static changelog alone,
 // inline, when generation is off; nothing when the body section is switched off.

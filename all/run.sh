@@ -2624,7 +2624,9 @@ github_create_draft_release () {
     error_trap 'resolve exact GitHub release commit'
     GITHUB_RELEASE=$(python3 "$BUILD_HOME/all/release-publication.py" release "$EXTERNAL_WARP_VERSION" "$release_commit" "$PRE_RELEASE")
     error_trap 'github create release'
-    GITHUB_RELEASE_ID=`echo "$GITHUB_RELEASE" | jq -r .id`
+    GITHUB_RELEASE_ID=$(jq -r .id <<< "$GITHUB_RELEASE") &&
+        [[ "$GITHUB_RELEASE_ID" =~ '^[0-9]+$' ]]
+    error_trap 'parse exact GitHub release ID'
     GITHUB_UPLOAD_URL="https://uploads.github.com/repos/urnetwork/build/releases/$GITHUB_RELEASE_ID/assets"
     echo "github upload to $GITHUB_UPLOAD_URL"
     VIRUSTOTAL_ARTIFACTS=()
