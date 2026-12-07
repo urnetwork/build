@@ -1802,12 +1802,19 @@ go_mod_drop_replaces_into () {
     done
 }
 
+# Rewrite the quoted import paths of module $1 to its versioned path, in Go
+# source and in Makefiles (gomobile bind's package arguments). Go source kept
+# under a second extension, *.go.*, is Go source too: the sdk's gobind embeds
+# callback_exception_android.go.txt and writes it into the android binding.
+# Left unversioned, its "github.com/urnetwork/glog" resolved from the module
+# proxy beside glog/v2026, and from 2026.12.5 on libgojni.so linked both and
+# panicked at load (flag redefined: log_dir). go_link_check refuses that link.
 go_edit_require () {
-    find . \( -iname '*.go' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "s|\"$1\"|\"$1${GO_MOD_SUFFIX}\"|g" {} \;
+    find . \( -iname '*.go' -o -iname '*.go.*' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "s|\"$1\"|\"$1${GO_MOD_SUFFIX}\"|g" {} \;
 }
 
 go_edit_require_subpackages () {
-    find . \( -iname '*.go' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "/\/v[0-9]\+/! s|\"$1\([^\"]*\)\"|\"$1${GO_MOD_SUFFIX}\1\"|g" {} \;
+    find . \( -iname '*.go' -o -iname '*.go.*' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "/\/v[0-9]\+/! s|\"$1\([^\"]*\)\"|\"$1${GO_MOD_SUFFIX}\1\"|g" {} \;
 }
 
 go_mod_fork_rebase_local_replaces () {
