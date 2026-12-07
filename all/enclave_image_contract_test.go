@@ -14,10 +14,16 @@ import (
 	"testing"
 )
 
-// The recipe fixture records its two local invocations and emits tiny raw file stand-ins.
+// The recipe fixture records local invocations and emits tiny raw file stand-ins.
 const enclaveImageRecipeFixture = `#!/bin/sh
 set -eu
 leg=$(basename "$PWD")
+mode=${3#fixture-}
+config=$(dirname "$0")/../container
+test "$(cat "$config/recipe-marker")" = 'pinned recipe'
+fixture=$(cat "$config/fixture-root")
+test "${PATH%%:*}" = "$fixture/tools"
+test -z "${MKOSI_CONFIG-}${SOURCE_DATE_EPOCH-}${PYTHONPATH-}${PYTHONHOME-}${GIT_DIR-}${GIT_CONFIG_GLOBAL-}${TAR_OPTIONS-}"
 test "$HOME" = "$PWD/home"
 test "$TMPDIR" = "$PWD/tmp"
 test "$XDG_CACHE_HOME" = "$HOME/.cache"
@@ -25,45 +31,59 @@ test "$XDG_CONFIG_HOME" = "$HOME/.config"
 test "$XDG_DATA_HOME" = "$HOME/.local/share"
 test "$XDG_STATE_HOME" = "$HOME/.local/state"
 test "$XDG_RUNTIME_DIR" = "$PWD/runtime"
-test "$1" != "$ENCLAVE_ORIGINAL_INPUT"
+test "$1" = "$PWD/snapshot/inputs"
 test "$2" = "$PWD/image"
-test "$3" = 2026.12.7-1
-marker=$(dirname "$0")/../container/recipe-marker
-test "$(cat "$marker")" = 'pinned recipe'
-printf 'used in %s\n' "$leg" > "$marker"
 for artifact in ur pig rust-toolchain.tar linux-image-ur-enclave.deb guest.packages.lock container.packages.lock; do
     test "$(cat "$1/$artifact")" = "fixture $artifact"
 done
 test -r "$1/artifacts.sha256"
-test "$(cat "$ENCLAVE_PRIOR_IMAGE")" = 'previous image'
-printf '%s\n' "$leg" >> "$ENCLAVE_CALLS"
+prior="$fixture/outputs/$mode/ur-enclave.raw"
+test "$(cat "$prior")" = 'previous image'
+printf 'fixture leg %s\n' "$leg"
 mkdir "$2"
-case "$ENCLAVE_FIXTURE_MODE:$leg" in
+case "$mode:$leg" in
+    matching:*) printf 'synthetic image\n' > "$2/ur-enclave.raw" ;;
     different:second) printf 'synthetic imagf\n' > "$2/ur-enclave.raw" ;;
     failed:second) printf 'unfinished image\n' > "$2/ur-enclave.raw"; exit 9 ;;
     missing:second) exit 0 ;;
-    symlink:second) ln -s "$ENCLAVE_PRIOR_IMAGE" "$2/ur-enclave.raw" ;;
+    symlink:second) ln -s "$prior" "$2/ur-enclave.raw" ;;
+    input-mutation:first)
+        chmod u+w "$1/ur"
+        printf 'changed input\n' > "$1/ur"
+        printf 'synthetic image\n' > "$2/ur-enclave.raw" ;;
+    recipe-mutation:first)
+        printf 'changed recipe\n' > "$config/recipe-marker"
+        printf 'synthetic image\n' > "$2/ur-enclave.raw" ;;
+    seed-mutation:first)
+        chmod u+w "$PWD/../seed/inputs/ur"
+        printf 'changed seed\n' > "$PWD/../seed/inputs/ur"
+        printf 'synthetic image\n' > "$2/ur-enclave.raw" ;;
+    output-mutation:second)
+        printf 'synthetic imagf\n' > "$PWD/../first/image/ur-enclave.raw"
+        printf 'synthetic imagf\n' > "$2/ur-enclave.raw" ;;
     *) printf 'synthetic image\n' > "$2/ur-enclave.raw" ;;
 esac
 `
 
-// Exercises the Build wrapper over pinned recipe bytes, isolated runs and already-existing local output.
+// Checks pinned recipe bytes, input isolation and local replacement through a synthetic builder.
 func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
-	workspace := t.TempDir()
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	repository := filepath.Join(workspace, "sidecar")
 	input := filepath.Join(workspace, "inputs")
 	fixtureHome := filepath.Join(workspace, "home")
 	fixtureTmp := filepath.Join(workspace, "tmp")
-	for _, directory := range []string{
-		filepath.Join(repository, "enclave", "image"),
-		filepath.Join(repository, "enclave", "container"),
-		input, fixtureHome, fixtureTmp,
-	} {
+	tools := filepath.Join(workspace, "tools")
+	poison := filepath.Join(workspace, "ambient")
+	config := filepath.Join(repository, "enclave", "container")
+	for _, directory := range []string{filepath.Join(repository, "enclave", "image"), config, input, fixtureHome, fixtureTmp, tools, poison} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	environment := []string{
+	setupEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + fixtureHome, "TMPDIR=" + fixtureTmp,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C",
 	}
@@ -71,46 +91,71 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 		t.Helper()
 		command := exec.CommandContext(t.Context(), "git", args...)
 		command.Dir = repository
-		command.Env = environment
+		command.Env = setupEnv
 		data, err := command.CombinedOutput()
 		if err != nil {
 			t.Fatalf("fixture git %v: %v\n%s", args, err, data)
 		}
 		return strings.TrimSpace(string(data))
 	}
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
 	git("init", "--quiet", "--template=")
 	fixtureRecipe := filepath.Join(repository, "enclave", "image", "build.sh")
-	if err := os.WriteFile(fixtureRecipe, []byte(enclaveImageRecipeFixture), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(repository, "enclave", "container", "recipe-marker")
-	if err := os.WriteFile(marker, []byte("pinned recipe\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	git("add", "--", "enclave")
+	marker := filepath.Join(config, "recipe-marker")
+	write(fixtureRecipe, enclaveImageRecipeFixture, 0o755)
+	write(marker, "pinned recipe\n", 0o600)
+	write(filepath.Join(config, "fixture-root"), workspace+"\n", 0o600)
+	write(filepath.Join(repository, ".gitattributes"), "enclave/image/build.sh export-ignore\n", 0o600)
+	git("add", "--", ".gitattributes", "enclave")
 	git("-c", "user.name=Image Fixture", "-c", "user.email=image-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Pin the fixture recipe")
 	commit := git("rev-parse", "HEAD")
-	if err := os.WriteFile(fixtureRecipe, []byte("#!/bin/sh\nexit 93\n"), 0o755); err != nil {
+	write(fixtureRecipe, "#!/bin/sh\nexit 93\n", 0o755)
+	gitInfo := filepath.Join(repository, ".git", "info")
+	if err := os.MkdirAll(gitInfo, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	write(filepath.Join(gitInfo, "attributes"), "enclave/container/recipe-marker export-ignore\n", 0o600)
+	globalAttributes := filepath.Join(poison, "attributes")
+	globalConfig := filepath.Join(poison, "config")
+	write(globalAttributes, "enclave/container/fixture-root export-ignore\n", 0o600)
+	git("config", "--file", globalConfig, "core.attributesFile", globalAttributes)
+
+	gitProgram, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	python := exec.CommandContext(t.Context(), "python3", "-I", "-S", "-c", "import os, sys; print(os.path.realpath(sys.executable))")
+	pythonOutput, err := python.CombinedOutput()
+	if err != nil {
+		t.Fatalf("finding the fixture Python: %v\n%s", err, pythonOutput)
+	}
+	for name, program := range map[string]string{"git": gitProgram, "python3": strings.TrimSpace(string(pythonOutput))} {
+		if !filepath.IsAbs(program) {
+			t.Fatalf("fixture tool %s has a nonabsolute path", name)
+		}
+		if err := os.Symlink(program, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(poison, name), "#!/bin/sh\necho 'ambient tool was called' >&2\nexit 96\n", 0o755)
 	}
 
 	artifacts := []string{"ur", "pig", "rust-toolchain.tar", "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock"}
 	var manifest strings.Builder
 	for _, artifact := range artifacts {
-		data := []byte("fixture " + artifact + "\n")
-		if err := os.WriteFile(filepath.Join(input, artifact), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(&manifest, "%x  %s\n", sha256.Sum256(data), artifact)
+		data := "fixture " + artifact + "\n"
+		write(filepath.Join(input, artifact), data, 0o600)
+		fmt.Fprintf(&manifest, "%x  %s\n", sha256.Sum256([]byte(data)), artifact)
 	}
 	manifestPath := filepath.Join(input, "artifacts.sha256")
-	if err := os.WriteFile(manifestPath, []byte(manifest.String()), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(manifestPath, manifest.String(), 0o600)
 
 	allDir := rolloutRoot(t)
 	if !filepath.IsAbs(allDir) {
-		var err error
 		allDir, err = os.Getwd()
 		if err != nil {
 			t.Fatal(err)
@@ -121,31 +166,36 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	cases := []struct {
 		mode    string
 		refusal string
+		legs    int
 	}{
-		{mode: "matching"},
-		{mode: "different", refusal: "the two verified enclave images differ"},
-		{mode: "failed", refusal: "second enclave image build failed"},
-		{mode: "missing", refusal: "second enclave image build produced no regular image"},
-		{mode: "symlink", refusal: "second enclave image build produced no regular image"},
+		{mode: "matching", legs: 2},
+		{mode: "different", refusal: "the two verified enclave images differ", legs: 2},
+		{mode: "failed", refusal: "second enclave image build failed", legs: 2},
+		{mode: "missing", refusal: "second enclave image build produced no regular image", legs: 2},
+		{mode: "symlink", refusal: "second enclave image build produced no regular image", legs: 2},
+		{mode: "input-mutation", refusal: "staged source or inputs changed during the first build", legs: 1},
+		{mode: "recipe-mutation", refusal: "staged source or inputs changed during the first build", legs: 1},
+		{mode: "seed-mutation", refusal: "staged source or inputs changed before the second build", legs: 1},
+		{mode: "output-mutation", refusal: "the two verified enclave images differ", legs: 2},
+	}
+	ambient := []string{
+		"PATH=" + poison, "HOME=" + fixtureHome, "TMPDIR=" + fixtureTmp, "XDG_CACHE_HOME=" + poison,
+		"GIT_DIR=" + poison, "GIT_CONFIG_GLOBAL=" + globalConfig, "PYTHONPATH=" + poison,
+		"PYTHONHOME=" + poison, "MKOSI_CONFIG=" + poison, "SOURCE_DATE_EPOCH=ambient", "TAR_OPTIONS=--fixture-invalid",
 	}
 	for _, test := range cases {
-		caseDir := t.TempDir()
-		output := filepath.Join(caseDir, "output")
-		if err := os.Mkdir(output, 0o700); err != nil {
+		output := filepath.Join(workspace, "outputs", test.mode)
+		if err := os.MkdirAll(output, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		image := filepath.Join(output, "ur-enclave.raw")
-		if err := os.WriteFile(image, []byte(prior), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		write(image, prior, 0o600)
 		reader, err := os.Open(image)
 		if err != nil {
 			t.Fatal(err)
 		}
-		calls := filepath.Join(caseDir, "calls")
-		command := exec.CommandContext(t.Context(), wrapper, repository, commit, input, output, "2026.12.7-1")
-		command.Env = append(slices.Clone(environment), "ENCLAVE_FIXTURE_MODE="+test.mode, "ENCLAVE_CALLS="+calls,
-			"ENCLAVE_ORIGINAL_INPUT="+input, "ENCLAVE_PRIOR_IMAGE="+image)
+		command := exec.CommandContext(t.Context(), wrapper, repository, commit, input, output, "fixture-"+test.mode, tools)
+		command.Env = ambient
 		log, runErr := command.CombinedOutput()
 		oldImage, err := io.ReadAll(reader)
 		reader.Close()
@@ -164,12 +214,21 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 		if data, err := os.ReadFile(image); err != nil || string(data) != wantImage {
 			t.Errorf("%s build left image %q (%v), want %q", test.mode, data, err, wantImage)
 		}
-		if data, err := os.ReadFile(calls); err != nil || string(data) != "first\nsecond\n" {
-			t.Errorf("%s build used recipe legs %q (%v)", test.mode, data, err)
+		var legs []string
+		for _, line := range strings.Split(string(log), "\n") {
+			if leg, found := strings.CutPrefix(line, "fixture leg "); found {
+				legs = append(legs, leg)
+			}
+		}
+		if !slices.Equal(legs, []string{"first", "second"}[:test.legs]) {
+			t.Errorf("%s build used recipe legs %v\n%s", test.mode, legs, log)
 		}
 		if entries, err := os.ReadDir(output); err != nil || len(entries) != 1 || entries[0].Name() != "ur-enclave.raw" {
 			t.Errorf("%s build left unexpected local output entries %v (%v)", test.mode, entries, err)
 		}
+	}
+	if entries, err := os.ReadDir(fixtureTmp); err != nil || len(entries) != 0 {
+		t.Errorf("the builds left scratch entries %v (%v)", entries, err)
 	}
 	for _, artifact := range artifacts {
 		if data, err := os.ReadFile(filepath.Join(input, artifact)); err != nil || string(data) != "fixture "+artifact+"\n" {

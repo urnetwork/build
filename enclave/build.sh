@@ -1,89 +1,186 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
-# Run the pinned Sidecar image recipe twice. Only matching verified image bytes leave the scratch directory.
+# Run the pinned Sidecar image recipe twice and install matching verified image bytes locally.
 set -eu
 
-if [ "$#" -ne 5 ]; then
-    echo 'usage: build.sh ABSOLUTE_SIDECAR_REPOSITORY SIDECAR_COMMIT ABSOLUTE_INPUT_DIRECTORY ABSOLUTE_OUTPUT_DIRECTORY IMAGE_VERSION' >&2
+if [ "$#" -ne 6 ]; then
+    echo 'usage: build.sh ABSOLUTE_SIDECAR_REPOSITORY SIDECAR_COMMIT ABSOLUTE_INPUT_DIRECTORY ABSOLUTE_OUTPUT_DIRECTORY IMAGE_VERSION ABSOLUTE_TOOL_DIRECTORY' >&2
     exit 2
 fi
-for directory in "$1" "$3" "$4"; do
-    case "$directory" in
-        /*) ;;
-        *) echo 'use absolute repository, input and output directories' >&2; exit 2 ;;
-    esac
-done
-sidecar=$1
-commit=$2
-input=$3
-output=$4
-version=$5
-
-resolved=$(GIT_NO_LAZY_FETCH=1 git --no-replace-objects -C "$sidecar" rev-parse --verify --end-of-options "$commit^{commit}")
-if [ "$resolved" != "$commit" ]; then
-    echo 'use the full Sidecar commit ID' >&2
+case "$6" in
+    *:*) echo 'use one absolute tool directory' >&2; exit 2 ;;
+    /*) ;;
+    *) echo 'use one absolute tool directory' >&2; exit 2 ;;
+esac
+if ! test -d "$6"; then
+    echo 'the approved tool directory is unavailable' >&2
     exit 2
 fi
 
-scratch=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
-work=$(mktemp -d "$scratch/ur-enclave-double.XXXXXXXX")
-pending=
-cleanup() {
-    if [ -n "$pending" ]; then
-        rm -f -- "$pending"
-    fi
-    rm -rf -- "$work"
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+exec /usr/bin/env -i "PATH=$6:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C \
+    python3 -I -S - "$1" "$2" "$3" "$4" "$5" "${TMPDIR:-/tmp}" <<'PY'
+import filecmp
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
 
-archive="$work/recipe.tar"
-GIT_NO_LAZY_FETCH=1 git --no-replace-objects -C "$sidecar" archive --format=tar --output="$archive" "$commit" enclave/image enclave/container
 
-# Both invocations use the same source commit and input bytes. The recipe verifies their existing manifest.
-staged="$work/inputs"
-mkdir "$staged"
-for artifact in artifacts.sha256 ur pig rust-toolchain.tar linux-image-ur-enclave.deb guest.packages.lock container.packages.lock; do
-    if ! test -f "$input/$artifact" || ! test -s "$input/$artifact"; then
-        printf 'missing or empty enclave image input %s\n' "$artifact" >&2
-        exit 1
-    fi
-    install -m 0400 "$input/$artifact" "$staged/$artifact"
-done
+IMAGE_NAME = "ur-enclave.raw"
+INPUT_NAMES = (
+    "artifacts.sha256", "ur", "pig", "rust-toolchain.tar",
+    "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock",
+)
+TOOL_ENV = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
 
-image_name=ur-enclave.raw
-for leg in first second; do
-    run_dir="$work/$leg"
-    mkdir -p "$run_dir/source" "$run_dir/home" "$run_dir/tmp"
-    mkdir -m 0700 "$run_dir/runtime"
-    tar -xf "$archive" -C "$run_dir/source"
-    if ! (
-        cd "$run_dir"
-        env HOME="$run_dir/home" TMPDIR="$run_dir/tmp" \
-            XDG_CACHE_HOME="$run_dir/home/.cache" XDG_CONFIG_HOME="$run_dir/home/.config" \
-            XDG_DATA_HOME="$run_dir/home/.local/share" XDG_STATE_HOME="$run_dir/home/.local/state" \
-            XDG_RUNTIME_DIR="$run_dir/runtime" \
-            "$run_dir/source/enclave/image/build.sh" "$staged" "$run_dir/image" "$version"
-    ); then
-        printf '%s enclave image build failed\n' "$leg" >&2
-        exit 1
-    fi
-    image="$run_dir/image/$image_name"
-    if ! test -f "$image" || ! test -s "$image" || test -L "$image"; then
-        printf '%s enclave image build produced no regular image\n' "$leg" >&2
-        exit 1
-    fi
-done
 
-first="$work/first/image/$image_name"
-second="$work/second/image/$image_name"
-if ! cmp -s "$first" "$second"; then
-    echo 'the two verified enclave images differ or cannot be compared' >&2
-    exit 1
-fi
+def digest_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as contents:
+        for block in iter(lambda: contents.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.digest()
 
-mkdir -p "$output"
-pending=$(mktemp "$output/.$image_name.XXXXXXXX")
-install -m 0644 "$first" "$pending"
-python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$pending" "$output/$image_name"
-pending=
+
+def fingerprint(directory):
+    entries = {}
+    for path in directory.rglob("*"):
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            digest = None
+        elif stat.S_ISREG(mode):
+            digest = digest_file(path)
+        else:
+            raise ValueError("the staged build contains a nonregular entry")
+        entries[path.relative_to(directory)] = (mode, digest)
+    return entries
+
+
+def extract_recipe(repository, commit, source, git_home):
+    git_env = dict(TOOL_ENV, HOME=str(git_home), GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL="/dev/null", GIT_NO_LAZY_FETCH="1",
+                   GIT_TERMINAL_PROMPT="0")
+
+    def git(*args, stdout=subprocess.PIPE):
+        return subprocess.run(
+            ["git", "--no-replace-objects", "-C", str(repository), *args],
+            env=git_env, stdin=subprocess.DEVNULL, stdout=stdout, check=True,
+        ).stdout
+
+    resolved = git("rev-parse", "--verify", "--end-of-options", commit + "^{commit}").decode("ascii").strip()
+    if resolved != commit:
+        raise ValueError("use the full Sidecar commit ID")
+
+    # Read the two required trees and their exact blobs, including modes. No checkout or archive filters apply.
+    for subtree in ("image", "container"):
+        tree = git("rev-parse", "--verify", "--end-of-options", commit + ":enclave/" + subtree).decode("ascii").strip()
+        destination = source / "enclave" / subtree
+        destination.mkdir(parents=True)
+        for record in git("ls-tree", "-rz", tree).split(b"\0"):
+            if not record:
+                continue
+            metadata, name = record.split(b"\t", 1)
+            mode, kind, object_id = metadata.split()
+            components = name.split(b"/")
+            if kind != b"blob" or mode not in (b"100644", b"100755") or any(
+                part in (b"", b".", b"..") for part in components
+            ):
+                raise ValueError("the recipe contains a path or mode outside the staged tree contract")
+            path = destination.joinpath(*(os.fsdecode(part) for part in components))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as contents:
+                git("cat-file", "blob", object_id.decode("ascii"), stdout=contents)
+            path.chmod(int(mode, 8) & 0o777)
+
+
+def build(leg, seed, expected, version):
+    leg.mkdir()
+    snapshot = leg / "snapshot"
+    shutil.copytree(seed, snapshot, symlinks=True)
+    if fingerprint(snapshot) != expected:
+        raise ValueError("the staged source or inputs changed before the " + leg.name + " build")
+
+    home, scratch, runtime = (leg / name for name in ("home", "tmp", "runtime"))
+    for directory in (home, scratch, runtime):
+        directory.mkdir(mode=0o700)
+    recipe_env = dict(TOOL_ENV, HOME=str(home), TMPDIR=str(scratch), XDG_RUNTIME_DIR=str(runtime),
+                      XDG_CACHE_HOME=str(home / ".cache"), XDG_CONFIG_HOME=str(home / ".config"),
+                      XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
+    output = leg / "image"
+    recipe = snapshot / "source/enclave/image/build.sh"
+    result = subprocess.run([str(recipe), str(snapshot / "inputs"), str(output), version],
+                            cwd=leg, env=recipe_env, stdin=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError(leg.name + " enclave image build failed")
+    if fingerprint(snapshot) != expected:
+        raise ValueError("the staged source or inputs changed during the " + leg.name + " build")
+
+    image = output / IMAGE_NAME
+    if image.is_symlink() or not image.is_file() or not image.stat().st_size:
+        raise ValueError(leg.name + " enclave image build produced no regular image")
+    return image, digest_file(image)
+
+
+def install_image(image, expected_digest, output):
+    output.mkdir(parents=True, exist_ok=True)
+    descriptor, name = tempfile.mkstemp(prefix="." + IMAGE_NAME + ".", dir=output)
+    temporary = Path(name)
+    try:
+        os.close(descriptor)
+        shutil.copyfile(image, temporary, follow_symlinks=False)
+        if digest_file(temporary) != expected_digest:
+            raise ValueError("the verified enclave image changed before local installation")
+        temporary.chmod(0o644)
+        os.replace(temporary, output / IMAGE_NAME)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def main():
+    repository, commit, input_path, output_path, version, scratch_path = sys.argv[1:]
+    repository, input_path, output_path, scratch_path = map(Path, (repository, input_path, output_path, scratch_path))
+    if not all(path.is_absolute() for path in (repository, input_path, output_path, scratch_path)):
+        raise ValueError("use absolute repository, input, output and temporary directories")
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory(prefix="ur-enclave-double.", dir=scratch_path.resolve(strict=True)) as name:
+        work = Path(name)
+        seed = work / "seed"
+        inputs = seed / "inputs"
+        inputs.mkdir(parents=True)
+        git_home = work / "git-home"
+        git_home.mkdir(mode=0o700)
+        extract_recipe(repository, commit, seed / "source", git_home)
+        for artifact in INPUT_NAMES:
+            path = input_path / artifact
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError("missing or empty enclave image input " + artifact)
+            staged = inputs / artifact
+            shutil.copyfile(path, staged)
+            staged.chmod(0o400)
+        expected = fingerprint(seed)
+
+        first, first_digest = build(work / "first", seed, expected, version)
+        second, second_digest = build(work / "second", seed, expected, version)
+        if (first.is_symlink() or second.is_symlink() or first_digest != second_digest
+                or not filecmp.cmp(first, second, shallow=False)):
+            raise ValueError("the two verified enclave images differ or cannot be compared")
+        install_image(first, first_digest, output_path)
+
+
+def interrupted(number, _frame):
+    raise SystemExit(128 + number)
+
+
+for termination in (signal.SIGHUP, signal.SIGTERM):
+    signal.signal(termination, interrupted)
+try:
+    main()
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    print("enclave build:", error, file=sys.stderr)
+    raise SystemExit(1)
+PY
