@@ -76,9 +76,11 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	fixtureHome := filepath.Join(workspace, "home")
 	fixtureTmp := filepath.Join(workspace, "tmp")
 	tools := filepath.Join(workspace, "tools")
+	oldTools := filepath.Join(workspace, "old-tools")
+	noGitTools := filepath.Join(workspace, "no-git-tools")
 	poison := filepath.Join(workspace, "ambient")
 	config := filepath.Join(repository, "enclave", "container")
-	for _, directory := range []string{filepath.Join(repository, "enclave", "image"), config, input, fixtureHome, fixtureTmp, tools, poison} {
+	for _, directory := range []string{filepath.Join(repository, "enclave", "image"), config, input, fixtureHome, fixtureTmp, tools, oldTools, noGitTools, poison} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -114,6 +116,7 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	git("add", "--", ".gitattributes", "enclave")
 	git("-c", "user.name=Image Fixture", "-c", "user.email=image-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Pin the fixture recipe")
 	commit := git("rev-parse", "HEAD")
+	recipeBlob := git("rev-parse", "HEAD:enclave/image/build.sh")
 	write(fixtureRecipe, "#!/bin/sh\nexit 93\n", 0o755)
 	gitInfo := filepath.Join(repository, ".git", "info")
 	if err := os.MkdirAll(gitInfo, 0o700); err != nil {
@@ -134,13 +137,34 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("finding the fixture Python: %v\n%s", err, pythonOutput)
 	}
-	for name, program := range map[string]string{"git": gitProgram, "python3": strings.TrimSpace(string(pythonOutput))} {
-		if !filepath.IsAbs(program) {
-			t.Fatalf("fixture tool %s has a nonabsolute path", name)
-		}
-		if err := os.Symlink(program, filepath.Join(tools, name)); err != nil {
+	pythonProgram := strings.TrimSpace(string(pythonOutput))
+	if !filepath.IsAbs(gitProgram) || !filepath.IsAbs(pythonProgram) {
+		t.Fatal("the fixture Git and Python need absolute tool paths")
+	}
+	if err := os.Symlink(gitProgram, filepath.Join(tools, "fixture-git")); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{tools, oldTools, noGitTools} {
+		if err := os.Symlink(pythonProgram, filepath.Join(directory, "python3")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	write(filepath.Join(tools, "git"), `#!/bin/sh
+set -eu
+if [ "${1-}" != --no-lazy-fetch ] || [ -n "${GIT_NO_LAZY_FETCH-}" ]; then
+    echo 'fixture Git requires the global no-fetch option' >&2
+    exit 97
+fi
+exec "${0%/*}/fixture-git" "$@"
+`, 0o755)
+	write(filepath.Join(oldTools, "git"), `#!/bin/sh
+case "${1-}" in
+    --no-lazy-fetch) echo 'unknown option: --no-lazy-fetch' >&2; exit 129 ;;
+    --version) echo 'git version 2.39.5' ;;
+    *) exit 98 ;;
+esac
+`, 0o755)
+	for _, name := range []string{"git", "python3"} {
 		write(filepath.Join(poison, name), "#!/bin/sh\necho 'ambient tool was called' >&2\nexit 96\n", 0o755)
 	}
 
@@ -164,9 +188,12 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	wrapper := filepath.Join(allDir, "..", "enclave", "build.sh")
 	const prior = "previous image\n"
 	cases := []struct {
-		mode    string
-		refusal string
-		legs    int
+		mode              string
+		refusal           string
+		legs              int
+		toolDirectory     string
+		beforeScratch     bool
+		missingRecipeBlob bool
 	}{
 		{mode: "matching", legs: 2},
 		{mode: "different", refusal: "the two verified enclave images differ", legs: 2},
@@ -177,9 +204,12 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 		{mode: "recipe-mutation", refusal: "staged source or inputs changed during the first build", legs: 1},
 		{mode: "seed-mutation", refusal: "staged source or inputs changed before the second build", legs: 1},
 		{mode: "output-mutation", refusal: "the two verified enclave images differ", legs: 2},
+		{mode: "unsupported-git", refusal: "the approved Git could not enable --no-lazy-fetch", toolDirectory: oldTools, beforeScratch: true},
+		{mode: "git-not-supplied", refusal: "the approved tool directory must supply an executable Git", toolDirectory: noGitTools, beforeScratch: true},
+		{mode: "missing-object", refusal: "cannot read a pinned recipe blob from local Git", missingRecipeBlob: true},
 	}
 	ambient := []string{
-		"PATH=" + poison, "HOME=" + fixtureHome, "TMPDIR=" + fixtureTmp, "XDG_CACHE_HOME=" + poison,
+		"PATH=" + poison, "HOME=" + fixtureHome, "XDG_CACHE_HOME=" + poison,
 		"GIT_DIR=" + poison, "GIT_CONFIG_GLOBAL=" + globalConfig, "PYTHONPATH=" + poison,
 		"PYTHONHOME=" + poison, "MKOSI_CONFIG=" + poison, "SOURCE_DATE_EPOCH=ambient", "TAR_OPTIONS=--fixture-invalid",
 	}
@@ -194,9 +224,35 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		command := exec.CommandContext(t.Context(), wrapper, repository, commit, input, output, "fixture-"+test.mode, tools)
-		command.Env = ambient
+		toolDirectory := test.toolDirectory
+		if toolDirectory == "" {
+			toolDirectory = tools
+		}
+		scratch := fixtureTmp
+		if test.beforeScratch {
+			scratch = filepath.Join(workspace, test.mode+"-unallocated")
+		}
+		if test.missingRecipeBlob {
+			// The local fixture has no remote. Keep the recipe object out of the database for this one call.
+			object := filepath.Join(repository, ".git", "objects", recipeBlob[:2], recipeBlob[2:])
+			backup := filepath.Join(workspace, "recipe-blob")
+			if err := os.Rename(object, backup); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Rename(backup, object); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		command := exec.CommandContext(t.Context(), wrapper, repository, commit, input, output, "fixture-"+test.mode, toolDirectory)
+		command.Env = append(slices.Clone(ambient), "TMPDIR="+scratch)
 		log, runErr := command.CombinedOutput()
+		if test.beforeScratch {
+			if _, err := os.Lstat(scratch); !os.IsNotExist(err) {
+				t.Errorf("%s used the unallocated scratch directory: %v", test.mode, err)
+			}
+		}
 		oldImage, err := io.ReadAll(reader)
 		reader.Close()
 		if err != nil || string(oldImage) != prior {

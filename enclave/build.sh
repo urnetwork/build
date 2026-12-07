@@ -18,7 +18,7 @@ if ! test -d "$6"; then
 fi
 
 exec /usr/bin/env -i "PATH=$6:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C \
-    python3 -I -S - "$1" "$2" "$3" "$4" "$5" "${TMPDIR:-/tmp}" <<'PY'
+    python3 -I -S -B - "$1" "$2" "$3" "$4" "$5" "$6" "${TMPDIR:-/tmp}" <<'PY'
 import filecmp
 import hashlib
 import os
@@ -37,6 +37,8 @@ INPUT_NAMES = (
     "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock",
 )
 TOOL_ENV = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
+GIT_OPTIONS = ("--no-lazy-fetch", "--no-replace-objects")
+GIT_ENV = dict(TOOL_ENV, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
 
 
 def digest_file(path):
@@ -61,14 +63,24 @@ def fingerprint(directory):
     return entries
 
 
-def extract_recipe(repository, commit, source, git_home):
-    git_env = dict(TOOL_ENV, HOME=str(git_home), GIT_CONFIG_NOSYSTEM="1",
-                   GIT_CONFIG_GLOBAL="/dev/null", GIT_NO_LAZY_FETCH="1",
-                   GIT_TERMINAL_PROMPT="0")
+def approved_git(tool_directory):
+    program = tool_directory / "git"
+    if not program.is_file() or not os.access(program, os.X_OK):
+        raise ValueError("the approved tool directory must supply an executable Git")
+    program = program.resolve(strict=True)
+    probe = subprocess.run([str(program), *GIT_OPTIONS, "--version"], env=GIT_ENV,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if probe.returncode:
+        raise ValueError("the approved Git could not enable --no-lazy-fetch")
+    return program
+
+
+def extract_recipe(git_program, repository, commit, source, git_home):
+    git_env = dict(GIT_ENV, HOME=str(git_home))
 
     def git(*args, stdout=subprocess.PIPE):
         return subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(repository), *args],
+            [str(git_program), *GIT_OPTIONS, "-C", str(repository), *args],
             env=git_env, stdin=subprocess.DEVNULL, stdout=stdout, check=True,
         ).stdout
 
@@ -94,7 +106,10 @@ def extract_recipe(repository, commit, source, git_home):
             path = destination.joinpath(*(os.fsdecode(part) for part in components))
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as contents:
-                git("cat-file", "blob", object_id.decode("ascii"), stdout=contents)
+                try:
+                    git("cat-file", "blob", object_id.decode("ascii"), stdout=contents)
+                except subprocess.CalledProcessError:
+                    raise ValueError("cannot read a pinned recipe blob from local Git") from None
             path.chmod(int(mode, 8) & 0o777)
 
 
@@ -142,10 +157,13 @@ def install_image(image, expected_digest, output):
 
 
 def main():
-    repository, commit, input_path, output_path, version, scratch_path = sys.argv[1:]
-    repository, input_path, output_path, scratch_path = map(Path, (repository, input_path, output_path, scratch_path))
+    repository, commit, input_path, output_path, version, tool_directory, scratch_path = sys.argv[1:]
+    repository, input_path, output_path, tool_directory, scratch_path = map(
+        Path, (repository, input_path, output_path, tool_directory, scratch_path)
+    )
     if not all(path.is_absolute() for path in (repository, input_path, output_path, scratch_path)):
         raise ValueError("use absolute repository, input, output and temporary directories")
+    git_program = approved_git(tool_directory)
     os.umask(0o022)
     with tempfile.TemporaryDirectory(prefix="ur-enclave-double.", dir=scratch_path.resolve(strict=True)) as name:
         work = Path(name)
@@ -154,7 +172,7 @@ def main():
         inputs.mkdir(parents=True)
         git_home = work / "git-home"
         git_home.mkdir(mode=0o700)
-        extract_recipe(repository, commit, seed / "source", git_home)
+        extract_recipe(git_program, repository, commit, seed / "source", git_home)
         for artifact in INPUT_NAMES:
             path = input_path / artifact
             if not path.is_file() or not path.stat().st_size:
