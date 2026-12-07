@@ -131,6 +131,11 @@ python3() {
     record_component_step generate
 }
 go() {
+    # go_link_check's program reads real Go programs (go_link_check_test.go)
+    if [[ "$1" == -C && "$2" == "$BUILD_HOME/all" && "$3" == run && "$4" == ./golinkcheck ]]; then
+        record_component_step go-link-check
+        return
+    fi
     if [[ "$#" != 6 || "$1" != -C || "$2" != "$BUILD_HOME/sdk/packaging" || "$3" != run || "$4" != . || "$5" != release || "$6" != desktop ]]; then
         printf 'unexpected-go\n' >> "$event_log"
         return 41
@@ -167,7 +172,7 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign")
+	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign", "go_link_check")
 	if strings.Contains(source, "sdk_package_stage desktop") {
 		stage := componentFunctions(t, "sdk_package_stage")
 		if stage == "" {
@@ -674,7 +679,7 @@ func TestRunDesktopSelectedPlansRemainSupported(t *testing.T) {
 // Required desktop components preserve failure status rather than publishing a partial release.
 func TestRunDesktopBuildAndPublicationFailuresAreFatal(t *testing.T) {
 	source := componentRegion(t, `builder_message "building windows app`, "if release_build android ")
-	steps := []string{"windows-build", "linux-build", "flatpak-build", "publish"}
+	steps := []string{"windows-build", "linux-build", "flatpak-build", "publish", "go-link-check"}
 	if strings.Contains(source, "sdk_package_stage desktop") {
 		steps = append(steps, "sdk-package-stage")
 	}
@@ -682,6 +687,10 @@ func TestRunDesktopBuildAndPublicationFailuresAreFatal(t *testing.T) {
 		result := runComponent(t, source, completeDesktopSetup, "FAIL_STEP="+step)
 		if result.exitCode != 37 || strings.Contains(result.events, "release-continued") {
 			t.Fatalf("%s failure was masked: %+v", step, result)
+		}
+		// the Windows DLLs' link check refuses before any upload
+		if step == "go-link-check" && strings.Contains(result.events, "publish\n") {
+			t.Fatalf("a refused link check still published: %+v", result)
 		}
 		if step == "sdk-package-stage" && (strings.Count(result.events, "sdk-package-stage\n") != 1 || strings.Contains(result.events, "flatpak-build\n") || strings.Count(result.events, "publish\n") != 4) {
 			t.Fatalf("package stage failure reached later desktop steps: %+v", result)
@@ -699,6 +708,10 @@ func TestRunDesktopRequiredComponentsSucceedWithStrictPackaging(t *testing.T) {
 	result := runComponent(t, source, completeDesktopSetup, "UR_REQUIRE_RPM=false", "UR_REQUIRE_ARCH_PKG=false")
 	if result.exitCode != 0 || strings.Count(result.events, "sdk-package-stage\n") != stageCount || strings.Count(result.events, "publish\n") != 15 || !strings.Contains(result.events, "release-continued") {
 		t.Fatalf("complete desktop artifacts did not publish with strict packaging: %+v", result)
+	}
+	// the Windows DLLs and the linux c abi are link checked
+	if got := strings.Count(result.events, "go-link-check\n"); got != 2 {
+		t.Fatalf("desktop link checks = %d, want 2: %+v", got, result)
 	}
 }
 

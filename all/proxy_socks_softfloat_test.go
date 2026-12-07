@@ -84,7 +84,8 @@ func TestProxySocksReleaseRequiresMipsSoftFloat(t *testing.T) {
 	buildMipsBinary(t, moduleDir, filepath.Join(hard, "mips64le"), "GOARCH=mips64le", "GOMIPS=softfloat")
 
 	region := componentRegion(t, "if release_build proxy-socks ", "\ngithub_release_upload \"urnetwork-proxy-socks-")
-	errorTrap := componentFunctions(t, "error_trap")
+	// the region's go_link_check runs this repository's all/golinkcheck
+	errorTrap := componentFunctions(t, "error_trap", "go_link_check")
 	mipsEnv := filepath.Join(rolloutRoot(t), "go-mips-env.sh")
 
 	for _, test := range []struct {
@@ -105,6 +106,9 @@ func TestProxySocksReleaseRequiresMipsSoftFloat(t *testing.T) {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if err := os.Symlink(rolloutRoot(t), filepath.Join(buildHome, "all")); err != nil {
+			t.Fatal(err)
 		}
 		for arch, from := range test.binaries {
 			data, err := os.ReadFile(filepath.Join(from, arch))
@@ -134,6 +138,10 @@ func TestProxySocksReleaseRequiresMipsSoftFloat(t *testing.T) {
 		if test.wantFail == "" {
 			if err != nil || !strings.Contains(events, "release-continued") {
 				t.Errorf("%s: softfloat release stopped: %v\n%s\n%s", test.name, err, output, events)
+			}
+			// the go link check read each released binary before the upload
+			if got := strings.Count(string(output), "each URnetwork module linked once"); got != len(test.binaries) {
+				t.Errorf("%s: link checked binaries = %d, want %d\n%s", test.name, got, len(test.binaries), output)
 			}
 			continue
 		}
