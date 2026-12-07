@@ -11,7 +11,8 @@
 //
 // It runs after every artifact is final, since notarization, stapling and Authenticode all change the
 // bytes. -also adds a file beside the table's, as the loader and sidecar.wasm join the sums from M4
-// (plan-REPO-small-readings #15). A missing or empty artifact is refused, as is a name in two places.
+// (plan-REPO-small-readings #15). A missing or empty artifact is refused, as is a repeated name
+// or a name reserved for a generated output.
 package main
 
 import (
@@ -155,9 +156,14 @@ func run(arguments []string) error {
 		}
 		paths[name] = path
 	}
-	const releaseName = "ur-release.json"
-	if _, taken := paths[releaseName]; taken {
-		return fmt.Errorf("%s is ursums's own", releaseName)
+	const (
+		releaseName = "ur-release.json"
+		sumsName    = "SHA256SUMS"
+	)
+	for _, name := range []string{releaseName, sumsName} {
+		if _, taken := paths[name]; taken {
+			return fmt.Errorf("%s is ursums's own", name)
+		}
 	}
 	artifactNames := slices.Sorted(func(yield func(string) bool) {
 		for name := range paths {
@@ -202,7 +208,7 @@ func run(arguments []string) error {
 	if err := writeAtomically(filepath.Join(*outputDirectory, releaseName), release); err != nil {
 		return err
 	}
-	return writeAtomically(filepath.Join(*outputDirectory, "SHA256SUMS"), listing.Bytes())
+	return writeAtomically(filepath.Join(*outputDirectory, sumsName), listing.Bytes())
 }
 
 func main() {

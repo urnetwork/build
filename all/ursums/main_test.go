@@ -184,6 +184,60 @@ func TestSumsRefuseADuplicateExpandedTableArtifact(t *testing.T) {
 	}
 }
 
+// A generated output's name is reserved in both input forms. Refusal preserves the previous metadata.
+func TestSumsRefuseGeneratedOutputAsArtifact(t *testing.T) {
+	cases := []struct {
+		name      string
+		fromTable bool
+	}{
+		{name: "ur-release.json", fromTable: true},
+		{name: "ur-release.json", fromTable: false},
+		{name: "SHA256SUMS", fromTable: true},
+		{name: "SHA256SUMS", fromTable: false},
+	}
+	for _, test := range cases {
+		table, artifacts := writeTestRelease(t)
+		input := filepath.Join(artifacts, test.name)
+		if err := os.WriteFile(input, []byte("synthetic artifact\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		output := t.TempDir()
+		outputNames := []string{"ur-release.json", "SHA256SUMS"}
+		for _, name := range outputNames {
+			if err := os.WriteFile(filepath.Join(output, name), []byte("prior "+name+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		args := []string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output}
+		source := "-also"
+		if test.fromTable {
+			source = "table"
+			data, err := os.ReadFile(table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(table, append(data, []byte(test.name+"\n")...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			args = append(args, "-also", test.name+"="+input)
+		}
+		if err := run(args); err == nil || err.Error() != test.name+" is ursums's own" {
+			t.Errorf("reserved artifact %s from %s yielded %v", test.name, source, err)
+		}
+		for _, name := range outputNames {
+			data, err := os.ReadFile(filepath.Join(output, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != "prior "+name+"\n" {
+				t.Errorf("reserved artifact %s from %s changed %s", test.name, source, name)
+			}
+		}
+	}
+}
+
 // The cloud metadata file is hashed as supplied. Adding a duplicate name leaves that inventory intact.
 func TestSumsTakeCloudImageManifestBesideTheTable(t *testing.T) {
 	table, artifacts := writeTestRelease(t)
