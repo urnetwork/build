@@ -274,6 +274,19 @@ require_build_artifacts () {
     done
 }
 
+# Refuse the given artifacts when one Go program in them links a URnetwork
+# module at two major version paths, such as github.com/urnetwork/glog beside
+# github.com/urnetwork/glog/v2026. Each copy runs its package init, and the
+# second glog's flag registration panics as the library loads (2026.12.6
+# Android). Arguments are files or directories, and zips are read entry by
+# entry. all/golinkcheck reads the module info of executables, shared
+# libraries, c-archives and wasm, and fails an argument holding no Go program.
+# Each Go artifact is checked right after its stage, built or retained, before
+# anything uploads, publishes or packages it.
+go_link_check () {
+    GOWORK=off GOFLAGS= go -C "$BUILD_HOME/all" run ./golinkcheck "${@:a}"
+}
+
 # The "Developer ID Application" identity that signs the macOS direct-download
 # DMG, printed as its SHA-1 so codesign never sees an ambiguous name. Fails with
 # a clear message when the signing keychains have none (the smoke expectation:
@@ -2294,7 +2307,9 @@ SDK_NPM_PUBLISH="$(go -C "$BUILD_HOME/sdk/packaging" run . credential npm)"
 error_trap 'npm SDK publishing credential check'
 
 (cd "$BUILD_HOME/sdk/js" &&
-    make package check-package publish)
+    make package check-package &&
+    go_link_check "$BUILD_HOME/sdk/js/wasm" &&
+    make publish)
 error_trap 'js-sdk publish'
 
 
@@ -3051,6 +3066,14 @@ if release_build sdk "$BUILD_HOME/sdk/build/android" "$BUILD_HOME/sdk/build/appl
 error_trap 'build sdk'
 release_complete sdk "$BUILD_HOME/sdk/build/android" "$BUILD_HOME/sdk/build/apple" "$BUILD_HOME/sdk/js/build" "$BUILD_HOME/sdk/js/wasm" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 fi
+# Each android ABI's libgojni.so, the apple c-archives, the wasm the extension
+# builds from, and the linux c abi.
+go_link_check "$BUILD_HOME/sdk/build/android/URnetworkSdk.aar" \
+    "$BUILD_HOME/sdk/build/apple/URnetworkSdk.xcframework" \
+    "$BUILD_HOME/sdk/build/apple/URnetworkExtensionSdk.xcframework" \
+    "$BUILD_HOME/sdk/js/wasm" \
+    "$BUILD_HOME/sdk/cgo/build/linux"
+error_trap 'sdk Go module link check'
 
 sdk_mobile_outputs=("${(@f)$(release_sdk_outputs mobile)}")
 error_trap 'resolve sealed mobile SDK output contract'
@@ -3079,6 +3102,8 @@ sn_cli_release miner provider \
     linux/mips linux/mipsle linux/mips64 linux/mips64le \
     darwin/arm64 darwin/amd64 windows/arm64 windows/amd64
 error_trap 'build provider (sn miner)'
+go_link_check "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build"
+error_trap 'provider (sn miner) Go module link check'
 
 github_release_upload "urnetwork-provider-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build/provider.tar.gz"
 
@@ -3103,6 +3128,8 @@ builder_message "provider (sn miner) \`${EXTERNAL_WARP_VERSION}\` available - ht
 sn_cli_release validator validator \
     darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 error_trap 'build validator'
+go_link_check "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/validator/build"
+error_trap 'validator Go module link check'
 
 github_release_upload "urnetwork-validator-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/validator/build/validator.tar.gz"
 
@@ -3113,6 +3140,8 @@ builder_message "validator \`${EXTERNAL_WARP_VERSION}\` available - https://gith
 sn_cli_release snclaim snclaim \
     darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 error_trap 'build snclaim'
+go_link_check "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/snclaim/build"
+error_trap 'snclaim Go module link check'
 
 github_release_upload "urnetwork-snclaim-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/snclaim/build/snclaim.tar.gz"
 
@@ -3124,6 +3153,8 @@ if release_build bringyourctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/b
 error_trap 'build bringyourctl'
 release_complete bringyourctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/build"
 fi
+go_link_check "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/build"
+error_trap 'bringyourctl Go module link check'
 
 
 if release_build proxy-socks "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build"; then
@@ -3141,6 +3172,8 @@ for proxy_socks_arch in mips mipsle mips64 mips64le; do
     go_mips_require_softfloat "$proxy_socks_arch" "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build/linux/$proxy_socks_arch/socks"
     error_trap "retained proxy socks $proxy_socks_arch softfloat"
 done
+go_link_check "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build"
+error_trap 'proxy socks Go module link check'
 
 github_release_upload "urnetwork-proxy-socks-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build/proxy-socks.tar.gz"
 
@@ -3439,6 +3472,9 @@ release_complete windows "$DESKTOP_OUT/windows" "$BUILD_HOME/sdk/cgo/build/URnet
 fi
 require_windows_artifacts "$DESKTOP_OUT/windows" "$EXTERNAL_WARP_VERSION"
 error_trap 'retained required windows artifacts'
+# The cgo DLLs the VM built and the MSIs package.
+go_link_check "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
+error_trap 'windows Go module link check'
 github_release_upload "URnetworkSdkWindows-${EXTERNAL_WARP_VERSION}.zip" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 for msi in "$DESKTOP_OUT/windows/"*.msi(N); do
     github_release_upload "$(basename "$msi")" "$msi"
@@ -3451,6 +3487,9 @@ UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUIL
 error_trap 'linux build'
 release_complete linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 fi
+# The c abi the daemon loads, as rebuilt here and as zipped for the packages.
+go_link_check "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
+error_trap 'linux Go module link check'
 github_release_upload "URnetworkSdkLinux-${EXTERNAL_WARP_VERSION}.zip" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 
 sdk_desktop_outputs=("${(@f)$(release_sdk_outputs desktop)}")
@@ -3578,6 +3617,11 @@ if release_build android "$BUILD_HOME/android/app/app/build/outputs/apk/play" "$
 error_trap 'android build'
 release_complete android "$BUILD_HOME/android/app/app/build/outputs/apk/play" "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"
 fi
+# Each APK's and the bundle's libgojni.so, as the stores receive them.
+go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/play" \
+    "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" \
+    "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"
+error_trap 'android Go module link check'
 
 github_release_upload \
     "com.bringyour.network-${EXTERNAL_WARP_VERSION}-play-release.apk" \
@@ -3655,6 +3699,9 @@ if release_build fdroid "$BUILD_HOME/android/app/app/build/outputs/apk/github/re
 error_trap 'android github build'
 release_complete fdroid "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"
 fi
+# The F-Droid build binds its own libgojni.so (gradle buildSdk), so check it too.
+go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"
+error_trap 'android github Go module link check'
 
 # upload github as the "official" apk which lexicograhpically sorts to the front, for release systems like Obtanium
 github_release_upload \

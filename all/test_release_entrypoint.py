@@ -23,6 +23,10 @@ import importlib.util
 HERE = Path(__file__).resolve().parent
 XOPS = HERE.parents[1] / "xops"
 VERSION = "2026.10.15-123456789"
+# go_link_check of the SDK stage's Go artifacts, relative to the fixture root.
+SDK_LINK_CHECK = "go-link-check:" + " ".join("build/sdk/" + path for path in (
+    "build/android/URnetworkSdk.aar", "build/apple/URnetworkSdk.xcframework",
+    "build/apple/URnetworkExtensionSdk.xcframework", "js/wasm", "cgo/build/linux"))
 
 
 FAKE_TOOL = r'''#!PYTHON
@@ -61,6 +65,10 @@ elif name=="go":
             event("cli-build:"+pathlib.Path.cwd().name+":"+os.environ["GOOS"]+"/"+os.environ["GOARCH"])
         else: event("preflight-build")
         put(args[args.index("-o")+1],b"#!/bin/sh\nexit 0\n")
+    elif args[:4]==["-C",str(root/"build/all"),"run","./golinkcheck"]:
+        # go_link_check_test.go runs all/golinkcheck on real Go programs. Here
+        # it records which synthetic outputs reach it, and when.
+        event("go-link-check:"+" ".join(str(pathlib.Path(a).relative_to(root)) for a in args[4:]))
     else: event("FORBIDDEN-GO:"+" ".join(args)); sys.exit(92)
 elif name=="make":
     event("make:"+str(pathlib.Path.cwd().relative_to(root)))
@@ -281,6 +289,10 @@ class CanonicalEntrypoint(unittest.TestCase):
         first_events=(self.root/"events").read_text().splitlines()
         self.assertEqual(first_events.count("make:build/sdk/build"),1)
         self.assertEqual(first_events.count("sdk-mobile"),1)
+        # The SDK's Go artifacts are link checked right after they are built.
+        self.assertEqual(first_events.count(SDK_LINK_CHECK),1,first_events)
+        self.assertLess(first_events.index("make:build/sdk/build"),first_events.index(SDK_LINK_CHECK),first_events)
+        self.assertLess(first_events.index(SDK_LINK_CHECK),first_events.index("sdk-mobile"),first_events)
         self.assertNotIn("preflight:main-lan",first_events)  # fixture explicitly skips deployment
         self.assertFalse([e for e in first_events if e.startswith("FORBIDDEN")],first_events)
         self.write(self.root/"allow-mobile","dependency restored")
@@ -294,6 +306,10 @@ class CanonicalEntrypoint(unittest.TestCase):
         events=(self.root/"events").read_text().splitlines()
         self.assertEqual(events.count("make:build/sdk/build"),1,events)
         self.assertEqual(events.count("sdk-mobile"),2,events)
+        # A reused stage's retained outputs are checked again, before upload.
+        self.assertEqual(events.count(SDK_LINK_CHECK),2,events)
+        second_events=events[len(first_events):]
+        self.assertLess(second_events.index(SDK_LINK_CHECK),second_events.index("publication:asset"),second_events)
         self.assertEqual(events.count("preflight:main-lan"),0,events)
         self.assertFalse([e for e in events if e.startswith("FORBIDDEN")],events)
         manifests=list((self.root/".release-checkpoints").glob("*/manifest.json"))
@@ -317,6 +333,14 @@ class CanonicalEntrypoint(unittest.TestCase):
         for pkg,count in (("miner",12),("validator",4),("snclaim",4)):
             self.assertEqual(sum(event.startswith("cli-build:"+pkg+":") for event in cli_events),count)
             self.assertEqual(value["stages"]["cli-"+pkg]["state"],"complete")
+            # Each tool's binaries are link checked after its last build and
+            # before its upload.
+            check="go-link-check:build/sn/v2026/cli/"+pkg+"/build"
+            self.assertEqual(events.count(check),1,events)
+            last_build=max(i for i,event in enumerate(events) if event.startswith("cli-build:"+pkg+":"))
+            upload=events.index("publication:asset",last_build)
+            self.assertLess(last_build,events.index(check),events)
+            self.assertLess(events.index(check),upload,events)
         self.assertIn("make:build/server/v2026/bringyourctl",events)
         self.assertFalse([event for event in events if event.startswith("FORBIDDEN")],events)
 
@@ -362,6 +386,9 @@ class CanonicalEntrypoint(unittest.TestCase):
         self.assertEqual([event for event in events if event.startswith("cli-build:")],cli_events)
         self.assertEqual(events.count("make:build/sdk/build"),1)
         self.assertEqual(events.count("sdk-mobile"),2)
+        # Restored retained binaries are checked as rebuilt ones are.
+        for pkg in ("miner","validator","snclaim"):
+            self.assertEqual(events.count("go-link-check:build/sn/v2026/cli/"+pkg+"/build"),2,events)
 
         # A corrupt retained CLI output cannot silently become a rebuild.
         retained=Path(value["stages"]["cli-miner"]["outputs"][0]["path"])

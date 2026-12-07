@@ -15,7 +15,7 @@ func TestSDKPackageReleaseOrdering(t *testing.T) {
 	s := string(data)
 	previous := -1
 	for _, marker := range []string{
-		"sdk_package_stage plan", "make package check-package publish",
+		"sdk_package_stage plan", "make package check-package &&", "make publish)",
 		"sdk_package_stage mobile", "sdk_package_stage desktop",
 		`for sdk_package_asset in "$BUILD_HOME/sdk/packaging/release/assets/"`,
 		"sdk_package_stage public",
