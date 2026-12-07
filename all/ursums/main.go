@@ -140,6 +140,9 @@ func run(arguments []string) error {
 	}
 	paths := map[string]string{}
 	for _, name := range names {
+		if _, taken := paths[name]; taken {
+			return fmt.Errorf("%s is named twice", name)
+		}
 		paths[name] = filepath.Join(*directory, name)
 	}
 	for _, entry := range also {

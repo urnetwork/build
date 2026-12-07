@@ -148,3 +148,102 @@ func TestSumsRefuseAVersionOfAnotherShape(t *testing.T) {
 		}
 	}
 }
+
+// A literal table row can repeat the name of a row using the version placeholder.
+func TestSumsRefuseADuplicateExpandedTableArtifact(t *testing.T) {
+	table, artifacts := writeTestRelease(t)
+	data, err := os.ReadFile(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeated := "ur-" + testVersion + "-linux-arm64.tar.gz"
+	if err := os.WriteFile(table, append(data, []byte(repeated+"\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	output := t.TempDir()
+	outputNames := []string{"ur-release.json", "SHA256SUMS"}
+	for _, name := range outputNames {
+		if err := os.WriteFile(filepath.Join(output, name), []byte("prior "+name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err = run([]string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output})
+	if err == nil || !strings.Contains(err.Error(), repeated+" is named twice") {
+		t.Fatalf("repeated expanded artifact yielded %v", err)
+	}
+	for _, name := range outputNames {
+		data, err := os.ReadFile(filepath.Join(output, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != "prior "+name+"\n" {
+			t.Errorf("the refused release changed %s", name)
+		}
+	}
+}
+
+// The cloud metadata file is hashed as supplied. Adding a duplicate name leaves that inventory intact.
+func TestSumsTakeCloudImageManifestBesideTheTable(t *testing.T) {
+	table, artifacts := writeTestRelease(t)
+	const manifestName = "ur-cloud-images.json"
+	manifest := filepath.Join(t.TempDir(), manifestName)
+	payload := []byte("{\"fixture\":true}\n")
+	if err := os.WriteFile(manifest, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	output := t.TempDir()
+	args := []string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output, "-also", manifestName + "=" + manifest}
+	if err := run(args); err != nil {
+		t.Fatal(err)
+	}
+	sumsPath := filepath.Join(output, "SHA256SUMS")
+	releasePath := filepath.Join(output, "ur-release.json")
+	sums, err := os.ReadFile(sumsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(payload)
+	manifestLine := hex.EncodeToString(hash[:]) + "  " + manifestName + "\n"
+	if strings.Count(string(sums), manifestLine) != 1 {
+		t.Errorf("the exact cloud metadata digest is absent or repeated in the sums")
+	}
+	inventory, err := os.ReadFile(releasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var release urRelease
+	if err := json.Unmarshal(inventory, &release); err != nil {
+		t.Fatal(err)
+	}
+	wantArtifacts := []string{
+		"ur-" + testVersion + "-darwin-arm64.pkg",
+		"ur-" + testVersion + "-linux-arm64.tar.gz",
+		manifestName,
+		"ur_" + testVersion + "_amd64.deb",
+	}
+	if release.Version != testVersion || !slices.Equal(release.Artifacts, wantArtifacts) {
+		t.Errorf("unexpected release inventory %+v", release)
+	}
+
+	for _, repeated := range []string{manifestName, "ur-" + testVersion + "-linux-arm64.tar.gz"} {
+		err := run(append(slices.Clone(args), "-also", repeated+"="+manifest))
+		if err == nil || !strings.Contains(err.Error(), repeated+" is named twice") {
+			t.Errorf("repeated additional artifact %s yielded %v", repeated, err)
+		}
+	}
+	for _, file := range []struct {
+		path string
+		want []byte
+	}{{path: releasePath, want: inventory}, {path: sumsPath, want: sums}} {
+		data, err := os.ReadFile(file.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != string(file.want) {
+			t.Errorf("a refused release changed %s", filepath.Base(file.path))
+		}
+	}
+}
