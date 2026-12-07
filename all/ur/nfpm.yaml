@@ -26,7 +26,7 @@ homepage: "https://ur.io"
 license: "MPL-2.0"
 description: |
   ur, the URnetwork sidecar
-  The command line for recURd and the URnetwork sidecar: its daemon, its MCP
+  The command line for the URnetwork sidecar includes its daemon, its MCP
   server for agent harnesses, and git-remote-ur for ur:// remotes.
 contents:
   # owned, so a removal takes it too and leaves nothing behind

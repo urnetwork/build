@@ -12,7 +12,7 @@ cask "ur" do
 
   url "https://github.com/urnetwork/build/releases/download/v#{version}/ur-#{version}-darwin-#{arch}.tar.gz"
   name "ur"
-  desc "Command-line client and git remote helper for recURd"
+  desc "Command-line client and git remote helper for the URnetwork sidecar"
   homepage "https://ur.io/recurd"
 
   depends_on macos: ">= :monterey"
