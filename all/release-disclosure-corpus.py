@@ -2,9 +2,17 @@
 """Verify a release producer's explicit file inventory and stream its strings to a matcher.
 
 usage: release-disclosure-corpus.py [--native-localizations] <absolute-root> <absolute-matcher> [<absolute-node>]
+       release-disclosure-corpus.py --ur-sources <absolute-sidecar-root> <absolute-matcher> <absolute-go>
 
 The inventory, one JSON document of schema 1 listing each file's path, format and SHA-256, comes on standard input,
-or with --native-localizations from the shared localization generator through release-app-localization-corpus.mjs.
+or with --native-localizations from the shared localization generator through release-app-localization-corpus.mjs,
+or with --ur-sources from go list: every Go file and embedded file under the sidecar repo that a release build of ur or
+ur-engine compiles, for each target sidecar/cli's Makefile builds (its TARGETS, and its ENGINE_TARGETS with the
+ur_engine tag) in the Makefile's build environment. Those hold every string ur prints but what reaches it at run time:
+its help, each command's usage and summary, its listings' labels and its errors. The compute policy it lists from is
+the production policy's release copy, which the release scans on its own. A Go file's strings are its string literals
+as Go decodes them, never a comment or an identifier; an embedded file's are its JSON strings where it is JSON, else
+its lines, or where it is not UTF-8 its text between NUL bytes and newlines.
 Each listed file is opened under the pinned root, checked against its digest, decoded by its format and sent to the
 matcher as one JSON string per line: the matcher is server's sidecarctl, run as `<matcher> compute policy
 scan-corpus` with the operator's registry (UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE) and nothing else in its
@@ -74,10 +82,14 @@ class Settings:
     max_diagnostic_bytes: int
     # One process table snapshot, bytes.
     max_process_snapshot_bytes: int
+    # What one go list run over ur's packages prints, bytes.
+    max_go_list_bytes: int
     # Seconds the inventory may take to arrive on standard input.
     manifest_timeout: float
     # Seconds the localization generator's worker may run.
     generator_timeout: float
+    # Seconds one go list run over ur's packages may take, a cold module cache's downloads among them.
+    go_list_timeout: float
     # Seconds the matcher may run.
     matcher_timeout: float
     # Seconds a child's group may take to drain once the child has failed.
@@ -100,8 +112,10 @@ def default_settings():
         chunk_bytes=64 * 1024,
         max_diagnostic_bytes=64 * 1024,
         max_process_snapshot_bytes=4 * 1024 * 1024,
+        max_go_list_bytes=16 * 1024 * 1024,
         manifest_timeout=15,
         generator_timeout=120,
+        go_list_timeout=300,
         matcher_timeout=60,
         cleanup_timeout=2,
         child_poll_interval=0.025,
@@ -109,13 +123,14 @@ def default_settings():
     )
 
 
-FORMATS = {"android-xml", "apple-strings", "gettext", "json", "text", "xml"}
+FORMATS = {"android-xml", "apple-strings", "binary", "gettext", "go", "json", "text", "xml"}
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 REGISTRY_ENV = "UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE"
 # The matcher's command words after its path: sidecarctl's corpus scan.
 MATCHER_WORDS = ("compute", "policy", "scan-corpus")
 CORPUS_ERROR = "Production release disclosure corpus is invalid or unavailable."
 GENERATOR_ERROR = "Production app localization inventory is invalid or unavailable."
+UR_SOURCES_ERROR = "Production ur source inventory is invalid or unavailable."
 MATCHER_ERROR = "Production release disclosure scan failed."
 CLEANUP_ERROR = "Production release disclosure scan could not confirm child process cleanup."
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -131,6 +146,42 @@ ANDROID_ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t"}
 ANDROID_WHITESPACE = frozenset("\t\n\v\f\r        "
                                "          　﻿")
 RESOURCE_VALUE_TAGS = {"string", "item", "value"}
+# Where a Go file's next comment, rune literal or string literal starts (the Go specification's lexical elements).
+GO_TOKEN = re.compile(r'//|/\*|["\'`]')
+GO_INTERPRETED = re.compile(r'"((?:[^"\\\n]|\\[^\n])*)"')
+GO_RUNE = re.compile(r"'((?:[^'\\\n]|\\[^\n])+)'")
+GO_ESCAPE = re.compile(r"\\(?:([abfnrtv\\'\"])|x([0-9A-Fa-f]{2})|([0-7]{3})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))")
+GO_SIMPLE_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+                     "\\": "\\", "'": "'", '"': '"'}
+# Where a binary file's text breaks.
+BINARY_BREAK = re.compile("[\x00\n]")
+# ur's main package under the sidecar repo, and its Makefile, whose TARGETS and ENGINE_TARGETS lines name what a
+# release builds: ur for each of TARGETS and ur-engine, the same package with UR_ENGINE_TAGS, for each of
+# ENGINE_TARGETS (build-ur.sh runs its build and engine targets).
+UR_PACKAGE = "cli"
+UR_MAKEFILE = "cli/Makefile"
+UR_ENGINE_TAGS = "ur_engine"
+MAKEFILE_TARGETS = re.compile(r"(?m)^(TARGETS|ENGINE_TARGETS) \?= *(.*?) *$")
+GO_TARGET = re.compile(r"[a-z0-9]+/[a-z0-9]+\Z")
+# What go list prints of each package ur compiles: its directory and the files it compiles from there.
+GO_LIST_FIELDS = "Dir,GoFiles,CgoFiles,EmbedFiles"
+# The variables go list takes from this process's environment: where the toolchain, the module and build caches,
+# the go env file, the module proxy and checksum database and the temporary files are. Nothing that turns a module
+# check off, and nothing else: the release's own secrets stay out.
+GO_ENVIRONMENT = ("HOME", "GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE", "GOENV", "GOPROXY", "GOSUMDB", "GOTMPDIR",
+                  "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")
+# The build environment sidecar/cli's Makefile gives each release build, which go list takes in its place.
+GO_BUILD_ENVIRONMENT = {"GOFLAGS": "-mod=readonly", "GOWORK": "off", "GOTOOLCHAIN": "local", "CGO_ENABLED": "0",
+                        "GOEXPERIMENT": "greenteagc"}
+# A recipe of the Makefile that runs go build: the targets it loops over, the environment its env sets, and go build's
+# flags before -o. ur_configurations holds each to the build this scan lists, so a Makefile that builds otherwise
+# fails the scan rather than leaving it to list files no release compiles.
+MAKEFILE_BUILD = re.compile(
+    r"(?m)^\t@set -e; for target in \$\((TARGETS|ENGINE_TARGETS)\); do \\\n"
+    r"(?:\t\t(?!env )[^\n]*\\\n)*"
+    r"\t\tenv ([^\n\\]*?) *\\\n"
+    r"\t+\$\(GO\) build ([^\n]*?) -o "
+)
 # The matcher's exit statuses beside 0.
 MATCH = 65
 INVALID_REGISTRY = 66
@@ -169,6 +220,12 @@ def invalid_constant(_):
     raise InvalidCorpus()
 
 
+def inventory_path_allowed(path):
+    """Whether path names a file under the root as an inventory may: relative, with "/" between its parts, none
+    empty, "." or "..", and no NUL or backslash."""
+    return "\\" not in path and "\x00" not in path and all(part not in ("", ".", "..") for part in path.split("/"))
+
+
 def read_inventory(data, settings):
     if len(data) > settings.max_manifest_bytes:
         raise InvalidCorpus()
@@ -188,7 +245,7 @@ def read_inventory(data, settings):
         path, format_name, digest = entry["path"], entry["format"], entry["sha256"]
         if not all(isinstance(value, str) for value in (path, format_name, digest)):
             raise InvalidCorpus()
-        if "\\" in path or "\x00" in path or any(part in ("", ".", "..") for part in path.split("/")):
+        if not inventory_path_allowed(path):
             raise InvalidCorpus()
         if path in seen or format_name not in FORMATS or not DIGEST.fullmatch(digest):
             raise InvalidCorpus()
@@ -358,9 +415,94 @@ def gettext_strings(text):
         yield "".join(value)
 
 
+def go_literal_value(body, quote):
+    """A rune or interpreted string literal's body as Go decodes it: an octal or hex escape is one byte, every other
+    escape and character its UTF-8, and bytes that are not UTF-8 read as U+FFFD, which no registry entry holds."""
+    value = bytearray()
+    at = 0
+    while at < len(body):
+        slash = body.find("\\", at)
+        if slash < 0:
+            value += body[at:].encode("utf-8")
+            break
+        value += body[at:slash].encode("utf-8")
+        escape = GO_ESCAPE.match(body, slash)
+        if escape is None:
+            raise InvalidCorpus()
+        simple, hexadecimal, octal, short, long = escape.groups()
+        if simple is not None:
+            # \' belongs to rune literals and \" to string literals alone
+            if simple in "'\"" and simple != quote:
+                raise InvalidCorpus()
+            value += GO_SIMPLE_ESCAPES[simple].encode("utf-8")
+        elif hexadecimal is not None:
+            value.append(int(hexadecimal, 16))
+        elif octal is not None:
+            if int(octal, 8) > 255:
+                raise InvalidCorpus()
+            value.append(int(octal, 8))
+        else:
+            code = int(short or long, 16)
+            if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                raise InvalidCorpus()
+            value += chr(code).encode("utf-8")
+        at = escape.end()
+    return value.decode("utf-8", errors="replace")
+
+
+def go_strings(text):
+    """Each string literal of a Go file, raw or interpreted, as Go decodes it. Comments and rune literals are passed
+    over whole, so a quote inside one starts nothing; a literal or comment left open fails the file."""
+    at = 0
+    while True:
+        token = GO_TOKEN.search(text, at)
+        if token is None:
+            return
+        start, kind = token.start(), token.group()
+        if kind == "//":
+            end = text.find("\n", start)
+            at = len(text) if end < 0 else end + 1
+        elif kind == "/*":
+            end = text.find("*/", start + 2)
+            if end < 0:
+                raise InvalidCorpus()
+            at = end + 2
+        elif kind == "`":
+            end = text.find("`", start + 1)
+            if end < 0:
+                raise InvalidCorpus()
+            # a raw string's carriage returns are discarded from its value
+            yield text[start + 1:end].replace("\r", "")
+            at = end + 1
+        elif kind == '"':
+            literal = GO_INTERPRETED.match(text, start)
+            if literal is None:
+                raise InvalidCorpus()
+            yield go_literal_value(literal[1], '"')
+            at = literal.end()
+        else:
+            literal = GO_RUNE.match(text, start)
+            if literal is None:
+                raise InvalidCorpus()
+            go_literal_value(literal[1], "'")
+            at = literal.end()
+
+
+def binary_strings(data):
+    """A file that is not text: its runs between NUL bytes and newlines, bytes that are not UTF-8 read as U+FFFD."""
+    for piece in BINARY_BREAK.split(data.decode("utf-8", errors="replace")):
+        if piece:
+            yield piece
+
+
 def decoded_strings(data, format_name):
+    if format_name == "binary":
+        yield from binary_strings(data)
+        return
     text = data.decode("utf-8")
-    if format_name == "android-xml":
+    if format_name == "go":
+        yield from go_strings(text)
+    elif format_name == "android-xml":
         yield from android_xml_strings(text)
     elif format_name == "xml":
         yield from xml_strings(text)
@@ -573,7 +715,7 @@ def child_pipes(child, payload, stdout_limit, deadline, settings, *, interruptib
     return written, bytes(result)
 
 
-def bounded_child(command, env, timeout, settings, *, payload=b"", stdout_limit=0):
+def bounded_child(command, env, timeout, settings, *, payload=b"", stdout_limit=0, cwd=None):
     global unresolved_child
     if unresolved_child is not None:
         raise ChildCleanupUnresolved()
@@ -589,6 +731,7 @@ def bounded_child(command, env, timeout, settings, *, payload=b"", stdout_limit=
     child = subprocess.Popen(
         command,
         env=env,
+        cwd=cwd,
         stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -636,6 +779,124 @@ def native_inventory(root, root_fd, node, settings):
     return read_inventory(output, settings)
 
 
+def ur_configurations(root_fd, settings):
+    """Each build of ur a release makes, read from its Makefile through the pinned root: GOOS, GOARCH and tags. The
+    Makefile's two go builds must be the ones this scan lists (MAKEFILE_BUILD): GO_BUILD_ENVIRONMENT with the target's
+    GOOS and GOARCH, no tags for TARGETS and UR_ENGINE_TAGS alone for ENGINE_TARGETS."""
+    makefile = read_corpus_file(root_fd, UR_MAKEFILE, settings.max_file_bytes).decode("utf-8")
+    lines = {}
+    for name, value in MAKEFILE_TARGETS.findall(makefile):
+        if name in lines:
+            raise InvalidCorpus()
+        lines[name] = value.split()
+    if lines.keys() != {"TARGETS", "ENGINE_TARGETS"} or not all(lines.values()):
+        raise InvalidCorpus()
+    builds = MAKEFILE_BUILD.findall(makefile)
+    if len(builds) != 2 or makefile.count("$(GO) build") != 2 or {name for name, _, _ in builds} != lines.keys():
+        raise InvalidCorpus()
+    for name, assignments, flags in builds:
+        environment = dict(assignment.partition("=")[::2] for assignment in assignments.split())
+        if environment != {**GO_BUILD_ENVIRONMENT, "GOOS": "$$os", "GOARCH": "$$arch"}:
+            raise InvalidCorpus()
+        flags = flags.split()
+        tag_flags = [index for index, flag in enumerate(flags) if flag.lstrip("-").startswith("tags")]
+        tags = [flags[index + 1] for index in tag_flags if flags[index] == "-tags" and index + 1 < len(flags)]
+        if len(tag_flags) != len(tags) or tags != ([] if name == "TARGETS" else [UR_ENGINE_TAGS]):
+            raise InvalidCorpus()
+    configurations = []
+    for name, tags in (("TARGETS", ""), ("ENGINE_TARGETS", UR_ENGINE_TAGS)):
+        for target in lines[name]:
+            if not GO_TARGET.fullmatch(target):
+                raise InvalidCorpus()
+            goos, goarch = target.split("/")
+            configurations.append((goos, goarch, tags))
+    return configurations
+
+
+def go_list_packages(output):
+    """go list -json's packages, one object after another, each with only the fields GO_LIST_FIELDS names."""
+    text = output.decode("utf-8")
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    fields = set(GO_LIST_FIELDS.split(","))
+    packages = []
+    at = 0
+    while True:
+        while at < len(text) and text[at] in " \t\r\n":
+            at += 1
+        if at == len(text):
+            return packages
+        package, at = decoder.raw_decode(text, at)
+        if not isinstance(package, dict) or not package.keys() <= fields:
+            raise InvalidCorpus()
+        if not isinstance(package.get("Dir"), str) or not os.path.isabs(package["Dir"]):
+            raise InvalidCorpus()
+        for field in fields - {"Dir"}:
+            names = package.get(field, [])
+            if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
+                raise InvalidCorpus()
+        packages.append(package)
+
+
+def embedded_format(path, data):
+    """How an embedded file's strings are read: as JSON where it is a .json file, else as lines of text, or, where
+    it is not UTF-8, as binary."""
+    if path.endswith(".json"):
+        return "json"
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "binary"
+    return "text"
+
+
+def ur_inventory(root, root_fd, go, settings):
+    """The inventory of what ur is built from under the sidecar repo at root: each Go file and embedded file of every
+    package go list names for a release build of ur or ur-engine (ur_configurations), with go list in the Makefile's
+    build environment and this process's GO_ENVIRONMENT. A run that does not list ur's own package fails, so a tree
+    the root does not hold cannot pass with nothing scanned."""
+    go = Path(go).resolve(strict=True)
+    package_dir = root / UR_PACKAGE
+    environment = {name: os.environ[name] for name in GO_ENVIRONMENT if name in os.environ}
+    # each path under root, "go" for a compiled file, None for an embedded one
+    formats = {}
+    for goos, goarch, tags in ur_configurations(root_fd, settings):
+        listed = False
+        status, output = bounded_child(
+            [str(go), "list", "-deps", "-json=" + GO_LIST_FIELDS, *(["-tags", tags] if tags else []), "."],
+            {**environment, **GO_BUILD_ENVIRONMENT, "GOOS": goos, "GOARCH": goarch},
+            settings.go_list_timeout,
+            settings,
+            stdout_limit=settings.max_go_list_bytes,
+            cwd=str(package_dir),
+        )
+        if status:
+            raise ChildFailure()
+        for package in go_list_packages(output):
+            directory = Path(os.path.normpath(package["Dir"]))
+            listed = listed or directory == package_dir
+            if not directory.is_relative_to(root):
+                continue
+            prefix = directory.relative_to(root)
+            for field in ("GoFiles", "CgoFiles", "EmbedFiles"):
+                for name in package.get(field, []):
+                    # checked before anything is read, so no name go list prints reaches past the root
+                    path = name if prefix == Path(".") else prefix.as_posix() + "/" + name
+                    if not inventory_path_allowed(path):
+                        raise InvalidCorpus()
+                    if field == "EmbedFiles":
+                        formats.setdefault(path, None)
+                    else:
+                        formats[path] = "go"
+        if not listed:
+            raise InvalidCorpus()
+    files = []
+    for path in sorted(formats):
+        data = read_corpus_file(root_fd, path, settings.max_file_bytes)
+        files.append({"path": path, "format": formats[path] or embedded_format(path, data),
+                      "sha256": hashlib.sha256(data).hexdigest()})
+    return read_inventory(json.dumps({"schema": 1, "files": files}).encode(), settings)
+
+
 def run_matcher(matcher, wire, settings):
     env = {REGISTRY_ENV: os.environ[REGISTRY_ENV]} if REGISTRY_ENV in os.environ else {}
     status, _ = bounded_child([str(matcher), *MATCHER_WORDS], env, settings.matcher_timeout, settings, payload=wire)
@@ -647,13 +908,20 @@ def fail(message):
     return 1
 
 
+USAGE = ("usage: release-disclosure-corpus.py [--native-localizations] <absolute-root> <absolute-matcher> "
+         "[<absolute-node>]\n       release-disclosure-corpus.py --ur-sources <absolute-sidecar-root> "
+         "<absolute-matcher> <absolute-go>")
+# The producers a scan's first argument names, each taking one more path, the program it runs.
+PRODUCERS = ("--native-localizations", "--ur-sources")
+
+
 def main(args, inventory, settings=None):
     if settings is None:
         settings = default_settings()
-    native = args[:1] == ["--native-localizations"]
-    paths = args[1:] if native else args
-    if len(paths) != (3 if native else 2) or not all(Path(arg).is_absolute() for arg in paths):
-        print("usage: release-disclosure-corpus.py [--native-localizations] <absolute-root> <absolute-matcher> [<absolute-node>]", file=sys.stderr)
+    producer = args[0] if args[:1] and args[0] in PRODUCERS else None
+    paths = args[1:] if producer else args
+    if len(paths) != (2 if producer is None else 3) or not all(Path(arg).is_absolute() for arg in paths):
+        print(USAGE, file=sys.stderr)
         return 64
 
     root_fd = None
@@ -661,11 +929,17 @@ def main(args, inventory, settings=None):
         root = Path(paths[0])
         root_fd = open_corpus_root(root)
         matcher = Path(paths[1]).resolve(strict=True)
-        if native:
+        if producer == "--native-localizations":
             try:
                 files = native_inventory(root, root_fd, paths[2], settings)
             except (ChildFailure, InvalidCorpus, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
                 return fail(GENERATOR_ERROR)
+        elif producer == "--ur-sources":
+            try:
+                files = ur_inventory(root, root_fd, paths[2], settings)
+            except (ChildFailure, InvalidCorpus, OSError, ValueError, LookupError, RuntimeError,
+                    subprocess.TimeoutExpired):
+                return fail(UR_SOURCES_ERROR)
         else:
             files = read_inventory(read_manifest_input(inventory, settings), settings)
         require_same_root(root, root_fd)

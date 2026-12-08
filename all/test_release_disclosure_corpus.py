@@ -65,6 +65,49 @@ FIXTURES_ENV = "UR_RELEASE_DISCLOSURE_FIXTURES"
 isolated = unittest.skipUnless(
     os.environ.get(FIXTURES_ENV) == "isolated", "starts real processes: run it with release-disclosure-supervisor.py fixtures"
 )
+# The real go and sidecarctl a fixture run was given (--go, --matcher).
+GO_ENV = "UR_RELEASE_DISCLOSURE_GO"
+MATCHER_ENV = "UR_RELEASE_DISCLOSURE_MATCHER"
+# sidecar/cli's Makefile recipes as a release has them: ur for each of TARGETS, ur-engine for each of ENGINE_TARGETS.
+UR_BUILD_ENV = ("env GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch "
+                "GOEXPERIMENT=greenteagc")
+UR_RECIPES = "".join(
+    f"{name}:\n"
+    f"\t@set -e; for target in $({targets}); do \\\n"
+    "\t\tos=$${target%/*}; arch=$${target#*/}; suffix=; \\\n"
+    '\t\tif [ "$$os" = windows ]; then suffix=.exe; fi; \\\n'
+    f'\t\techo "{binary} $$os/$$arch"; \\\n'
+    f"\t\t{UR_BUILD_ENV} \\\n"
+    f'\t\t\t$(GO) build -trimpath {tags}-ldflags "-w -s" -o "$(OUT)/$$os/$$arch/{binary}$$suffix" . ; \\\n'
+    "\tdone\n\n"
+    for name, targets, binary, tags in [("build", "TARGETS", "ur", ""),
+                                        ("engine", "ENGINE_TARGETS", "ur-engine", "-tags ur_engine ")]
+)
+
+
+def ur_makefile(targets, engine_targets, recipes=UR_RECIPES):
+    """A synthetic sidecar/cli/Makefile building ur for targets and ur-engine for engine_targets."""
+    return (f"GO ?= go\nOUT ?= build\nTARGETS ?= {targets}\nENGINE_TARGETS ?= {engine_targets}\n\n"
+            ".PHONY: build engine\n\n" + recipes)
+
+
+# A synthetic ur's Makefile: two builds of ur and one of ur-engine.
+UR_MAKEFILE = ur_makefile("linux/amd64 windows/arm64", "linux/amd64")
+
+
+def ur_tree(directory, files=None, makefile=UR_MAKEFILE):
+    """A synthetic sidecar repo under directory: cli/Makefile and files, by path."""
+    root = Path(directory).resolve() / "sidecar"
+    (root / "cli").mkdir(parents=True)
+    (root / "cli/Makefile").write_text(makefile)
+    for path, data in (files or {}).items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(data)
+    return root
+
+
+def go_list_output(*packages):
+    return "".join(json.dumps(package, indent="\t") + "\n" for package in packages).encode()
 
 
 class CorpusTests(unittest.TestCase):
@@ -101,6 +144,63 @@ class CorpusTests(unittest.TestCase):
         windows = list(corpus.decoded_strings(resw.encode(), "xml"))
         self.assertIn(r"""  Example\'s \"Name\" \\ & < >\n\t tail  """, windows)
         self.assertNotIn(expected, windows)
+
+    def test_go_files_yield_their_string_literals_as_go_decodes_them(self):
+        source = (
+            '// A comment holding "Example Comment" and \'quotes\' and `ticks` is no literal.\n'
+            "package sample\n\n"
+            "/* Neither is \"Example Block\",\n nor 'this' */\n"
+            "const (\n"
+            '\tlabel = "Example\\tName\\u00e9\\x41\\101\\"q\\\\"\n'
+            "\traw   = `Example raw\r\nline \"quoted\" // kept`\n"
+            '\turl   = "http://example.test/*kept*/"\n'
+            "\tquote = '\"'\n"
+            "\ttick  = '`'\n"
+            "\tslash = '\\''\n"
+            "\twide  = '\\U0001F600'\n"
+            '\tbytes = "\\xff\\xfeExample"\n'
+            ")\n\n"
+            "type row struct {\n\tName string `json:\"example_name\"`\n}\n\n"
+            "var division = 4 / 2 // \"Example Trailing\"\n"
+            'var joined = "Example " + "Joined"\n'
+            'var empty = ""\n'
+        )
+        self.assertEqual(list(corpus.decoded_strings(source.encode(), "go")), [
+            'Example\tName\u00e9AA"q\\',
+            'Example raw\nline "quoted" // kept',
+            "http://example.test/*kept*/",
+            "\ufffd\ufffdExample",
+            'json:"example_name"',
+            "Example ",
+            "Joined",
+            "",
+        ])
+
+    def test_go_files_that_do_not_lex_fail_the_scan(self):
+        for source in [
+            'var a = "Example',
+            'var a = "Example\nName"',
+            "var a = `Example",
+            "/* Example",
+            'var a = "Example\\q"',
+            "var a = \"Example\\'\"",
+            "var a = '\\\"'",
+            'var a = "\\ud800"',
+            'var a = "\\U00110000"',
+            'var a = "\\400"',
+            'var a = "\\x4"',
+            "var a = 'x",
+            "var a = ''",
+        ]:
+            with self.subTest(source=source), self.assertRaises(corpus.InvalidCorpus):
+                list(corpus.decoded_strings(source.encode(), "go"))
+        with self.assertRaises(UnicodeDecodeError):
+            list(corpus.decoded_strings(b'var a = "\xff"', "go"))
+
+    def test_binary_files_yield_their_text_between_nul_bytes_and_newlines(self):
+        data = b"\x00\x00Example\xffName\nOther line\x00\x00\x01Tail"
+        self.assertEqual(list(corpus.decoded_strings(data, "binary")), ["Example\ufffdName", "Other line", "\x01Tail"])
+        self.assertEqual(list(corpus.decoded_strings(b"\x00\n\x00", "binary")), [])
 
     def test_android_refuses_unsupported_escape_and_xml_refuses_a_dtd(self):
         for data, format_name in [
@@ -332,6 +432,160 @@ class CorpusTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), patch.object(corpus, "bounded_child", return_value=(66, b"")) as child:
             self.assertEqual(corpus.run_matcher(Path("/matcher-fixture"), b"", settings), 66)
         self.assertEqual(child.call_args.args[1], {})
+
+    def test_ur_builds_are_the_makefiles_targets_and_engine_targets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = ur_tree(temporary)
+            root_fd = corpus.open_corpus_root(root)
+            try:
+                builds = [("linux", "amd64", ""), ("windows", "arm64", ""), ("linux", "amd64", "ur_engine")]
+                self.assertEqual(corpus.ur_configurations(root_fd, corpus.default_settings()), builds)
+                # a recipe that runs no go build changes nothing
+                (root / "cli/Makefile").write_text(UR_MAKEFILE + "clean:\n\t@echo clean\n")
+                self.assertEqual(corpus.ur_configurations(root_fd, corpus.default_settings()), builds)
+                for makefile in [
+                    # the targets
+                    UR_MAKEFILE.replace("ENGINE_TARGETS ?= linux/amd64\n", ""),
+                    UR_MAKEFILE.replace("TARGETS ?= linux/amd64 windows/arm64\n", ""),
+                    ur_makefile("", "linux/amd64"),
+                    UR_MAKEFILE + "TARGETS ?= linux/arm64\n",
+                    ur_makefile("linux/amd64 ../example", "linux/amd64"),
+                    ur_makefile("linux", "linux/amd64"),
+                    UR_MAKEFILE.replace("TARGETS ?=", "TARGETS :=", 1),
+                    # the builds, each of which must be the one this scan lists
+                    ur_makefile("linux/amd64", "linux/amd64", recipes=""),
+                    UR_MAKEFILE + "other:\n\t$(GO) build -o other .\n",
+                    UR_MAKEFILE.replace("$(ENGINE_TARGETS)", "$(TARGETS)"),
+                    UR_MAKEFILE.replace("-tags ur_engine ", ""),
+                    UR_MAKEFILE.replace("-tags ur_engine", "-tags ur_engine,example"),
+                    UR_MAKEFILE.replace("-tags ur_engine", "-tags ur_engine -tags example"),
+                    UR_MAKEFILE.replace("-tags ur_engine", "-tags=ur_engine"),
+                    UR_MAKEFILE.replace("build -trimpath -ldflags", "build -trimpath -tags example -ldflags", 1),
+                    UR_MAKEFILE.replace("GOEXPERIMENT=greenteagc", "GOEXPERIMENT=example", 1),
+                    UR_MAKEFILE.replace("CGO_ENABLED=0", "CGO_ENABLED=1", 1),
+                    UR_MAKEFILE.replace("GOFLAGS=-mod=readonly", "GOFLAGS=-tags=example", 1),
+                    UR_MAKEFILE.replace("GOOS=$$os", "GOOS=$$os GODEBUG=example", 1),
+                ]:
+                    self.assertNotEqual(makefile, UR_MAKEFILE)
+                    (root / "cli/Makefile").write_text(makefile)
+                    with self.subTest(makefile=makefile), self.assertRaises(corpus.InvalidCorpus):
+                        corpus.ur_configurations(root_fd, corpus.default_settings())
+                (root / "cli/Makefile").unlink()
+                with self.assertRaises(FileNotFoundError):
+                    corpus.ur_configurations(root_fd, corpus.default_settings())
+            finally:
+                os.close(root_fd)
+
+    def test_ur_inventory_holds_every_file_each_build_compiles_under_the_root(self):
+        files = {
+            "cli/main.go": b'package main\n\nconst help = "Example help"\n',
+            "cli/ids.json": b'{"ids": ["example"]}',
+            "root.go": b"package sidecar\n",
+            "root_windows.go": b"package sidecar\n",
+            "skill/SKILL.md": b"Example skill\n",
+            "tables.bin": b"\x00\xffExample\x00",
+            "third_party/mod/mod.go": b"package mod\n",
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = ur_tree(temporary, files)
+            go = Path(temporary).resolve() / "go-fixture"
+            go.write_text("")
+            calls = []
+
+            def go_list(command, env, timeout, settings, **options):
+                calls.append((command, env, timeout, options))
+                return 0, go_list_output(
+                    {"Dir": "/goroot-fixture/src/fmt", "GoFiles": ["print.go"]},
+                    # a sibling whose name starts as the root's does is not under it
+                    {"Dir": str(root) + "-other", "GoFiles": ["other.go"]},
+                    {"Dir": str(root / "third_party/mod"), "GoFiles": ["mod.go"]},
+                    {"Dir": str(root), "GoFiles": ["root.go"] + (["root_windows.go"] if env["GOOS"] == "windows" else []),
+                     "EmbedFiles": ["skill/SKILL.md", "tables.bin"]},
+                    {"Dir": str(root / "cli") + "/", "GoFiles": ["main.go"], "EmbedFiles": ["ids.json"]},
+                )
+
+            environment = {"HOME": "/home-fixture", "GOCACHE": "/cache-fixture", "GOFLAGS": "-tags=example",
+                           "GOWORK": "/work-fixture", "GONOSUMDB": "*", "GITHUB_API_KEY": "fixture-secret"}
+            settings = corpus.default_settings()
+            root_fd = corpus.open_corpus_root(root)
+            try:
+                with patch.dict(os.environ, environment, clear=True), patch.object(corpus, "bounded_child", side_effect=go_list):
+                    entries = corpus.ur_inventory(root, root_fd, str(go), settings)
+            finally:
+                os.close(root_fd)
+        self.assertEqual(entries, [file_entry(path, files[path], format_name) for path, format_name in [
+            ("cli/ids.json", "json"), ("cli/main.go", "go"), ("root.go", "go"), ("root_windows.go", "go"),
+            ("skill/SKILL.md", "text"), ("tables.bin", "binary"), ("third_party/mod/mod.go", "go")]])
+        # one go list for each build, in cli, in the Makefile's build environment with the caches' variables alone
+        builds = [("linux", "amd64", []), ("windows", "arm64", []), ("linux", "amd64", ["-tags", "ur_engine"])]
+        self.assertEqual(len(calls), len(builds))
+        for (command, env, timeout, options), (goos, goarch, tags) in zip(calls, builds):
+            self.assertEqual(command, [str(go), "list", "-deps", "-json=Dir,GoFiles,CgoFiles,EmbedFiles", *tags, "."])
+            self.assertEqual(env, {"HOME": "/home-fixture", "GOCACHE": "/cache-fixture", "GOFLAGS": "-mod=readonly",
+                                   "GOWORK": "off", "GOTOOLCHAIN": "local", "CGO_ENABLED": "0",
+                                   "GOEXPERIMENT": "greenteagc", "GOOS": goos, "GOARCH": goarch})
+            self.assertEqual((timeout, options), (settings.go_list_timeout, {
+                "stdout_limit": settings.max_go_list_bytes, "cwd": str(root / "cli")}))
+
+    def test_ur_inventory_refuses_a_listing_it_cannot_trust(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = ur_tree(temporary, {"cli/main.go": b"package main\n", "outside.txt": b"Example"})
+            go = Path(temporary).resolve() / "go-fixture"
+            go.write_text("")
+            ur = {"Dir": str(root / "cli"), "GoFiles": ["main.go"]}
+            cases = [
+                ((0, go_list_output({"Dir": str(root), "GoFiles": ["main.go"]})), corpus.InvalidCorpus),
+                ((1, go_list_output(ur)), corpus.ChildFailure),
+                ((0, go_list_output(dict(ur, ImportPath="example.test/cli"))), corpus.InvalidCorpus),
+                ((0, go_list_output(dict(ur, Dir="cli"))), corpus.InvalidCorpus),
+                ((0, go_list_output(dict(ur, GoFiles="main.go"))), corpus.InvalidCorpus),
+                ((0, go_list_output(dict(ur, GoFiles=[""]))), corpus.InvalidCorpus),
+                ((0, go_list_output(dict(ur, EmbedFiles=["../outside.txt"]))), corpus.InvalidCorpus),
+                ((0, go_list_output(dict(ur, EmbedFiles=["./main.go"]))), corpus.InvalidCorpus),
+                ((0, go_list_output(ur)[:-3]), ValueError),
+                ((0, b'{"Dir": "/x", "Dir": "/y"}'), corpus.InvalidCorpus),
+                ((0, go_list_output(dict(ur, GoFiles=["missing.go"]))), FileNotFoundError),
+            ]
+            root_fd = corpus.open_corpus_root(root)
+            try:
+                for answer, failure in cases:
+                    with (
+                        self.subTest(answer=answer),
+                        patch.object(corpus, "bounded_child", return_value=answer),
+                        patch.object(corpus, "read_corpus_file", wraps=corpus.read_corpus_file) as reads,
+                        self.assertRaises(failure),
+                    ):
+                        corpus.ur_inventory(root, root_fd, str(go), corpus.default_settings())
+                    # nothing past the root is ever opened
+                    self.assertTrue(all(".." not in call.args[1] for call in reads.call_args_list))
+            finally:
+                os.close(root_fd)
+
+    def test_ur_sources_failures_are_one_fixed_line(self):
+        here = Path(__file__).resolve()
+        args = ["--ur-sources", str(here.parent), str(here), str(here)]
+        for failure, expected in [
+            (corpus.ChildFailure(), corpus.UR_SOURCES_ERROR),
+            (corpus.InvalidCorpus(), corpus.UR_SOURCES_ERROR),
+            (OSError("Example private path"), corpus.UR_SOURCES_ERROR),
+            (ValueError("Example private text"), corpus.UR_SOURCES_ERROR),
+            (corpus.ChildCleanupUnresolved(), corpus.CLEANUP_ERROR),
+        ]:
+            output = io.StringIO()
+            with (
+                self.subTest(failure=failure),
+                patch.object(corpus, "ur_inventory", side_effect=failure),
+                patch.object(corpus, "run_matcher") as matcher,
+                contextlib.redirect_stderr(output),
+            ):
+                self.assertEqual(corpus.main(args, io.BytesIO()), 1)
+                matcher.assert_not_called()
+            self.assertEqual(output.getvalue(), expected + "\n")
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(corpus.main(args[:3], io.BytesIO()), 64)
+            self.assertEqual(corpus.main(args[:3] + ["go"], io.BytesIO()), 64)
+        self.assertEqual(output.getvalue(), (corpus.USAGE + "\n") * 2)
 
     def test_children_lead_their_own_group_inside_the_scanners_session(self):
         with (
@@ -596,6 +850,70 @@ class ChildTests(unittest.TestCase):
             with patch.object(corpus, "run_matcher", return_value=0) as matcher:
                 self.assertEqual(corpus.main(args, io.BytesIO()), 0)
             self.assertEqual(records(matcher.call_args.args[1]), ["example.json"])
+
+    @isolated
+    @unittest.skipUnless(os.environ.get(GO_ENV), "needs --go=<go> on the fixture run")
+    def test_ur_sources_lists_what_each_release_build_compiles(self):
+        # A synthetic sidecar repo laid out as the real one is: the root module, and cli's module replacing it with ../.
+        # A release builds ur for darwin/arm64 and windows/amd64 and ur-engine for linux/amd64 here, so the windows
+        # file and the engine's main are compiled and scanned; the test file and the staging build's file never are.
+        files = {
+            "go.mod": b"module example.test/sidecar\n\ngo 1.22\n",
+            "root.go": (b'package sidecar\n\nimport _ "embed"\n\n//go:embed words.txt\nvar Words string\n\n'
+                        b'// Label is not "Synthetic comment text".\nconst Label = "Synthetic root label"\n'),
+            "root_windows.go": b'package sidecar\n\nconst windowsLabel = "Synthetic windows label"\n',
+            "root_staging.go": (b"//go:build sidecar_compute_staging\n\npackage sidecar\n\n"
+                                b'const stagingLabel = "Synthetic staging-only label"\n'),
+            "root_test.go": b'package sidecar\n\nconst testLabel = "Synthetic test-only label"\n',
+            "words.txt": b"Synthetic embedded word\n",
+            "cli/go.mod": (b"module example.test/sidecar/cli\n\ngo 1.22\n\nrequire example.test/sidecar v0.0.0\n\n"
+                           b"replace example.test/sidecar => ../\n"),
+            "cli/main.go": (b'//go:build !ur_engine\n\npackage main\n\nimport "example.test/sidecar"\n\n'
+                            b'func main() { println("Synthetic help line", sidecar.Label, sidecar.Words) }\n'),
+            "cli/main_engine.go": b'//go:build ur_engine\n\npackage main\n\nfunc main() { println("Synthetic engine line") }\n',
+        }
+        makefile = ur_makefile("darwin/arm64 windows/amd64", "linux/amd64")
+        go = os.environ[GO_ENV]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = ur_tree(temporary, files, makefile)
+            root_fd = corpus.open_corpus_root(root)
+            try:
+                entries = corpus.ur_inventory(root, root_fd, go, corpus.default_settings())
+            finally:
+                os.close(root_fd)
+            self.assertEqual({entry["path"]: entry["format"] for entry in entries}, {
+                "cli/main.go": "go", "cli/main_engine.go": "go", "root.go": "go", "root_windows.go": "go",
+                "words.txt": "text"})
+
+            args = ["--ur-sources", str(root), str(Path(__file__).resolve()), go]
+            with patch.object(corpus, "run_matcher", return_value=0) as matcher:
+                self.assertEqual(corpus.main(args, io.BytesIO()), 0)
+            strings = records(matcher.call_args.args[1])
+            for expected in ("Synthetic help line", "Synthetic root label", "Synthetic windows label",
+                             "Synthetic engine line", "Synthetic embedded word"):
+                self.assertIn(expected, strings)
+            for absent in ("Synthetic comment text", "Synthetic staging-only label", "Synthetic test-only label"):
+                self.assertFalse(any(absent in value for value in strings), absent)
+
+            # with the real sidecarctl: a registry entry ur prints stops the release; one only the staging build or a
+            # test holds does not
+            if not os.environ.get(MATCHER_ENV):
+                return
+            args[2] = os.environ[MATCHER_ENV]
+            registry = Path(temporary).resolve() / "registry"
+            for entry, status, message in [
+                ("SYNTHETIC-engine line", 1, "Production release disclosure corpus contains staging-only text.\n"),
+                ("Synthetic staging-only label\nSynthetic test-only label", 0, ""),
+            ]:
+                registry.write_text(entry + "\n")
+                output = io.StringIO()
+                with (
+                    self.subTest(entry=entry),
+                    patch.dict(os.environ, {corpus.REGISTRY_ENV: str(registry)}),
+                    contextlib.redirect_stderr(output),
+                ):
+                    self.assertEqual(corpus.main(args, io.BytesIO()), status)
+                self.assertEqual(output.getvalue(), message)
 
 
 if __name__ == "__main__":
