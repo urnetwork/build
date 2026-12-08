@@ -1027,16 +1027,23 @@ error_trap 'localizations codegen'
 # policy signing does. The supervisor holds every process the scan starts until
 # none is left. No registry, a match or a scan it cannot finish fails the
 # release; the messages never repeat a string, an entry or the registry's path.
-# The matcher is built from this release's server and sidecar (server's go.mod
-# replaces sidecar with ../sidecar) before the module paths take their version,
-# and removed whether or not the scan passes.
+# The production compute policy's release copy, which the sidecar binaries
+# embed (sidecar attest_policy_release/), is scanned the same way where the
+# release carries one: its disclosures in every locale, provider names and model
+# names. The matcher is built from this release's server and sidecar (server's
+# go.mod replaces sidecar with ../sidecar) before the module paths take their
+# version, and removed whether or not the scan passes.
 release_disclosure_scan () {
     local matcher_dir scan_result
+    local policy_copy="$BUILD_HOME/sidecar/attest_policy_release/compute-policy.json"
     matcher_dir=$(mktemp -d "${TMPDIR:-/tmp}/release-disclosure-matcher.XXXXXXXX") || return $?
     (cd "$BUILD_HOME/server/sidecarctl" &&
         GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -o "$matcher_dir/sidecarctl" .) &&
         python3 "$BUILD_HOME/all/release-disclosure-supervisor.py" scan --native-localizations \
-            "$BUILD_HOME" "$matcher_dir/sidecarctl" "$(command -v node)" < /dev/null
+            "$BUILD_HOME" "$matcher_dir/sidecarctl" "$(command -v node)" < /dev/null &&
+        { [[ ! -e "$policy_copy" && ! -L "$policy_copy" ]] ||
+            python3 "$BUILD_HOME/all/release-disclosure-supervisor.py" scan-file json \
+                "$policy_copy" "$matcher_dir/sidecarctl" < /dev/null; }
     scan_result=$?
     rm -rf -- "$matcher_dir"
     return $scan_result

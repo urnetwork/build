@@ -2,11 +2,14 @@
 """Hold every process a release disclosure scan starts, beyond the scanner's own exit.
 
 usage: release-disclosure-supervisor.py scan [--native-localizations] <absolute-root> <absolute-matcher> [<absolute-node>]
+       release-disclosure-supervisor.py scan-file <format> <absolute-file> <absolute-matcher>
        release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>]
 
 scan runs release-disclosure-corpus.py with the same arguments, its standard input this process's (the inventory),
 as the leader of a session of its own, with nothing in its environment but the operator's registry
-(UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE). The scanner drains each child's process group before it reaps the child; a
+(UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE). scan-file scans one file a release carries as it stands, such as the
+production compute policy's release copy: its inventory, the file in its own directory with its format and digest, is
+made here and comes to the scanner on its standard input. The scanner drains each child's process group before it reaps the child; a
 cleanup it cannot confirm leaves the child unreaped and fails the scan, and from the scanner's exit the custody of
 whatever is left is this process's: it keeps the scanner unreaped, so no other session can take its id, kills every
 process still in the scanner's session and every descendant it saw start, also one that left the session for a nested
@@ -25,6 +28,8 @@ The limits and times are a Settings object's, which default_settings() alone fil
 """
 
 import dataclasses
+import hashlib
+import json
 import os
 import shutil
 import signal
@@ -54,6 +59,8 @@ class Settings:
     census_timeout: float
     # One census's bytes.
     max_census_bytes: int
+    # Bytes scan-file reads at a time to take a file's digest.
+    digest_read_bytes: int
 
 
 def default_settings():
@@ -66,6 +73,7 @@ def default_settings():
         kill_interval=0.05,
         census_timeout=15,
         max_census_bytes=4 * 1024 * 1024,
+        digest_read_bytes=64 * 1024,
     )
 
 
@@ -91,7 +99,10 @@ INTERRUPTED_ERROR = "Production release disclosure scan was interrupted."
 CLEANUP_ERROR = "Production release disclosure scan could not confirm that its processes ended."
 START_ERROR = "Production release disclosure scan could not start."
 USAGE = ("usage: release-disclosure-supervisor.py scan [--native-localizations] <absolute-root> <absolute-matcher> "
-         "[<absolute-node>]\n       release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>]")
+         "[<absolute-node>]\n       release-disclosure-supervisor.py scan-file <format> <absolute-file> <absolute-matcher>"
+         "\n       release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>]")
+# The fixed line for a file scan-file cannot read.
+FILE_ERROR = "Production release disclosure corpus is invalid or unavailable."
 interrupted = False
 # Leaders whose teardown was not confirmed, kept unreaped: a Popen object's collection could otherwise reap one and free
 # its session's id while processes of the session may still run.
@@ -272,17 +283,40 @@ def supervise(command, env, timeout, settings, *, cwd=None, stdin=None, stderr=N
     return status, custody
 
 
-def scan(args, settings):
+def scan(args, settings, stdin=None):
     """The scan's entry: the scanner's status where its teardown completed."""
     scanner = Path(__file__).resolve().with_name(SCANNER)
     env = {REGISTRY_ENV: os.environ[REGISTRY_ENV]} if REGISTRY_ENV in os.environ else {}
     status, outcome = supervise(
-        [sys.executable, "-I", "-B", str(scanner), *args], env, settings.scan_timeout, settings, stdin=sys.stdin,
+        [sys.executable, "-I", "-B", str(scanner), *args], env, settings.scan_timeout, settings,
+        stdin=sys.stdin if stdin is None else stdin,
     )
     if status is None:
         print(outcome, file=sys.stderr)
         return 1
     return status
+
+
+def scan_file(args, settings):
+    """scan-file's entry: the scan of one file under its own directory, with the inventory made here. The scanner checks
+    the file against the digest as it reads it, so a file that changes in between fails the scan."""
+    if len(args) != 3 or not args[0] or not all(Path(arg).is_absolute() for arg in args[1:]):
+        print(USAGE, file=sys.stderr)
+        return 64
+    path = Path(args[1])
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as source:
+            while chunk := source.read(settings.digest_read_bytes):
+                digest.update(chunk)
+    except OSError:
+        print(FILE_ERROR, file=sys.stderr)
+        return 1
+    inventory = {"schema": 1, "files": [{"path": path.name, "format": args[0], "sha256": digest.hexdigest()}]}
+    with tempfile.TemporaryFile() as manifest:
+        manifest.write(json.dumps(inventory).encode())
+        manifest.seek(0)
+        return scan([str(path.parent), args[2]], settings, stdin=manifest)
 
 
 def fixtures(args, settings):
@@ -337,6 +371,8 @@ def main(args, settings=None):
         settings = default_settings()
     if args[:1] == ["scan"]:
         return scan(args[1:], settings)
+    if args[:1] == ["scan-file"]:
+        return scan_file(args[1:], settings)
     if args[:1] == ["fixtures"]:
         return fixtures(args[1:], settings)
     print(USAGE, file=sys.stderr)

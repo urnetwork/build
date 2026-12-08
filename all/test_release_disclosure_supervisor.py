@@ -152,7 +152,36 @@ class CensusTests(unittest.TestCase):
             self.assertEqual(supervisor.main([]), 64)
             self.assertEqual(supervisor.main(["fixtures", "--matcher=relative"]), 64)
             self.assertEqual(supervisor.main(["fixtures", "--other"]), 64)
+            self.assertEqual(supervisor.main(["scan-file", "json", "/absolute/file"]), 64)
+            self.assertEqual(supervisor.main(["scan-file", "json", "relative/file", "/absolute/matcher"]), 64)
+            self.assertEqual(supervisor.main(["scan-file", "json", "/absolute/file", "relative/matcher"]), 64)
+            self.assertEqual(supervisor.main(["scan-file", "", "/absolute/file", "/absolute/matcher"]), 64)
         self.assertIsNot(supervisor.default_settings(), supervisor.default_settings())
+
+    def test_scan_file_hands_the_scanner_the_file_in_its_own_directory_with_its_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory).resolve() / "compute-policy.json"
+            data = json.dumps({"text": "A synthetic sentence."}).encode()
+            copy.write_bytes(data)
+            seen = []
+
+            def scan(args, settings, stdin=None):
+                seen.append((args, json.loads(stdin.read())))
+                return 0
+
+            settings = supervisor.default_settings()
+            settings.digest_read_bytes = 7
+            with patch.object(supervisor, "scan", side_effect=scan):
+                self.assertEqual(supervisor.main(["scan-file", "json", str(copy), "/absolute/matcher"], settings), 0)
+            self.assertEqual(seen, [([str(copy.parent), "/absolute/matcher"], {"schema": 1, "files": [
+                {"path": "compute-policy.json", "format": "json", "sha256": hashlib.sha256(data).hexdigest()}]})])
+
+            errors = []
+            with patch.object(supervisor, "scan") as never, patch.object(sys, "stderr") as stderr:
+                stderr.write.side_effect = errors.append
+                self.assertEqual(supervisor.main(["scan-file", "json", str(copy.with_name("missing")), "/absolute/matcher"]), 1)
+            never.assert_not_called()
+            self.assertEqual("".join(errors), supervisor.FILE_ERROR + "\n")
 
 
 class ReleaseWiringTests(unittest.TestCase):
@@ -389,6 +418,11 @@ class ReleaseWiringFixtures(unittest.TestCase):
         path.chmod(stat.S_IRWXU)
         return path
 
+    def place_policy_copy(self, *strings):
+        copy = self.home / "sidecar/attest_policy_release/compute-policy.json"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(json.dumps({"disclosures": [{"locales": [{"locale": "es", "exposed": list(strings)}]}]}))
+
     def run_stage(self, matcher, registry, go_fails=False):
         source = RUN_SH.read_text()
         stage = SCAN_STAGE.search(source)
@@ -456,6 +490,24 @@ class ReleaseWiringFixtures(unittest.TestCase):
                 self.assertEqual((status, output), (1, (
                     "scanning app localizations for staging-only identifiers\n"
                     "Production release disclosure registry is invalid or unavailable.\n" + trap)))
+
+                # the release's production policy copy, where it carries one, is held to the registry as well
+                self.place_policy_copy("Una frase sint\u00e9tica.")
+                status, output = self.run_stage(matcher, clean)
+                self.assertEqual((status, output), (0, "scanning app localizations for staging-only identifiers\n"))
+                status, output = self.run_stage(matcher, naming)
+                self.assertEqual(status, 1, output)
+
+                naming_copy = self.directory / "registry-naming-copy"
+                naming_copy.write_text("Fixture registry entry\nsecond fixture word\n")
+                self.place_policy_copy("Una frase que nombra la Second Fixture Word.")
+                status, output = self.run_stage(matcher, clean)
+                self.assertEqual((status, output), (0, "scanning app localizations for staging-only identifiers\n"))
+                status, output = self.run_stage(matcher, naming_copy)
+                self.assertEqual((status, output), (1, (
+                    "scanning app localizations for staging-only identifiers\n"
+                    "Production release disclosure corpus contains staging-only text.\n" + trap)))
+                shutil.rmtree(self.home / "sidecar")
 
     def test_a_matcher_that_does_not_build_stops_the_release_before_any_scan(self):
         registry = self.directory / "registry"
