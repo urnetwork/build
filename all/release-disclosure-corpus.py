@@ -434,13 +434,16 @@ def group_has_live_descendants(pid, deadline, *, interruptible=True):
 def stop_child_group(child):
     deadline = time.monotonic() + CLEANUP_TIMEOUT
     while True:
-        observe_child_exit(child)
+        terminal_before_snapshot = observe_child_exit(child) is not None
         descendants = group_has_live_descendants(child.pid, deadline, interruptible=False)
         terminal = observe_child_exit(child) is not None
-        if terminal and not descendants:
+        if terminal_before_snapshot and terminal and not descendants:
             child.wait()
             return
         remaining(deadline, interruptible=False)
+        if terminal and not descendants:
+            # The leader could have forked after the snapshot. Inspect again after observing its exit.
+            continue
         # The leader is still owned, but the live members may exit during signal delivery.
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, signal.SIGKILL)

@@ -402,6 +402,33 @@ class ChildTests(unittest.TestCase):
         child.wait.assert_called_once_with()
         signal_group.assert_not_called()
 
+    def test_leader_exit_during_snapshot_requires_a_fresh_group_check(self):
+        child = Mock(pid=321, returncode=None)
+        terminal = object()
+        snapshots = iter((
+            (0, b"321 321 R\n"),
+            (0, b"321 321 Zs\n654 321 R\n"),
+            (1, b"321 321 Zs\n654 321 Z\n"),
+        ))
+
+        def inspect_group(*_args, **_options):
+            signals, snapshot = next(snapshots)
+            child.wait.assert_not_called()
+            self.assertEqual(signal_group.call_count, signals)
+            return snapshot
+
+        with (
+            patch.object(corpus.os, "waitid", side_effect=[None] + [terminal] * 5),
+            patch.object(corpus, "process_snapshot", side_effect=inspect_group) as probe,
+            patch.object(corpus.os, "killpg") as signal_group,
+            patch.object(corpus.time, "monotonic", return_value=0),
+            patch.object(corpus.time, "sleep"),
+        ):
+            corpus.stop_child_group(child)
+        self.assertEqual(probe.call_count, 3)
+        signal_group.assert_called_once_with(child.pid, corpus.signal.SIGKILL)
+        child.wait.assert_called_once_with()
+
     def test_unresolved_cleanup_preserves_child_ownership(self):
         for failure in ("lost ownership", "failed probe", "missing anchor", "deadline"):
             with self.subTest(failure=failure), patch.object(corpus, "unresolved_child", None):
