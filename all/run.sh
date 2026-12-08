@@ -1030,9 +1030,13 @@ error_trap 'localizations codegen'
 # The production compute policy's release copy, which the sidecar binaries
 # embed (sidecar attest_policy_release/), is scanned the same way where the
 # release carries one: its disclosures in every locale, provider names and model
-# names. The matcher is built from this release's server and sidecar (server's
-# go.mod replaces sidecar with ../sidecar) before the module paths take their
-# version, and removed whether or not the scan passes.
+# names. So is every string ur can print but what reaches it at run time, its
+# help, usages, listing labels and errors: the string literals and embedded files
+# of each sidecar package go list says a release build of ur or ur-engine
+# compiles, for each target sidecar/cli's Makefile builds. The matcher is built
+# from this release's server and sidecar (server's go.mod replaces sidecar with
+# ../sidecar) before the module paths take their version, and removed whether or
+# not the scan passes.
 release_disclosure_scan () {
     local matcher_dir scan_result
     local policy_copy="$BUILD_HOME/sidecar/attest_policy_release/compute-policy.json"
@@ -1043,14 +1047,16 @@ release_disclosure_scan () {
             "$BUILD_HOME" "$matcher_dir/sidecarctl" "$(command -v node)" < /dev/null &&
         { [[ ! -e "$policy_copy" && ! -L "$policy_copy" ]] ||
             python3 "$BUILD_HOME/all/release-disclosure-supervisor.py" scan-file json \
-                "$policy_copy" "$matcher_dir/sidecarctl" < /dev/null; }
+                "$policy_copy" "$matcher_dir/sidecarctl" < /dev/null; } &&
+        python3 "$BUILD_HOME/all/release-disclosure-supervisor.py" scan --ur-sources \
+            "$BUILD_HOME/sidecar" "$matcher_dir/sidecarctl" "$(command -v go)" < /dev/null
     scan_result=$?
     rm -rf -- "$matcher_dir"
     return $scan_result
 }
-builder_message "scanning app localizations for staging-only identifiers"
+builder_message "scanning app localizations and ur's strings for staging-only identifiers"
 release_disclosure_scan
-error_trap 'release disclosure scan of app localizations'
+error_trap 'release disclosure scan of app localizations and ur'
 
 # Gradle and deployment guard planning both need the freshly selected Warpctl.
 # Compile this before candidate sites so existing infrastructure blockers fail

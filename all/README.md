@@ -124,18 +124,34 @@ python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_
 ```
 
 The release disclosure scan (`release_disclosure_scan` in `run.sh`) holds every
-string the shared localization store generates, and the production compute
-policy's release copy where the release carries one, to the operator's registry
-of staging-only identifiers (`UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE`) through
-server's `sidecarctl compute policy scan-corpus`. Its tests that start no
-process run anywhere; the ones that do run only under the supervisor, which
-holds every process they start and prints its census:
+string the shared localization store generates, the production compute
+policy's release copy where the release carries one, and what ur prints, to
+the operator's registry of staging-only identifiers
+(`UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE`) through server's `sidecarctl compute
+policy scan-corpus`. What ur prints is read from what it is built from rather
+than from a running ur, whose listings need a daemon and a signed policy: for
+each target in `sidecar/cli/Makefile` (`TARGETS`, and `ENGINE_TARGETS` with the
+`ur_engine` tag), `go list -deps` names the packages the release compiles, in
+the Makefile's build environment, and every string literal of their Go files
+under `sidecar/` and every file they embed is scanned. That covers ur's help,
+usage lines, listing labels and errors; comments, tests and files only the
+staging build compiles are not scanned. A Makefile whose go builds differ from
+the ones the scan lists (another environment, another tag) stops the release
+until the scanner follows it. The scan cannot pass an identifier that
+production code itself carries, so the registry lists only what a production
+build must never hold: production ur names the staging policy's namespace
+(`ur-compute-policy-staging`) and file (`compute-policy-staging.json`) to tell
+staging policies apart, and a registry that lists either stops every release.
+Its tests that start no process run anywhere;
+the ones that do run only under the supervisor, which holds every process they
+start and prints its census (`--go` runs the fixture that lists a synthetic ur
+with a real go):
 
 ```sh
 cd build/all
 python3 -B -m unittest test_release_disclosure_corpus test_release_disclosure_supervisor
 (cd "$BUILD_HOME/server/sidecarctl" && CGO_ENABLED=0 go build -o "$TMPDIR/sidecarctl" .)
-python3 -I -B release-disclosure-supervisor.py fixtures --matcher="$TMPDIR/sidecarctl"
+python3 -I -B release-disclosure-supervisor.py fixtures --matcher="$TMPDIR/sidecarctl" --go="$(command -v go)"
 ```
 
 The canonical-entrypoint fixture runs unchanged copies of both production

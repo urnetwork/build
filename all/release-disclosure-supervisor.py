@@ -2,12 +2,15 @@
 """Hold every process a release disclosure scan starts, beyond the scanner's own exit.
 
 usage: release-disclosure-supervisor.py scan [--native-localizations] <absolute-root> <absolute-matcher> [<absolute-node>]
+       release-disclosure-supervisor.py scan --ur-sources <absolute-sidecar-root> <absolute-matcher> <absolute-go>
        release-disclosure-supervisor.py scan-file <format> <absolute-file> <absolute-matcher>
-       release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>]
+       release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>] [--go=<absolute-go>]
 
 scan runs release-disclosure-corpus.py with the same arguments, its standard input this process's (the inventory),
 as the leader of a session of its own, with nothing in its environment but the operator's registry
-(UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE). scan-file scans one file a release carries as it stands, such as the
+(UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE) and, for --ur-sources, whose go list finds the module and build caches
+through them, the Go variables the scanner names (GO_ENVIRONMENT), which the scanner hands go list and never the
+matcher. scan-file scans one file a release carries as it stands, such as the
 production compute policy's release copy: its inventory, the file in its own directory with its format and digest, is
 made here and comes to the scanner on its standard input. The scanner drains each child's process group before it reaps the child; a
 cleanup it cannot confirm leaves the child unreaped and fails the scan, and from the scanner's exit the custody of
@@ -17,8 +20,9 @@ one, and reaps the scanner only once a census of the process table finds none of
 status is this process's, and a teardown it cannot confirm is a failure of its own, with one fixed line.
 
 fixtures runs the scanner's and this file's real subprocess fixtures under the same custody, in a private home and
-temporary directory with node alone on the path, the only way they run: unittest skips them anywhere else. The
-census is printed, and a fixture run passes only if its tests pass and no process it started outlives it.
+temporary directory with node alone on the path, the only way they run: unittest skips them anywhere else. --matcher
+and --go hand the fixtures that need them the real sidecarctl and a real go. The census is printed, and a fixture run
+passes only if its tests pass and no process it started outlives it.
 
 macOS has no subreaper, so custody rests on the session and on the census, polled while the child runs: a process
 that leaves the session and is orphaned between two polls is not seen. The release's own producers start no such
@@ -47,6 +51,9 @@ class Settings:
 
     # Seconds a scan may run before its session is killed.
     scan_timeout: float
+    # Seconds a scan of ur's sources may run before its session is killed: a go list run for each of ur's builds, the
+    # first maybe filling a cold module cache, and some two thousand files read.
+    ur_sources_timeout: float
     # Seconds the fixture run may take before its session is killed.
     fixtures_timeout: float
     # Seconds between censuses of the process table while the child runs.
@@ -67,6 +74,7 @@ def default_settings():
     """The supervisor's defaults, the only place one is set: a new object on each call."""
     return Settings(
         scan_timeout=600,
+        ur_sources_timeout=1800,
         fixtures_timeout=600,
         census_interval=0.1,
         cleanup_timeout=10,
@@ -83,7 +91,15 @@ FIXTURES_ENV = "UR_RELEASE_DISCLOSURE_FIXTURES"
 FIXTURES_ISOLATED = "isolated"
 # The real matcher a fixture run was given, for the normal-entry fixture that scans with it.
 MATCHER_ENV = "UR_RELEASE_DISCLOSURE_MATCHER"
+# The real go a fixture run was given, for the fixture that lists a synthetic ur's sources with it.
+GO_ENV = "UR_RELEASE_DISCLOSURE_GO"
 SCANNER = "release-disclosure-corpus.py"
+# The scanner's producer of ur's sources, whose go list takes GO_ENVIRONMENT from the scan's environment.
+UR_SOURCES = "--ur-sources"
+# The scanner's GO_ENVIRONMENT: where go finds its toolchain, its caches, its env file, the module proxy and checksum
+# database and its temporary files, and nothing that turns a module check off.
+GO_ENVIRONMENT = ("HOME", "GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE", "GOENV", "GOPROXY", "GOSUMDB", "GOTMPDIR",
+                  "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")
 # The real subprocess fixtures, in the order they run.
 FIXTURES = (
     "test_release_disclosure_corpus.ChildTests.test_child_output_limits_cover_both_streams",
@@ -91,6 +107,7 @@ FIXTURES = (
     "test_release_disclosure_corpus.ChildTests.test_incomplete_matcher_input_cannot_report_success",
     "test_release_disclosure_corpus.ChildTests.test_child_result_and_diagnostics_are_separate",
     "test_release_disclosure_corpus.ChildTests.test_native_worker_hides_a_noisy_generator_forced_exit",
+    "test_release_disclosure_corpus.ChildTests.test_ur_sources_lists_what_each_release_build_compiles",
     "test_release_disclosure_supervisor.CustodyFixtures",
     "test_release_disclosure_supervisor.ReleaseWiringFixtures",
 )
@@ -99,8 +116,10 @@ INTERRUPTED_ERROR = "Production release disclosure scan was interrupted."
 CLEANUP_ERROR = "Production release disclosure scan could not confirm that its processes ended."
 START_ERROR = "Production release disclosure scan could not start."
 USAGE = ("usage: release-disclosure-supervisor.py scan [--native-localizations] <absolute-root> <absolute-matcher> "
-         "[<absolute-node>]\n       release-disclosure-supervisor.py scan-file <format> <absolute-file> <absolute-matcher>"
-         "\n       release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>]")
+         "[<absolute-node>]\n       release-disclosure-supervisor.py scan --ur-sources <absolute-sidecar-root> "
+         "<absolute-matcher> <absolute-go>\n       release-disclosure-supervisor.py scan-file <format> <absolute-file> "
+         "<absolute-matcher>\n       release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>] "
+         "[--go=<absolute-go>]")
 # The fixed line for a file scan-file cannot read.
 FILE_ERROR = "Production release disclosure corpus is invalid or unavailable."
 # The scanner runs under this interpreter and starts its children with process_group, which Python 3.11 added.
@@ -287,11 +306,16 @@ def supervise(command, env, timeout, settings, *, cwd=None, stdin=None, stderr=N
 
 
 def scan(args, settings, stdin=None):
-    """The scan's entry: the scanner's status where its teardown completed."""
+    """The scan's entry: the scanner's status where its teardown completed. A scan of ur's sources takes the Go
+    variables its go list needs, and its own time."""
     scanner = Path(__file__).resolve().with_name(SCANNER)
     env = {REGISTRY_ENV: os.environ[REGISTRY_ENV]} if REGISTRY_ENV in os.environ else {}
+    timeout = settings.scan_timeout
+    if args[:1] == [UR_SOURCES]:
+        env.update({name: os.environ[name] for name in GO_ENVIRONMENT if name in os.environ})
+        timeout = settings.ur_sources_timeout
     status, outcome = supervise(
-        [sys.executable, "-I", "-B", str(scanner), *args], env, settings.scan_timeout, settings,
+        [sys.executable, "-I", "-B", str(scanner), *args], env, timeout, settings,
         stdin=sys.stdin if stdin is None else stdin,
     )
     if status is None:
@@ -323,16 +347,16 @@ def scan_file(args, settings):
 
 
 def fixtures(args, settings):
-    """The fixture run's entry: unittest's status where no process it started outlives it."""
-    matcher = None
+    """The fixture run's entry: unittest's status where no process it started outlives it. --matcher gives the
+    fixtures the real sidecarctl and --go a real go, each absolute and each at most once; a fixture that needs one it
+    was not given is skipped."""
+    given = {}
     for arg in args:
-        if not arg.startswith("--matcher=") or matcher is not None:
+        name, separator, value = arg.partition("=")
+        if name not in ("--matcher", "--go") or not separator or name in given or not Path(value).is_absolute():
             print(USAGE, file=sys.stderr)
             return 64
-        matcher = arg.removeprefix("--matcher=")
-        if not Path(matcher).is_absolute():
-            print(USAGE, file=sys.stderr)
-            return 64
+        given[name] = value
     node = shutil.which("node")
     if node is None:
         print("The release disclosure fixtures need node on the path.", file=sys.stderr)
@@ -348,8 +372,10 @@ def fixtures(args, settings):
             "PATH": os.pathsep.join([str(Path(node).resolve().parent), "/usr/bin", "/bin"]),
             FIXTURES_ENV: FIXTURES_ISOLATED,
         }
-        if matcher is not None:
-            env[MATCHER_ENV] = matcher
+        if "--matcher" in given:
+            env[MATCHER_ENV] = given["--matcher"]
+        if "--go" in given:
+            env[GO_ENV] = given["--go"]
         bootstrap = ("import sys, unittest; sys.path.insert(0, sys.argv[1]); "
                      "unittest.main(module=None, argv=['unittest', '-v', *sys.argv[2:]])")
         status, outcome = supervise(

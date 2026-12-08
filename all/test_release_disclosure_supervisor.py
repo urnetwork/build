@@ -21,6 +21,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from test_release_disclosure_corpus import ur_makefile
+
 
 spec = importlib.util.spec_from_file_location(
     "release_disclosure_supervisor", Path(__file__).with_name("release-disclosure-supervisor.py")
@@ -37,7 +39,7 @@ isolated = unittest.skipUnless(
 RUN_SH = Path(__file__).with_name("run.sh")
 # run.sh's scan stage: its function, the message and the call under the stage's trap.
 SCAN_STAGE = re.compile(
-    r"(?ms)^release_disclosure_scan \(\) \{\n.*?^error_trap 'release disclosure scan of app localizations'\n"
+    r"(?ms)^release_disclosure_scan \(\) \{\n.*?^error_trap 'release disclosure scan of app localizations and ur'\n"
 )
 CODEGEN_TRAP = "error_trap 'localizations codegen'\n"
 
@@ -152,6 +154,9 @@ class CensusTests(unittest.TestCase):
             self.assertEqual(supervisor.main([]), 64)
             self.assertEqual(supervisor.main(["fixtures", "--matcher=relative"]), 64)
             self.assertEqual(supervisor.main(["fixtures", "--other"]), 64)
+            self.assertEqual(supervisor.main(["fixtures", "--go=relative"]), 64)
+            self.assertEqual(supervisor.main(["fixtures", "--go", "/absolute/go"]), 64)
+            self.assertEqual(supervisor.main(["fixtures", "--go=/absolute/go", "--go=/absolute/go"]), 64)
             self.assertEqual(supervisor.main(["scan-file", "json", "/absolute/file"]), 64)
             self.assertEqual(supervisor.main(["scan-file", "json", "relative/file", "/absolute/matcher"]), 64)
             self.assertEqual(supervisor.main(["scan-file", "json", "/absolute/file", "relative/matcher"]), 64)
@@ -173,6 +178,37 @@ class CensusTests(unittest.TestCase):
             self.assertEqual(supervisor.main(["scan", "/absolute/root", "/absolute/matcher"]), 1)
         never.assert_not_called()
         self.assertEqual("".join(errors), supervisor.PYTHON_ERROR + "\n")
+
+    def test_a_ur_sources_scan_takes_the_go_variables_and_its_own_time(self):
+        settings = supervisor.default_settings()
+        environment = {supervisor.REGISTRY_ENV: "/registry-fixture", "HOME": "/home-fixture", "GOCACHE": "/cache-fixture",
+                       "GOMODCACHE": "/modcache-fixture", "GOFLAGS": "-mod=mod", "GONOSUMDB": "*",
+                       "GITHUB_API_KEY": "fixture-secret", "PATH": "/bin-fixture"}
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch.object(supervisor, "supervise", return_value=(0, None)) as run,
+        ):
+            self.assertEqual(supervisor.scan(["--ur-sources", "/root", "/matcher", "/go"], settings), 0)
+            command, env, timeout, _ = run.call_args.args
+            self.assertEqual(command[-4:], ["--ur-sources", "/root", "/matcher", "/go"])
+            self.assertEqual(env, {supervisor.REGISTRY_ENV: "/registry-fixture", "HOME": "/home-fixture",
+                                   "GOCACHE": "/cache-fixture", "GOMODCACHE": "/modcache-fixture"})
+            self.assertEqual(timeout, settings.ur_sources_timeout)
+            # any other scan keeps the registry alone and the scan's own time
+            self.assertEqual(supervisor.scan(["/root", "/matcher"], settings), 0)
+            _, env, timeout, _ = run.call_args.args
+            self.assertEqual((env, timeout), ({supervisor.REGISTRY_ENV: "/registry-fixture"}, settings.scan_timeout))
+
+    def test_the_scanner_and_the_supervisor_name_the_same_go_variables(self):
+        spec = importlib.util.spec_from_file_location(
+            "release_disclosure_corpus_names", Path(__file__).with_name(supervisor.SCANNER))
+        scanner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scanner)
+        self.assertEqual(supervisor.GO_ENVIRONMENT, scanner.GO_ENVIRONMENT)
+        self.assertIn(supervisor.UR_SOURCES, scanner.PRODUCERS)
+        # nothing that turns a module check off, or carries the release's flags, workspace or path in
+        for name in ("GOFLAGS", "GOWORK", "GONOSUMDB", "GONOSUMCHECK", "GOINSECURE", "GOPRIVATE", "GONOPROXY", "PATH"):
+            self.assertNotIn(name, supervisor.GO_ENVIRONMENT)
 
     def test_scan_file_hands_the_scanner_the_file_in_its_own_directory_with_its_digest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -212,6 +248,8 @@ class ReleaseWiringTests(unittest.TestCase):
         self.assertLess(stage.end(), source.index("fi # full-run source preparation"))
         self.assertEqual(re.findall(r"(?m)^\s*release_disclosure_scan$", source), ["release_disclosure_scan"])
         self.assertIn('release-disclosure-supervisor.py" scan --native-localizations', stage[0])
+        self.assertIn('release-disclosure-supervisor.py" scan --ur-sources \\\n'
+                      '            "$BUILD_HOME/sidecar" "$matcher_dir/sidecarctl" "$(command -v go)" < /dev/null', stage[0])
         self.assertIn("UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE", source[:source.index("# (optional) BUILD_OUT")])
 
 
@@ -364,6 +402,15 @@ WIRING_OUTPUTS = {
     ),
     "linux/app/po/LINGUAS": "es\n",
 }
+# ur under the fixture's sidecar: two builds of ur and one of ur-engine, as cli/Makefile names them.
+WIRING_UR_SOURCES = {
+    "cli/Makefile": ur_makefile("darwin/arm64 linux/amd64", "linux/amd64"),
+    "cli/main.go": 'package main\n\n// "Fixture comment text"\nconst usage = "Usage: ur fixture-command"\n',
+    "cli/main_engine.go": 'package main\n\nconst status = "Fixture engine status"\n',
+    "cli/help.txt": "Fixture embedded help\n",
+    "root.go": 'package sidecar\n\nconst label = "Fixture sidecar label"\n',
+}
+UR_BUILDS = [("darwin", "arm64", []), ("linux", "amd64", []), ("linux", "amd64", ["-tags", "ur_engine"])]
 
 
 @isolated
@@ -397,19 +444,34 @@ class ReleaseWiringFixtures(unittest.TestCase):
         self.tmp.mkdir()
         self.bin = self.directory / "bin"
         self.bin.mkdir()
+        for relative, content in WIRING_UR_SOURCES.items():
+            target = self.home / "sidecar" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
         self.events = self.directory / "go-events"
+        self.list_fails = self.directory / "go-list-fails"
         self.ran = self.directory / "matcher-ran"
         self.executable("python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        # go builds the matcher by placing a link to it, and lists ur's packages as go list would for the fixture
+        # tree, the engine's file with the ur_engine tag alone; every call, with its whole environment, is an event
         self.executable("go", (
             f"#!{sys.executable} -I\n"
             "import json, os, pathlib, sys\n"
             "args = sys.argv[1:]\n"
-            "with open(os.environ['FIXTURE_GO_EVENTS'], 'a') as events:\n"
-            "    events.write(json.dumps({'args': args, 'cwd': os.getcwd(), 'env': [os.environ.get(name) for name in\n"
-            "        ('GOWORK', 'GOFLAGS', 'CGO_ENABLED')]}) + '\\n')\n"
+            f"with open({str(self.events)!r}, 'a') as events:\n"
+            "    events.write(json.dumps({'args': args, 'cwd': os.getcwd(), 'env': dict(os.environ)}) + '\\n')\n"
             "if os.environ.get('FIXTURE_GO_FAILS'):\n"
             "    sys.exit(2)\n"
-            "pathlib.Path(args[3]).symlink_to(os.environ['FIXTURE_MATCHER'])\n"
+            "if args[0] == 'build':\n"
+            "    pathlib.Path(args[3]).symlink_to(os.environ['FIXTURE_MATCHER'])\n"
+            "    sys.exit(0)\n"
+            f"if os.path.exists({str(self.list_fails)!r}):\n"
+            "    sys.exit(1)\n"
+            "cli = os.getcwd()\n"
+            "print(json.dumps({'Dir': '/goroot-fixture/src/fmt', 'GoFiles': ['print.go']}))\n"
+            "print(json.dumps({'Dir': os.path.join(cli, '..'), 'GoFiles': ['root.go']}))\n"
+            "print(json.dumps({'Dir': cli, 'GoFiles': ['main.go'] + (['main_engine.go'] if '-tags' in args else []),\n"
+            "                  'EmbedFiles': ['help.txt']}))\n"
         ))
         # the stand-in answers as sidecarctl's scan-corpus does: 66 without a registry, 65 on a line holding an entry
         self.stand_in = self.executable("stand-in-matcher", (
@@ -457,8 +519,10 @@ class ReleaseWiringFixtures(unittest.TestCase):
             "PATH": os.pathsep.join([str(self.bin), str(node.parent), "/usr/bin", "/bin"]),
             "BUILD_HOME": str(self.home),
             "FIXTURE_OUTPUT": str(output),
-            "FIXTURE_GO_EVENTS": str(self.events),
             "FIXTURE_MATCHER": str(matcher),
+            # the release's own go settings, which neither the matcher's build nor ur's listing may take
+            "GOFLAGS": "-mod=mod",
+            "GOWORK": str(self.directory / "go.work"),
         }
         if registry is not None:
             env[supervisor.REGISTRY_ENV] = str(registry)
@@ -469,16 +533,30 @@ class ReleaseWiringFixtures(unittest.TestCase):
         events = [json.loads(line) for line in self.events.read_text().splitlines()]
         self.events.unlink()
         # one build of the matcher, in sidecarctl's directory, with the workspace and flags of the environment off
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["args"][:3], ["build", "-trimpath", "-o"])
-        self.assertEqual(events[0]["args"][4:], ["."])
-        self.assertEqual(Path(events[0]["args"][3]).name, "sidecarctl")
-        self.assertEqual(Path(events[0]["args"][3]).parent.parent, self.tmp)
-        self.assertEqual(Path(events[0]["cwd"]).resolve(), self.home / "server/sidecarctl")
-        self.assertEqual(events[0]["env"], ["off", "", "0"])
+        build, lists = events[0], events[1:]
+        self.assertEqual(build["args"][:3], ["build", "-trimpath", "-o"])
+        self.assertEqual(build["args"][4:], ["."])
+        self.assertEqual(Path(build["args"][3]).name, "sidecarctl")
+        self.assertEqual(Path(build["args"][3]).parent.parent, self.tmp)
+        self.assertEqual(Path(build["cwd"]).resolve(), self.home / "server/sidecarctl")
+        self.assertEqual([build["env"].get(name) for name in ("GOWORK", "GOFLAGS", "CGO_ENABLED")], ["off", "", "0"])
+        # then, once the scans before it pass, one go list for each build of ur, in cli, with nothing of the
+        # release's environment but the variables go finds its caches by
+        self.assertLessEqual(len(lists), len(UR_BUILDS))
+        for event, (goos, goarch, tags) in zip(lists, UR_BUILDS):
+            self.assertEqual(event["args"], ["list", "-deps", "-json=Dir,GoFiles,CgoFiles,EmbedFiles", *tags, "."])
+            self.assertEqual(Path(event["cwd"]).resolve(), self.home / "sidecar/cli")
+            # the stand-in's own interpreter sets these two as it starts: macOS's CoreFoundation the first, and
+            # Python's coercion of the C locale (PEP 538) the second
+            event["env"].pop("__CF_USER_TEXT_ENCODING", None)
+            event["env"].pop("LC_CTYPE", None)
+            self.assertEqual(event["env"], {
+                "HOME": str(self.directory), "TMPDIR": str(self.tmp), "GOFLAGS": "-mod=readonly", "GOWORK": "off",
+                "GOTOOLCHAIN": "local", "CGO_ENABLED": "0", "GOEXPERIMENT": "greenteagc", "GOOS": goos,
+                "GOARCH": goarch})
         # the matcher's directory goes whether or not the scan passed
         self.assertEqual(list(self.tmp.iterdir()), [])
-        return status, output.read_text()
+        return status, output.read_text(), len(lists)
 
     def matchers(self):
         found = [("stand-in", self.stand_in)]
@@ -491,47 +569,61 @@ class ReleaseWiringFixtures(unittest.TestCase):
         clean.write_text("Fixture registry entry\n")
         naming = self.directory / "registry-naming"
         naming.write_text("Fixture registry entry\nteetest trusted\n")
-        trap = "error(1): release disclosure scan of app localizations\n"
+        message = "scanning app localizations and ur's strings for staging-only identifiers\n"
+        match = "Production release disclosure corpus contains staging-only text.\n"
+        trap = "error(1): release disclosure scan of app localizations and ur\n"
         for name, matcher in self.matchers():
             with self.subTest(matcher=name):
-                status, output = self.run_stage(matcher, clean)
-                self.assertEqual((status, output), (0, "scanning app localizations for staging-only identifiers\n"))
-
-                status, output = self.run_stage(matcher, naming)
-                self.assertEqual((status, output), (1, (
-                    "scanning app localizations for staging-only identifiers\n"
-                    "Production release disclosure corpus contains staging-only text.\n" + trap)))
-
-                status, output = self.run_stage(matcher, None)
-                self.assertEqual((status, output), (1, (
-                    "scanning app localizations for staging-only identifiers\n"
-                    "Production release disclosure registry is invalid or unavailable.\n" + trap)))
+                self.assertEqual(self.run_stage(matcher, clean), (0, message, len(UR_BUILDS)))
+                self.assertEqual(self.run_stage(matcher, naming), (1, message + match + trap, 0))
+                self.assertEqual(self.run_stage(matcher, None), (1, (
+                    message + "Production release disclosure registry is invalid or unavailable.\n" + trap), 0))
 
                 # the release's production policy copy, where it carries one, is held to the registry as well
-                self.place_policy_copy("Una frase sint\u00e9tica.")
-                status, output = self.run_stage(matcher, clean)
-                self.assertEqual((status, output), (0, "scanning app localizations for staging-only identifiers\n"))
-                status, output = self.run_stage(matcher, naming)
+                self.place_policy_copy("Una frase sintética.")
+                self.assertEqual(self.run_stage(matcher, clean), (0, message, len(UR_BUILDS)))
+                status, output, _ = self.run_stage(matcher, naming)
                 self.assertEqual(status, 1, output)
 
                 naming_copy = self.directory / "registry-naming-copy"
                 naming_copy.write_text("Fixture registry entry\nsecond fixture word\n")
                 self.place_policy_copy("Una frase que nombra la Second Fixture Word.")
-                status, output = self.run_stage(matcher, clean)
-                self.assertEqual((status, output), (0, "scanning app localizations for staging-only identifiers\n"))
-                status, output = self.run_stage(matcher, naming_copy)
-                self.assertEqual((status, output), (1, (
-                    "scanning app localizations for staging-only identifiers\n"
-                    "Production release disclosure corpus contains staging-only text.\n" + trap)))
-                shutil.rmtree(self.home / "sidecar")
+                self.assertEqual(self.run_stage(matcher, clean), (0, message, len(UR_BUILDS)))
+                self.assertEqual(self.run_stage(matcher, naming_copy), (1, message + match + trap, 0))
+                shutil.rmtree(self.home / "sidecar/attest_policy_release")
+
+                # and so is what ur is built from: its literals and embedded files, the engine's among them, but
+                # not its comments
+                for entry in ("ur fixture-command", "fixture sidecar label", "FIXTURE ENGINE STATUS",
+                              "fixture embedded help"):
+                    naming_ur = self.directory / "registry-naming-ur"
+                    naming_ur.write_text("Fixture registry entry\n" + entry + "\n")
+                    self.assertEqual(self.run_stage(matcher, naming_ur), (1, message + match + trap, len(UR_BUILDS)),
+                                     entry)
+                naming_ur.write_text("Fixture registry entry\nfixture comment text\n")
+                self.assertEqual(self.run_stage(matcher, naming_ur), (0, message, len(UR_BUILDS)))
+
+    def test_ur_sources_that_cannot_be_listed_stop_the_release(self):
+        registry = self.directory / "registry"
+        registry.write_text("Fixture registry entry\n")
+        self.list_fails.write_text("")
+        self.assertEqual(self.run_stage(self.stand_in, registry), (1, (
+            "scanning app localizations and ur's strings for staging-only identifiers\n"
+            "Production ur source inventory is invalid or unavailable.\n"
+            "error(1): release disclosure scan of app localizations and ur\n"), 1))
+        self.list_fails.unlink()
+        (self.home / "sidecar/cli/Makefile").write_text("TARGETS ?= darwin/arm64\n")
+        self.assertEqual(self.run_stage(self.stand_in, registry), (1, (
+            "scanning app localizations and ur's strings for staging-only identifiers\n"
+            "Production ur source inventory is invalid or unavailable.\n"
+            "error(1): release disclosure scan of app localizations and ur\n"), 0))
 
     def test_a_matcher_that_does_not_build_stops_the_release_before_any_scan(self):
         registry = self.directory / "registry"
         registry.write_text("Fixture registry entry\n")
-        status, output = self.run_stage(self.stand_in, registry, go_fails=True)
-        self.assertEqual((status, output), (2, (
-            "scanning app localizations for staging-only identifiers\n"
-            "error(2): release disclosure scan of app localizations\n")))
+        self.assertEqual(self.run_stage(self.stand_in, registry, go_fails=True), (2, (
+            "scanning app localizations and ur's strings for staging-only identifiers\n"
+            "error(2): release disclosure scan of app localizations and ur\n"), 0))
         self.assertFalse(self.ran.exists())
 
 
