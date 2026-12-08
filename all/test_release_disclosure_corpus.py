@@ -283,6 +283,14 @@ class CorpusTests(unittest.TestCase):
                     self.assertEqual(main_with_manifest(args, manifest), 1)
                 self.assertEqual(output.getvalue(), expected + "\n")
 
+            output = io.StringIO()
+            with (
+                patch.object(corpus, "run_matcher", side_effect=corpus.ChildCleanupUnresolved("Example private detail")),
+                contextlib.redirect_stderr(output),
+            ):
+                self.assertEqual(main_with_manifest(args, manifest), 1)
+            self.assertEqual(output.getvalue(), corpus.CLEANUP_ERROR + "\n")
+
             malformed = b'{"draft-identity":invalid}'
             (root / "example-name.json").write_bytes(malformed)
             manifest = inventory(file_entry("example-name.json", malformed, "json"))
@@ -352,9 +360,9 @@ class ChildTests(unittest.TestCase):
     def test_live_descendants_are_signaled_and_drained_before_reaping(self):
         child = Mock(pid=321, returncode=None, stdin=None, stdout=None, stderr=None)
         group_events = []
-        observations = iter((True, True, False))
+        observations = iter((True, True, True, False))
 
-        def inspect_group(pid, _timeout):
+        def inspect_group(pid, _deadline, **_):
             self.assertEqual(pid, child.pid)
             self.assertIsNone(child.returncode)
             group_events.append("inspect")
@@ -381,19 +389,90 @@ class ChildTests(unittest.TestCase):
         ):
             with self.assertRaises(corpus.ChildFailure):
                 corpus.bounded_child([], {}, 5)
-        self.assertEqual(group_events, ["inspect", "signal", "inspect", "signal", "inspect", "reap"])
+        self.assertEqual(group_events, ["inspect", "inspect", "signal", "inspect", "signal", "inspect", "reap"])
 
-    def test_cleanup_with_no_owned_leader_never_signals(self):
+    def test_terminal_group_leader_and_zombies_are_drained_without_signals(self):
         child = Mock(pid=321, returncode=None, stdin=None, stdout=None, stderr=None)
         with (
-            patch.object(corpus.subprocess, "Popen", return_value=child),
-            patch.object(corpus, "child_pipes", side_effect=corpus.ChildFailure),
-            patch.object(corpus.os, "waitid", side_effect=ChildProcessError),
+            patch.object(corpus.os, "waitid", return_value=object()),
+            patch.object(corpus, "process_snapshot", return_value=b"321 321 Zs\n654 321 Z+\n987 987 R\n"),
             patch.object(corpus.os, "killpg") as signal_group,
+        ):
+            corpus.stop_child_group(child)
+        child.wait.assert_called_once_with()
+        signal_group.assert_not_called()
+
+    def test_unresolved_cleanup_preserves_child_ownership(self):
+        for failure in ("lost ownership", "failed probe", "missing anchor", "deadline"):
+            with self.subTest(failure=failure), patch.object(corpus, "unresolved_child", None):
+                child = Mock(pid=321, returncode=None, stdin=None, stdout=None, stderr=None)
+                now = 0
+
+                def elapse(_):
+                    nonlocal now
+                    now = corpus.CLEANUP_TIMEOUT
+
+                def process_snapshot(*_, **_options):
+                    if failure == "failed probe":
+                        raise OSError("Example private detail")
+                    if failure == "missing anchor":
+                        return b"654 321 R\n"
+                    return b"321 321 Zs\n654 321 R\n"
+
+                with (
+                    patch.object(corpus.subprocess, "Popen", return_value=child) as popen,
+                    patch.object(corpus, "child_pipes", side_effect=corpus.ChildFailure),
+                    patch.object(corpus, "process_snapshot", side_effect=process_snapshot),
+                    patch.object(corpus.os, "waitid", return_value=object(),
+                                 side_effect=ChildProcessError if failure == "lost ownership" else None),
+                    patch.object(corpus.time, "monotonic", side_effect=lambda: now),
+                    patch.object(corpus.time, "sleep", side_effect=elapse),
+                    patch.object(corpus.os, "killpg") as signal_group,
+                ):
+                    with self.assertRaises(corpus.ChildCleanupUnresolved):
+                        corpus.bounded_child([], {}, 5)
+                    self.assertIs(corpus.unresolved_child, child)
+                    with self.assertRaises(corpus.ChildCleanupUnresolved):
+                        corpus.bounded_child([], {}, 5)
+                popen.assert_called_once()
+                child.wait.assert_not_called()
+                if failure == "deadline":
+                    signal_group.assert_called_once_with(child.pid, corpus.signal.SIGKILL)
+                else:
+                    signal_group.assert_not_called()
+
+    def test_process_snapshot_capture_is_bounded(self):
+        snapshot = Mock(returncode=None, stdin=None, stdout=None, stderr=None)
+        with (
+            patch.object(corpus.subprocess, "Popen", return_value=snapshot),
+            patch.object(corpus, "child_pipes", side_effect=corpus.ChildFailure) as capture,
+            patch.object(corpus.time, "monotonic", return_value=0),
+        ):
+            with self.assertRaises(corpus.ChildFailure):
+                corpus.process_snapshot(2, interruptible=False)
+        capture.assert_called_once_with(snapshot, b"", corpus.MAX_PROCESS_SNAPSHOT_BYTES, 2, interruptible=False)
+        snapshot.kill.assert_called_once_with()
+        snapshot.wait.assert_called_once_with(timeout=corpus.CLEANUP_TIMEOUT)
+
+    def test_sigchld_ownership_is_required_before_spawning(self):
+        with (
+            patch.object(corpus.signal, "getsignal", return_value=corpus.signal.SIG_IGN) as handler,
+            patch.object(corpus.signal, "signal") as reset,
+            patch.object(corpus.subprocess, "Popen") as popen,
         ):
             with self.assertRaises(corpus.ChildFailure):
                 corpus.bounded_child([], {}, 5)
-        signal_group.assert_not_called()
+            popen.assert_not_called()
+            reset.assert_not_called()
+
+            def check_spawn(*_, **_options):
+                reset.assert_called_once_with(corpus.signal.SIGCHLD, corpus.signal.SIG_DFL)
+                raise OSError()
+
+            handler.return_value = corpus.signal.SIG_DFL
+            popen.side_effect = check_spawn
+            with self.assertRaises(OSError):
+                corpus.bounded_child([], {}, 5)
 
     def test_child_result_and_diagnostics_are_separate(self):
         command = [sys.executable, "-c", "import os; os.write(1, b'result'); os.write(2, b'Example')"]

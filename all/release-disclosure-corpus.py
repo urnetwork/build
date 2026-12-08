@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -21,6 +22,10 @@ class InvalidCorpus(Exception):
 
 
 class ChildFailure(Exception):
+    pass
+
+
+class ChildCleanupUnresolved(Exception):
     pass
 
 
@@ -37,6 +42,7 @@ MAX_CORPUS_BYTES = 256 * 1024 * 1024
 MAX_WIRE_BYTES = 256 * 1024 * 1024
 CHUNK_BYTES = 64 * 1024
 MAX_DIAGNOSTIC_BYTES = 64 * 1024
+MAX_PROCESS_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MANIFEST_TIMEOUT = 15
 GENERATOR_TIMEOUT = 120
 MATCHER_TIMEOUT = 60
@@ -47,6 +53,7 @@ REGISTRY_ENV = "UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE"
 CORPUS_ERROR = "Production release disclosure corpus is invalid or unavailable."
 GENERATOR_ERROR = "Production app localization inventory is invalid or unavailable."
 MATCHER_ERROR = "Production release disclosure scan failed."
+CLEANUP_ERROR = "Production release disclosure scan could not confirm child process cleanup."
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 QUOTED = r'"(?:[^"\\\x00-\x1f]|\\.)*"'
 APPLE_ENTRY = re.compile(
@@ -63,6 +70,8 @@ RESOURCE_VALUE_TAGS = {"string", "item", "value"}
 MATCH = 65
 INVALID_REGISTRY = 66
 interrupted = False
+# Retain the Popen object when cleanup is uncertain. Its destructor can otherwise reap the group leader.
+unresolved_child = None
 
 NATIVE_WORKER = '''
 import { lstatSync, writeFileSync } from "node:fs";
@@ -373,45 +382,69 @@ def observe_child_exit(child):
         raise ChildFailure() from None
 
 
-def await_child_exit(child, deadline, *, interruptible=True):
+def await_child_exit(child, deadline):
     while observe_child_exit(child) is None:
-        time.sleep(min(remaining(deadline, interruptible=interruptible), CHILD_POLL_INTERVAL))
+        time.sleep(min(remaining(deadline), CHILD_POLL_INTERVAL))
 
 
-def group_has_live_descendants(pid, timeout):
-    # The unreaped leader reserves the group ID. Read only process IDs and states.
-    snapshot = subprocess.run(
+def process_snapshot(deadline, *, interruptible):
+    remaining(deadline, interruptible=interruptible)
+    snapshot = subprocess.Popen(
         ["/bin/ps", "-axo", "pid=,pgid=,stat="],
-        env={"LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        timeout=timeout, check=False,
+        env={"LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
     )
-    if snapshot.returncode or not snapshot.stdout.strip():
+    try:
+        _, output = child_pipes(
+            snapshot, b"", MAX_PROCESS_SNAPSHOT_BYTES, deadline, interruptible=interruptible,
+        )
+        if snapshot.wait(timeout=remaining(deadline, interruptible=interruptible)):
+            raise ChildFailure()
+        return output
+    finally:
+        try:
+            if snapshot.returncode is None:
+                snapshot.kill()
+                snapshot.wait(timeout=CLEANUP_TIMEOUT)
+        finally:
+            close_child_streams(snapshot)
+
+
+def group_has_live_descendants(pid, deadline, *, interruptible=True):
+    output = process_snapshot(deadline, interruptible=interruptible)
+    if not output.endswith(b"\n"):
         raise ChildFailure()
     group = str(pid).encode("ascii")
-    for row in snapshot.stdout.splitlines():
+    anchor = False
+    live = False
+    for row in output.splitlines():
         member, member_group, state = row.split()
-        if member != group and member_group == group and not state.startswith(b"Z"):
-            return True
-    return False
+        if not member.isdigit() or not member_group.isdigit():
+            raise ChildFailure()
+        if member_group == group:
+            if member == group:
+                anchor = True
+            elif not state.startswith(b"Z"):
+                live = True
+    if not anchor:
+        raise ChildFailure()
+    return live
 
 
 def stop_child_group(child):
-    # Check that this process still owns the direct child before signaling its group.
-    observe_child_exit(child)
     deadline = time.monotonic() + CLEANUP_TIMEOUT
-    try:
-        while True:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            await_child_exit(child, deadline, interruptible=False)
-            if not group_has_live_descendants(child.pid, remaining(deadline, interruptible=False)):
-                break
-            time.sleep(min(remaining(deadline, interruptible=False), CHILD_POLL_INTERVAL))
-            observe_child_exit(child)
-    finally:
-        child.wait(timeout=max(0, deadline - time.monotonic()))
+    while True:
+        observe_child_exit(child)
+        descendants = group_has_live_descendants(child.pid, deadline, interruptible=False)
+        terminal = observe_child_exit(child) is not None
+        if terminal and not descendants:
+            child.wait()
+            return
+        remaining(deadline, interruptible=False)
+        # The leader is still owned, but the live members may exit during signal delivery.
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(child.pid, signal.SIGKILL)
+        time.sleep(min(remaining(deadline, interruptible=False), CHILD_POLL_INTERVAL))
 
 
 def close_stream(watcher, stream):
@@ -419,7 +452,14 @@ def close_stream(watcher, stream):
     stream.close()
 
 
-def child_pipes(child, payload, stdout_limit, deadline):
+def close_child_streams(child):
+    for stream in (child.stdin, child.stdout, child.stderr):
+        if stream is not None:
+            with suppress(OSError):
+                stream.close()
+
+
+def child_pipes(child, payload, stdout_limit, deadline, *, interruptible=True):
     written = 0
     received = {"stdout": 0, "stderr": 0}
     limits = {"stdout": stdout_limit or MAX_DIAGNOSTIC_BYTES, "stderr": MAX_DIAGNOSTIC_BYTES}
@@ -434,7 +474,7 @@ def child_pipes(child, payload, stdout_limit, deadline):
             watcher.register(child.stdin, selectors.EVENT_WRITE, "stdin")
 
         while watcher.get_map():
-            for key, _ in watcher.select(min(remaining(deadline), 0.25)):
+            for key, _ in watcher.select(min(remaining(deadline, interruptible=interruptible), 0.25)):
                 stream, name = key.fileobj, key.data
                 if name == "stdin":
                     try:
@@ -465,8 +505,16 @@ def child_pipes(child, payload, stdout_limit, deadline):
 
 
 def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
+    global unresolved_child
+    if unresolved_child is not None:
+        raise ChildCleanupUnresolved()
     deadline = time.monotonic() + timeout
     remaining(deadline)
+    if (not hasattr(os, "waitid") or not hasattr(os, "WNOWAIT") or
+            signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL):
+        raise ChildFailure()
+    # Reinstall the default with fresh sigaction flags, clearing any inherited SA_NOCLDWAIT.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     child = subprocess.Popen(
         command,
         env=env,
@@ -479,7 +527,7 @@ def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
     try:
         written, output = child_pipes(child, memoryview(payload), stdout_limit, deadline)
         await_child_exit(child, deadline)
-        if group_has_live_descendants(child.pid, remaining(deadline)):
+        if group_has_live_descendants(child.pid, deadline):
             raise ChildFailure()
         remaining(deadline)
         status = child.wait()
@@ -490,11 +538,14 @@ def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
     finally:
         try:
             if child.returncode is None:
-                stop_child_group(child)
+                try:
+                    stop_child_group(child)
+                except (ChildFailure, OSError, ValueError, subprocess.TimeoutExpired):
+                    raise ChildCleanupUnresolved() from None
         finally:
-            for stream in (child.stdin, child.stdout, child.stderr):
-                if stream is not None:
-                    stream.close()
+            if child.returncode is None:
+                unresolved_child = child
+            close_child_streams(child)
 
 
 def native_inventory(root, root_fd, node):
@@ -552,6 +603,8 @@ def main(args, inventory):
         if status == 0:
             require_same_root(root, root_fd)
             return 0
+    except ChildCleanupUnresolved:
+        return fail(CLEANUP_ERROR)
     except (InvalidCorpus, OSError, ValueError, LookupError, ET.ParseError, RuntimeError):
         return fail(CORPUS_ERROR)
     finally:
