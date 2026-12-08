@@ -1,0 +1,369 @@
+"""Neutral fixtures for the release disclosure corpus and its private children."""
+
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location(
+    "release_disclosure_corpus", Path(__file__).with_name("release-disclosure-corpus.py")
+)
+corpus = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(corpus)
+
+
+def file_entry(path, data, format_name):
+    return {"path": path, "format": format_name, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def inventory(*entries):
+    return json.dumps({"schema": 1, "files": entries}).encode()
+
+
+def records(wire):
+    return [json.loads(line) for line in wire.splitlines()]
+
+
+def wire_from_root(root, entries):
+    descriptor = corpus.open_corpus_root(root)
+    try:
+        return corpus.corpus_wire(descriptor, entries)
+    finally:
+        os.close(descriptor)
+
+
+def main_with_manifest(args, content):
+    with tempfile.TemporaryFile() as manifest:
+        manifest.write(content)
+        manifest.seek(0)
+        return corpus.main(args, manifest)
+
+
+class CorpusTests(unittest.TestCase):
+    def test_each_release_representation_is_decoded(self):
+        cases = [
+            ("json", br'{"Example\u0020Name":"approved","Example\u0020Name":["draft\u002didentity"]}',
+             ["Example Name", "approved", "Example Name", "draft-identity"]),
+            ("xml", b'<resources><string name="label">Example &#x4e;<i>am</i>e</string></resources>',
+             ["label", "Example Name"]),
+            ("apple-strings", br'/* Translator Example */ "label" = "Example\u0020Name";',
+             ["/* Translator Example */", "label", "Example Name"]),
+            ("gettext", b'#. Translator Example\nmsgid "label"\nmsgstr ""\n"Example "\n"Name"\n',
+             ["#. Translator Example", "label", "Example Name"]),
+            ("text", b"Example Name\nOther", ["Example Name", "Other"]),
+        ]
+        for format_name, data, expected in cases:
+            with self.subTest(format=format_name):
+                values = list(corpus.decoded_strings(data, format_name))
+                self.assertTrue(all(value in values for value in expected))
+        self.assertEqual(list(corpus.decoded_strings(cases[0][1], "json")), cases[0][2])
+
+    def test_android_inverts_the_generator_escapes_and_windows_preserves_literal_text(self):
+        escaped = r"""  Example\'s \"Name\" \\ &amp; &lt; &gt;\n\t tail  """
+        plurals = r"""<plurals name="sample"><item quantity="one">One\'s</item></plurals>"""
+        android = (
+            '<resources><string name="label">"' + escaped + '"</string>'
+            + plurals + '<string name="spaces"> Example \r\n Name </string></resources>'
+        )
+        expected = '  Example\'s "Name" \\ & < >\n\t tail  '
+        strings = list(corpus.decoded_strings(android.encode(), "android-xml"))
+        self.assertEqual(strings, ["label", expected, "sample", "one", "One's", "spaces", "Example Name"])
+
+        resw = '<root><data name="label"><value>' + escaped + '</value></data></root>'
+        windows = list(corpus.decoded_strings(resw.encode(), "xml"))
+        self.assertIn(r"""  Example\'s \"Name\" \\ & < >\n\t tail  """, windows)
+        self.assertNotIn(expected, windows)
+
+    def test_android_refuses_unsupported_escape_and_xml_refuses_a_dtd(self):
+        for data, format_name in [
+            (br'<resources><string>Example\q</string></resources>', "android-xml"),
+            (b'<resources><string>"Example</string></resources>', "android-xml"),
+            (b'<!DOCTYPE r [<!ENTITY e "Example">]><r>&e;</r>', "xml"),
+        ]:
+            with self.subTest(data=data), self.assertRaises(corpus.InvalidCorpus):
+                list(corpus.decoded_strings(data, format_name))
+
+    def test_inventory_rejects_empty_duplicate_and_escaping_entries(self):
+        item = file_entry("locales/messages.json", b"{}", "json")
+        cases = [
+            inventory(),
+            inventory(item, item),
+            inventory(dict(item, path="../outside")),
+            inventory(dict(item, path="/outside")),
+            inventory(dict(item, path="locales/./messages.json")),
+            inventory(dict(item, path="locales\\messages.json")),
+            inventory(dict(item, format="opaque-package")),
+            inventory(dict(item, sha256="short")),
+            b'{"schema":1,"schema":1,"files":[]}',
+        ]
+        for manifest in cases:
+            with self.subTest(manifest=manifest), self.assertRaises(corpus.InvalidCorpus):
+                corpus.read_inventory(manifest)
+
+    def test_inventory_enforces_byte_and_entry_limits(self):
+        manifest = inventory(file_entry("one", b"a", "text"), file_entry("two", b"b", "text"))
+        with patch.object(corpus, "MAX_MANIFEST_BYTES", len(manifest)):
+            self.assertEqual(len(corpus.read_inventory(manifest)), 2)
+            with self.assertRaises(corpus.InvalidCorpus):
+                corpus.read_inventory(manifest + b" ")
+        with patch.object(corpus, "MAX_FILES", 1), self.assertRaises(corpus.InvalidCorpus):
+            corpus.read_inventory(manifest)
+
+    def test_manifest_pipe_accepts_exact_limit_only_after_eof(self):
+        content = inventory(file_entry("example", b"Example", "text"))
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as producer:
+            producer.write(content)
+            producer.close()
+            with patch.object(corpus, "MAX_MANIFEST_BYTES", len(content)):
+                self.assertEqual(corpus.read_manifest_input(source), content)
+            self.assertTrue(os.get_blocking(source.fileno()))
+
+    def test_manifest_pipe_deadline_covers_empty_partial_and_complete_input(self):
+        args = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve())]
+        manifest = inventory(file_entry("example", b"Example", "text"))
+        for content in (b"", manifest[:10], manifest):
+            read, write = os.pipe()
+            with self.subTest(content=content), os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as producer:
+                producer.write(content)
+                producer.flush()
+                output = io.StringIO()
+                with patch.object(corpus, "MANIFEST_TIMEOUT", 0.025), patch.object(corpus, "run_matcher") as matcher:
+                    with contextlib.redirect_stderr(output):
+                        self.assertEqual(corpus.main(args, source), 1)
+                    matcher.assert_not_called()
+                self.assertEqual(output.getvalue(), corpus.CORPUS_ERROR + "\n")
+                self.assertTrue(os.get_blocking(source.fileno()))
+
+    def test_manifest_pipe_refuses_oversize_without_waiting_for_eof(self):
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as producer:
+            producer.write(b"Example")
+            producer.flush()
+            with patch.object(corpus, "MAX_MANIFEST_BYTES", 4), patch.object(corpus, "MANIFEST_TIMEOUT", 0.1):
+                with patch.object(corpus, "remaining", wraps=corpus.remaining) as timer:
+                    with self.assertRaises(corpus.InvalidCorpus):
+                        corpus.read_manifest_input(source)
+                    timer.assert_called_once()
+
+    def test_manifest_wait_honors_an_interrupt(self):
+        def interrupted_poll(_timeout):
+            corpus.interrupt(None, None)
+            return []
+
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb"):
+            with patch.object(corpus, "interrupted", False), patch.object(
+                corpus.selectors.PollSelector, "select", side_effect=interrupted_poll
+            ) as poll:
+                with self.assertRaises(corpus.InvalidCorpus):
+                    corpus.read_manifest_input(source)
+                poll.assert_called_once()
+            self.assertTrue(os.get_blocking(source.fileno()))
+
+    def test_records_require_exact_regular_inventory_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            data = br'{"label":"Example\u0020Name"}'
+            (root / "locales").mkdir()
+            document = root / "locales/messages.json"
+            document.write_bytes(data)
+            item = file_entry("locales/messages.json", data, "json")
+            self.assertEqual(records(wire_from_root(root, [item])), ["locales/messages.json", "label", "Example Name"])
+            document.write_bytes(b"{}")
+            with self.assertRaises(corpus.InvalidCorpus):
+                wire_from_root(root, [item])
+            (root / "alias").symlink_to(root / "locales", target_is_directory=True)
+            (root / "messages.json").symlink_to(document)
+            os.mkfifo(root / "pipe")
+            root_fd = os.open(root, corpus.DIRECTORY_FLAGS)
+            try:
+                for path in ("alias/messages.json", "messages.json"):
+                    with self.assertRaises(OSError):
+                        corpus.read_corpus_file(root_fd, path, corpus.MAX_FILE_BYTES)
+                with self.assertRaises(corpus.InvalidCorpus):
+                    corpus.read_corpus_file(root_fd, "pipe", corpus.MAX_FILE_BYTES)
+            finally:
+                os.close(root_fd)
+
+    def test_root_handle_remains_pinned_when_its_path_is_replaced(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve() / "corpus"
+            root.mkdir()
+            first = file_entry("a", b"Example", "text")
+            second = file_entry("b", b"Sample", "text")
+            (root / "a").write_bytes(b"Example")
+            (root / "b").write_bytes(b"Sample")
+            read_file = corpus.read_corpus_file
+
+            def swap_after_first(root_fd, path, limit):
+                data = read_file(root_fd, path, limit)
+                if path == "a":
+                    root.rename(root.with_name("original"))
+                    root.mkdir()
+                    (root / "b").write_bytes(b"Replacement")
+                return data
+
+            with patch.object(corpus, "read_corpus_file", side_effect=swap_after_first):
+                self.assertEqual(records(wire_from_root(root, [first, second])), ["a", "Example", "b", "Sample"])
+
+    def test_root_replacement_after_admission_refuses_even_identical_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve() / "corpus"
+            root.mkdir()
+            path, data = "example", b"Example"
+            (root / path).write_bytes(data)
+            manifest = inventory(file_entry(path, data, "text"))
+            args = [str(root), str(Path(__file__).resolve())]
+
+            def replace_after_admission(source):
+                root.rename(root.with_name("original"))
+                root.mkdir()
+                (root / path).write_bytes(data)
+                return source.read()
+
+            output = io.StringIO()
+            with patch.object(corpus, "read_manifest_input", side_effect=replace_after_admission):
+                with patch.object(corpus, "run_matcher") as matcher, contextlib.redirect_stderr(output):
+                    self.assertEqual(main_with_manifest(args, manifest), 1)
+                matcher.assert_not_called()
+            self.assertEqual(output.getvalue(), corpus.CORPUS_ERROR + "\n")
+
+    def test_root_admission_refuses_symlink_components(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "original/child").mkdir(parents=True)
+            (root / "alias").symlink_to(root / "original", target_is_directory=True)
+            for path in (root / "alias", root / "alias/child"):
+                with self.subTest(path=path), self.assertRaises(OSError):
+                    corpus.open_corpus_root(path)
+
+    def test_raw_decoded_and_wire_limits_refuse_before_matching(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            data = b'a'
+            (root / "first").write_bytes(data)
+            (root / "second").write_bytes(data)
+            entries = [file_entry(path, data, "text") for path in ("first", "second")]
+            for name, limit in [
+                ("MAX_FILE_BYTES", 0),
+                ("MAX_FILE_DECODED_BYTES", 5),
+                ("MAX_CORPUS_BYTES", 12),
+                ("MAX_WIRE_BYTES", 9),
+            ]:
+                with self.subTest(bound=name), patch.object(corpus, name, limit), self.assertRaises(corpus.InvalidCorpus):
+                    wire_from_root(root, entries)
+            with patch.object(corpus, "MAX_FILE_BYTES", 1), patch.object(corpus, "MAX_FILE_DECODED_BYTES", 7):
+                self.assertEqual(records(wire_from_root(root, entries)), ["first", "a", "second", "a"])
+
+    def test_status_and_parse_failures_are_fixed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            data = b"Example Name"
+            (root / "example-name.txt").write_bytes(data)
+            manifest = inventory(file_entry("example-name.txt", data, "text"))
+            args = [str(root), str(Path(__file__).resolve())]
+            for status, expected in [
+                (corpus.MATCH, "Production release disclosure corpus contains staging-only text."),
+                (corpus.INVALID_REGISTRY, "Production release disclosure registry is invalid or unavailable."),
+                (27, corpus.MATCHER_ERROR),
+            ]:
+                output = io.StringIO()
+                with patch.object(corpus, "run_matcher", return_value=status), contextlib.redirect_stderr(output):
+                    self.assertEqual(main_with_manifest(args, manifest), 1)
+                self.assertEqual(output.getvalue(), expected + "\n")
+
+            malformed = b'{"draft-identity":invalid}'
+            (root / "example-name.json").write_bytes(malformed)
+            manifest = inventory(file_entry("example-name.json", malformed, "json"))
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                self.assertEqual(main_with_manifest(args, manifest), 1)
+            self.assertEqual(output.getvalue(), corpus.CORPUS_ERROR + "\n")
+
+    def test_stdin_and_path_resolution_errors_are_fixed(self):
+        class BrokenInput:
+            def fileno(self):
+                raise OSError("Example private input")
+
+        args = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve())]
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(corpus.main(args, BrokenInput()), 1)
+            with patch.object(Path, "resolve", side_effect=RuntimeError("Example symlink path")):
+                self.assertEqual(main_with_manifest(args, b""), 1)
+        self.assertEqual(output.getvalue(), (corpus.CORPUS_ERROR + "\n") * 2)
+
+
+class ChildTests(unittest.TestCase):
+    def test_child_output_limits_cover_both_streams(self):
+        for descriptor in (1, 2):
+            command = [sys.executable, "-c", f"import os; os.write({descriptor}, b'Example' * 16384)"]
+            with self.subTest(descriptor=descriptor), patch.object(corpus, "MAX_DIAGNOSTIC_BYTES", 32):
+                with self.assertRaises(corpus.ChildFailure):
+                    corpus.bounded_child(command, {}, 5)
+
+    def test_timeout_bounds_a_child_that_never_reads(self):
+        command = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with self.assertRaises(corpus.ChildFailure):
+            corpus.bounded_child(command, {}, 0.25, payload=b"Example" * (1024 * 1024))
+
+    def test_incomplete_matcher_input_cannot_report_success(self):
+        with self.assertRaises(corpus.ChildFailure):
+            corpus.bounded_child([sys.executable, "-c", "pass"], {}, 5, payload=b"Example" * (1024 * 1024))
+
+    def test_child_result_and_diagnostics_are_separate(self):
+        command = [sys.executable, "-c", "import os; os.write(1, b'result'); os.write(2, b'Example')"]
+        self.assertEqual(corpus.bounded_child(command, {}, 5, stdout_limit=6), (0, b"result"))
+        with self.assertRaises(corpus.ChildFailure):
+            corpus.bounded_child(command, {}, 5, stdout_limit=5)
+
+    def test_native_worker_hides_a_noisy_generator_forced_exit(self):
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "The source fixture requires the release host's Node")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            generator = root / "localizations/gen/generate.mjs"
+            generator.parent.mkdir(parents=True)
+            generator.write_text(
+                'import { writeSync } from "node:fs";\n'
+                'export function build() { writeSync(1, "Example draft ID\\n"); '
+                'writeSync(2, "Example private quoted text\\n"); process.exit(17); }\n',
+                encoding="utf-8",
+            )
+            args = ["--native-localizations", str(root), str(Path(__file__).resolve()), node]
+            result = subprocess.run(
+                [sys.executable, str(Path(corpus.__file__).resolve()), *args],
+                input=b"",
+                capture_output=True,
+                env={},
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.stderr, (corpus.GENERATOR_ERROR + "\n").encode())
+
+            generator.write_text(
+                'export function build() { console.log("Example diagnostic"); '
+                'return {"example.json": "{}"}; }\n',
+                encoding="utf-8",
+            )
+            (root / "example.json").write_bytes(b"{}")
+            with patch.object(corpus, "run_matcher", return_value=0) as matcher:
+                self.assertEqual(corpus.main(args, io.BytesIO()), 0)
+            self.assertEqual(records(matcher.call_args.args[1]), ["example.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()
