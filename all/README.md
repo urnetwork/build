@@ -124,8 +124,9 @@ python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_
 ```
 
 The release disclosure scan (`release_disclosure_scan` in `run.sh`) holds every
-string the shared localization store generates to the operator's registry of
-staging-only identifiers (`UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE`) through
+string the shared localization store generates, and the production compute
+policy's release copy where the release carries one, to the operator's registry
+of staging-only identifiers (`UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE`) through
 server's `sidecarctl compute policy scan-corpus`. Its tests that start no
 process run anywhere; the ones that do run only under the supervisor, which
 holds every process they start and prints its census:
