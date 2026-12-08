@@ -123,6 +123,20 @@ cd all
 python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_release_entrypoint.py test_release_preflight.py
 ```
 
+The release disclosure scan (`release_disclosure_scan` in `run.sh`) holds every
+string the shared localization store generates to the operator's registry of
+staging-only identifiers (`UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE`) through
+server's `sidecarctl compute policy scan-corpus`. Its tests that start no
+process run anywhere; the ones that do run only under the supervisor, which
+holds every process they start and prints its census:
+
+```sh
+cd build/all
+python3 -B -m unittest test_release_disclosure_corpus test_release_disclosure_supervisor
+(cd "$BUILD_HOME/server/sidecarctl" && CGO_ENABLED=0 go build -o "$TMPDIR/sidecarctl" .)
+python3 -I -B release-disclosure-supervisor.py fixtures --matcher="$TMPDIR/sidecarctl"
+```
+
 The canonical-entrypoint fixture runs unchanged copies of both production
 scripts against real disposable Git/state/cache boundaries and fake host/
 provider commands, with genuine read-only `go env` probes: a failed mobile SDK
