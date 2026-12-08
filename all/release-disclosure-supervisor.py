@@ -103,6 +103,9 @@ USAGE = ("usage: release-disclosure-supervisor.py scan [--native-localizations] 
          "\n       release-disclosure-supervisor.py fixtures [--matcher=<absolute-sidecarctl>]")
 # The fixed line for a file scan-file cannot read.
 FILE_ERROR = "Production release disclosure corpus is invalid or unavailable."
+# The scanner runs under this interpreter and starts its children with process_group, which Python 3.11 added.
+PYTHON_REQUIRED = (3, 11)
+PYTHON_ERROR = "Production release disclosure scan needs Python 3.11 or later."
 interrupted = False
 # Leaders whose teardown was not confirmed, kept unreaped: a Popen object's collection could otherwise reap one and free
 # its session's id while processes of the session may still run.
@@ -366,9 +369,17 @@ def fixtures(args, settings):
     return status
 
 
+def python_supported(version=None):
+    """Whether this interpreter can run the scanner."""
+    return tuple(sys.version_info if version is None else version)[:2] >= PYTHON_REQUIRED
+
+
 def main(args, settings=None):
     if settings is None:
         settings = default_settings()
+    if not python_supported():
+        print(PYTHON_ERROR, file=sys.stderr)
+        return 1
     if args[:1] == ["scan"]:
         return scan(args[1:], settings)
     if args[:1] == ["scan-file"]:

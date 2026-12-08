@@ -158,6 +158,22 @@ class CensusTests(unittest.TestCase):
             self.assertEqual(supervisor.main(["scan-file", "", "/absolute/file", "/absolute/matcher"]), 64)
         self.assertIsNot(supervisor.default_settings(), supervisor.default_settings())
 
+    def test_an_interpreter_older_than_the_scanner_needs_starts_nothing(self):
+        self.assertTrue(supervisor.python_supported((3, 11, 0)))
+        self.assertTrue(supervisor.python_supported((4, 0)))
+        self.assertFalse(supervisor.python_supported((3, 10, 14)))
+        self.assertFalse(supervisor.python_supported((3, 9, 6)))
+        errors = []
+        with (
+            patch.object(supervisor, "python_supported", return_value=False),
+            patch.object(supervisor, "supervise") as never,
+            patch.object(sys, "stderr") as stderr,
+        ):
+            stderr.write.side_effect = errors.append
+            self.assertEqual(supervisor.main(["scan", "/absolute/root", "/absolute/matcher"]), 1)
+        never.assert_not_called()
+        self.assertEqual("".join(errors), supervisor.PYTHON_ERROR + "\n")
+
     def test_scan_file_hands_the_scanner_the_file_in_its_own_directory_with_its_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory).resolve() / "compute-policy.json"
