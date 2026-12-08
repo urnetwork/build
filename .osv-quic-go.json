@@ -222,7 +222,7 @@
               },
               "details": "The source-address critical option in the Permissions returned by an authentication callback was only enforced for the PublicKeyCallback and VerifiedPublicKeyCallback paths, extending the fix for CVE-2026-46595. Permissions returned by the PasswordCallback, KeyboardInteractiveCallback, NoClientAuthCallback, and GSSAPIWithMICConfig.AllowLogin callbacks were not validated against the client's remote address, so a source-address restriction set by those callbacks was silently ignored. The check is now applied to the Permissions returned by any authentication callback.",
               "id": "GO-2026-6303",
-              "modified": "2026-08-29T10:10:52.440319762Z",
+              "modified": "2026-12-08T03:42:33.023885977Z",
               "published": "2026-08-28T14:47:45Z",
               "references": [
                 {
@@ -235,7 +235,7 @@
                 }
               ],
               "related": [
-                "CGA-gppf-q4hh-4rj4"
+                "RHSA-2026:109640"
               ],
               "schema_version": "1.9.0",
               "summary": "Source-address critical option not enforced for non-public-key auth callbacks in golang.org/x/crypto/ssh"
@@ -2305,7 +2305,7 @@
               },
               "details": "A malicious HTTP/2 peer can cause excessive CPU consumption in the client or server by opening a large number of streams and then sending many small SETTINGS frames containing SETTINGS_INITIAL_WINDOW_SIZE values.",
               "id": "GO-2026-6611",
-              "modified": "2026-12-04T10:27:31.497050892Z",
+              "modified": "2026-12-08T03:42:33.079742424Z",
               "published": "2026-10-08T22:31:09Z",
               "references": [
                 {
@@ -2344,6 +2344,7 @@
                 "RHSA-2026:104055",
                 "RHSA-2026:104832",
                 "RHSA-2026:105916",
+                "RHSA-2026:109640",
                 "RHSA-2026:86093",
                 "RHSA-2026:86196",
                 "RHSA-2026:86203",
@@ -3473,7 +3474,7 @@
               },
               "details": "When coalescing adjacent text nodes in addText and fosterParent, appending to an existing TextNode's Data via string concatenation (n.Data += text) reallocated and copied the accumulated string on every token. Inputs containing many short text runs separated by ignored end tags (such as \"a\u003c/x\u003e\") caused O(n^2) allocations and byte copies.\n\nAccumulate coalesced text in per-node byte slices during parsing and materialize Data strings once at the end of parse.",
               "id": "GO-2026-6860",
-              "modified": "2026-10-27T21:30:04.890809062Z",
+              "modified": "2026-12-08T03:42:32.982878199Z",
               "published": "2026-10-27T21:16:18Z",
               "references": [
                 {
@@ -3488,6 +3489,9 @@
                   "type": "WEB",
                   "url": "https://groups.google.com/g/golang-announce/c/sqrs2vTx_Xs"
                 }
+              ],
+              "related": [
+                "RHSA-2026:109640"
               ],
               "schema_version": "1.9.2",
               "summary": "Avoid quadratic complexity when coalescing text nodes in html in golang.org/x/net"
