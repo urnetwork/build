@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -321,6 +321,79 @@ class ChildTests(unittest.TestCase):
     def test_incomplete_matcher_input_cannot_report_success(self):
         with self.assertRaises(corpus.ChildFailure):
             corpus.bounded_child([sys.executable, "-c", "pass"], {}, 5, payload=b"Example" * (1024 * 1024))
+
+    def test_post_reap_deadline_and_incomplete_input_never_signal(self):
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                now = 0
+                child = Mock(pid=321, returncode=None, stdin=None, stdout=None, stderr=None)
+
+                def reap():
+                    nonlocal now
+                    child.returncode = 0
+                    if expired:
+                        now = 5
+                    return 0
+
+                child.wait.side_effect = reap
+                with (
+                    patch.object(corpus.subprocess, "Popen", return_value=child),
+                    patch.object(corpus, "child_pipes", return_value=(int(expired), b"")),
+                    patch.object(corpus.os, "waitid", return_value=object()),
+                    patch.object(corpus, "group_has_live_descendants", return_value=False),
+                    patch.object(corpus.time, "monotonic", side_effect=lambda: now),
+                    patch.object(corpus.os, "killpg") as signal_group,
+                ):
+                    with self.assertRaises(corpus.ChildFailure):
+                        corpus.bounded_child([], {}, 5, payload=b"x")
+                child.wait.assert_called_once_with()
+                signal_group.assert_not_called()
+
+    def test_live_descendants_are_signaled_and_drained_before_reaping(self):
+        child = Mock(pid=321, returncode=None, stdin=None, stdout=None, stderr=None)
+        group_events = []
+        observations = iter((True, True, False))
+
+        def inspect_group(pid, _timeout):
+            self.assertEqual(pid, child.pid)
+            self.assertIsNone(child.returncode)
+            group_events.append("inspect")
+            return next(observations)
+
+        def signal_group(pid, signum):
+            self.assertEqual((pid, signum), (child.pid, corpus.signal.SIGKILL))
+            self.assertIsNone(child.returncode)
+            group_events.append("signal")
+
+        def reap(**_):
+            child.returncode = 0
+            group_events.append("reap")
+            return 0
+
+        child.wait.side_effect = reap
+        with (
+            patch.object(corpus.subprocess, "Popen", return_value=child),
+            patch.object(corpus, "child_pipes", return_value=(0, b"")),
+            patch.object(corpus.os, "waitid", return_value=object()),
+            patch.object(corpus.os, "killpg", side_effect=signal_group),
+            patch.object(corpus, "group_has_live_descendants", side_effect=inspect_group),
+            patch.object(corpus.time, "sleep"),
+        ):
+            with self.assertRaises(corpus.ChildFailure):
+                corpus.bounded_child([], {}, 5)
+        self.assertEqual(group_events, ["inspect", "signal", "inspect", "signal", "inspect", "reap"])
+
+    def test_cleanup_with_no_owned_leader_never_signals(self):
+        child = Mock(pid=321, returncode=None, stdin=None, stdout=None, stderr=None)
+        with (
+            patch.object(corpus.subprocess, "Popen", return_value=child),
+            patch.object(corpus, "child_pipes", side_effect=corpus.ChildFailure),
+            patch.object(corpus.os, "waitid", side_effect=ChildProcessError),
+            patch.object(corpus.os, "killpg") as signal_group,
+        ):
+            with self.assertRaises(corpus.ChildFailure):
+                corpus.bounded_child([], {}, 5)
+        signal_group.assert_not_called()
 
     def test_child_result_and_diagnostics_are_separate(self):
         command = [sys.executable, "-c", "import os; os.write(1, b'result'); os.write(2, b'Example')"]
