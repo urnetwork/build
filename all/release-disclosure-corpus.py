@@ -1,6 +1,25 @@
 #!/usr/bin/env python3
-"""Verify a release producer's explicit file inventory and stream its strings to a matcher."""
+"""Verify a release producer's explicit file inventory and stream its strings to a matcher.
 
+usage: release-disclosure-corpus.py [--native-localizations] <absolute-root> <absolute-matcher> [<absolute-node>]
+
+The inventory, one JSON document of schema 1 listing each file's path, format and SHA-256, comes on standard input,
+or with --native-localizations from the shared localization generator through release-app-localization-corpus.mjs.
+Each listed file is opened under the pinned root, checked against its digest, decoded by its format and sent to the
+matcher as one JSON string per line: the matcher is server's sidecarctl, run as `<matcher> compute policy
+scan-corpus` with the operator's registry (UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE) and nothing else in its
+environment. It exits 0 only after reading the whole valid stream, 65 for staging-only text and 66 for a missing or
+invalid registry. Every refusal here is one fixed line, which never repeats a registry entry, a path or a string.
+
+Each child starts in a process group of its own inside this process's session, so the group is drained before its
+leader is reaped. A cleanup this process cannot confirm keeps the leader unreaped and refuses every later child.
+The custody of what is left once this process exits is release-disclosure-supervisor.py's, which runs the scan as
+the leader of its own session and drains that session before it reaps the scan.
+
+The limits and times are a Settings object's, which default_settings() alone fills in (QD-702).
+"""
+
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -33,23 +52,68 @@ class JSONFields(list):
     """Retains repeated JSON member names and their values."""
 
 
+@dataclasses.dataclass
+class Settings:
+    """The scan's limits and times."""
+
+    # The inventory manifest, bytes.
+    max_manifest_bytes: int
+    # Files one inventory lists.
+    max_files: int
+    # One file's bytes as read.
+    max_file_bytes: int
+    # One file's decoded strings, their UTF-8 bytes summed, its path included.
+    max_file_decoded_bytes: int
+    # The whole corpus, read and decoded alike.
+    max_corpus_bytes: int
+    # The records the matcher reads, bytes.
+    max_wire_bytes: int
+    # One read from or write to a pipe, bytes.
+    chunk_bytes: int
+    # A child's diagnostics read and discarded, bytes, past which the child fails.
+    max_diagnostic_bytes: int
+    # One process table snapshot, bytes.
+    max_process_snapshot_bytes: int
+    # Seconds the inventory may take to arrive on standard input.
+    manifest_timeout: float
+    # Seconds the localization generator's worker may run.
+    generator_timeout: float
+    # Seconds the matcher may run.
+    matcher_timeout: float
+    # Seconds a child's group may take to drain once the child has failed.
+    cleanup_timeout: float
+    # Seconds between checks of a child's exit and its group.
+    child_poll_interval: float
+    # Seconds one wait on a pipe may last before the deadline and an interrupt are checked again.
+    select_interval: float
+
+
+def default_settings():
+    """The scan's defaults, the only place one is set: a new object on each call."""
+    return Settings(
+        max_manifest_bytes=1024 * 1024,
+        max_files=4096,
+        max_file_bytes=32 * 1024 * 1024,
+        max_file_decoded_bytes=32 * 1024 * 1024,
+        max_corpus_bytes=256 * 1024 * 1024,
+        max_wire_bytes=256 * 1024 * 1024,
+        chunk_bytes=64 * 1024,
+        max_diagnostic_bytes=64 * 1024,
+        max_process_snapshot_bytes=4 * 1024 * 1024,
+        manifest_timeout=15,
+        generator_timeout=120,
+        matcher_timeout=60,
+        cleanup_timeout=2,
+        child_poll_interval=0.025,
+        select_interval=0.25,
+    )
+
+
 FORMATS = {"android-xml", "apple-strings", "gettext", "json", "text", "xml"}
-MAX_MANIFEST_BYTES = 1024 * 1024
-MAX_FILES = 4096
-MAX_FILE_BYTES = 32 * 1024 * 1024
-MAX_FILE_DECODED_BYTES = 32 * 1024 * 1024
-MAX_CORPUS_BYTES = 256 * 1024 * 1024
-MAX_WIRE_BYTES = 256 * 1024 * 1024
-CHUNK_BYTES = 64 * 1024
-MAX_DIAGNOSTIC_BYTES = 64 * 1024
-MAX_PROCESS_SNAPSHOT_BYTES = 4 * 1024 * 1024
-MANIFEST_TIMEOUT = 15
-GENERATOR_TIMEOUT = 120
-MATCHER_TIMEOUT = 60
-CLEANUP_TIMEOUT = 2
-CHILD_POLL_INTERVAL = 0.025
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 REGISTRY_ENV = "UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE"
+# The matcher's command words after its path: sidecarctl's corpus scan.
+MATCHER_WORDS = ("compute", "policy", "scan-corpus")
 CORPUS_ERROR = "Production release disclosure corpus is invalid or unavailable."
 GENERATOR_ERROR = "Production app localization inventory is invalid or unavailable."
 MATCHER_ERROR = "Production release disclosure scan failed."
@@ -64,9 +128,10 @@ GETTEXT_FIELD = re.compile(rf"(?:msgctxt|msgid|msgid_plural|msgstr(?:\[[0-9]+\])
 GETTEXT_CONTINUATION = re.compile(QUOTED)
 ANDROID_ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t"}
 # The whitespace set in Localizations' AAPT normalization check.
-ANDROID_WHITESPACE = frozenset("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
-                               "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+ANDROID_WHITESPACE = frozenset("\t\n\v\f\r        "
+                               "          　﻿")
 RESOURCE_VALUE_TAGS = {"string", "item", "value"}
+# The matcher's exit statuses beside 0.
 MATCH = 65
 INVALID_REGISTRY = 66
 interrupted = False
@@ -104,8 +169,8 @@ def invalid_constant(_):
     raise InvalidCorpus()
 
 
-def read_inventory(data):
-    if len(data) > MAX_MANIFEST_BYTES:
+def read_inventory(data, settings):
+    if len(data) > settings.max_manifest_bytes:
         raise InvalidCorpus()
     manifest = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant)
     if not isinstance(manifest, dict) or manifest.keys() != {"schema", "files"}:
@@ -113,7 +178,7 @@ def read_inventory(data):
     if type(manifest["schema"]) is not int or manifest["schema"] != 1:
         raise InvalidCorpus()
     files = manifest["files"]
-    if not isinstance(files, list) or not 0 < len(files) <= MAX_FILES:
+    if not isinstance(files, list) or not 0 < len(files) <= settings.max_files:
         raise InvalidCorpus()
 
     seen = set()
@@ -312,13 +377,13 @@ def decoded_strings(data, format_name):
         raise InvalidCorpus()
 
 
-def corpus_wire(root_fd, files):
+def corpus_wire(root_fd, files, settings):
     wire = bytearray()
     raw_total = 0
     decoded_total = 0
     for entry in files:
         path = entry["path"]
-        data = read_corpus_file(root_fd, path, min(MAX_FILE_BYTES, MAX_CORPUS_BYTES - raw_total))
+        data = read_corpus_file(root_fd, path, min(settings.max_file_bytes, settings.max_corpus_bytes - raw_total))
         raw_total += len(data)
         if hashlib.sha256(data).hexdigest() != entry["sha256"]:
             raise InvalidCorpus()
@@ -327,10 +392,10 @@ def corpus_wire(root_fd, files):
             decoded_size = len(value.encode("utf-8"))
             decoded_file += decoded_size
             decoded_total += decoded_size
-            if decoded_file > MAX_FILE_DECODED_BYTES or decoded_total > MAX_CORPUS_BYTES:
+            if decoded_file > settings.max_file_decoded_bytes or decoded_total > settings.max_corpus_bytes:
                 raise InvalidCorpus()
             record = json.dumps(value, ensure_ascii=False).encode("utf-8")
-            if len(record) + 1 > MAX_WIRE_BYTES - len(wire):
+            if len(record) + 1 > settings.max_wire_bytes - len(wire):
                 raise InvalidCorpus()
             wire.extend(record)
             wire.append(10)
@@ -344,8 +409,8 @@ def remaining(deadline, *, interruptible=True):
     return duration
 
 
-def read_manifest_input(inventory):
-    deadline = time.monotonic() + MANIFEST_TIMEOUT
+def read_manifest_input(inventory, settings):
+    deadline = time.monotonic() + settings.manifest_timeout
     descriptor = inventory.fileno()
     was_blocking = os.get_blocking(descriptor)
     os.set_blocking(descriptor, False)
@@ -356,11 +421,11 @@ def read_manifest_input(inventory):
         with selectors.PollSelector() as watcher:
             watcher.register(descriptor, selectors.EVENT_READ)
             while True:
-                if not watcher.select(min(remaining(deadline), 0.25)):
+                if not watcher.select(min(remaining(deadline), settings.select_interval)):
                     continue
-                available = MAX_MANIFEST_BYTES - len(data)
+                available = settings.max_manifest_bytes - len(data)
                 try:
-                    block = os.read(descriptor, min(CHUNK_BYTES, available + 1))
+                    block = os.read(descriptor, min(settings.chunk_bytes, available + 1))
                 except BlockingIOError:
                     continue
                 if not block:
@@ -382,12 +447,12 @@ def observe_child_exit(child):
         raise ChildFailure() from None
 
 
-def await_child_exit(child, deadline):
+def await_child_exit(child, deadline, settings):
     while observe_child_exit(child) is None:
-        time.sleep(min(remaining(deadline), CHILD_POLL_INTERVAL))
+        time.sleep(min(remaining(deadline), settings.child_poll_interval))
 
 
-def process_snapshot(deadline, *, interruptible):
+def process_snapshot(deadline, settings, *, interruptible):
     remaining(deadline, interruptible=interruptible)
     snapshot = subprocess.Popen(
         ["/bin/ps", "-axo", "pid=,pgid=,stat="],
@@ -396,7 +461,7 @@ def process_snapshot(deadline, *, interruptible):
     )
     try:
         _, output = child_pipes(
-            snapshot, b"", MAX_PROCESS_SNAPSHOT_BYTES, deadline, interruptible=interruptible,
+            snapshot, b"", settings.max_process_snapshot_bytes, deadline, settings, interruptible=interruptible,
         )
         if snapshot.wait(timeout=remaining(deadline, interruptible=interruptible)):
             raise ChildFailure()
@@ -405,13 +470,13 @@ def process_snapshot(deadline, *, interruptible):
         try:
             if snapshot.returncode is None:
                 snapshot.kill()
-                snapshot.wait(timeout=CLEANUP_TIMEOUT)
+                snapshot.wait(timeout=settings.cleanup_timeout)
         finally:
             close_child_streams(snapshot)
 
 
-def group_has_live_descendants(pid, deadline, *, interruptible=True):
-    output = process_snapshot(deadline, interruptible=interruptible)
+def group_has_live_descendants(pid, deadline, settings, *, interruptible=True):
+    output = process_snapshot(deadline, settings, interruptible=interruptible)
     if not output.endswith(b"\n"):
         raise ChildFailure()
     group = str(pid).encode("ascii")
@@ -431,11 +496,11 @@ def group_has_live_descendants(pid, deadline, *, interruptible=True):
     return live
 
 
-def stop_child_group(child):
-    deadline = time.monotonic() + CLEANUP_TIMEOUT
+def stop_child_group(child, settings):
+    deadline = time.monotonic() + settings.cleanup_timeout
     while True:
         terminal_before_snapshot = observe_child_exit(child) is not None
-        descendants = group_has_live_descendants(child.pid, deadline, interruptible=False)
+        descendants = group_has_live_descendants(child.pid, deadline, settings, interruptible=False)
         terminal = observe_child_exit(child) is not None
         if terminal_before_snapshot and terminal and not descendants:
             child.wait()
@@ -447,7 +512,7 @@ def stop_child_group(child):
         # The leader is still owned, but the live members may exit during signal delivery.
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, signal.SIGKILL)
-        time.sleep(min(remaining(deadline, interruptible=False), CHILD_POLL_INTERVAL))
+        time.sleep(min(remaining(deadline, interruptible=False), settings.child_poll_interval))
 
 
 def close_stream(watcher, stream):
@@ -462,10 +527,10 @@ def close_child_streams(child):
                 stream.close()
 
 
-def child_pipes(child, payload, stdout_limit, deadline, *, interruptible=True):
+def child_pipes(child, payload, stdout_limit, deadline, settings, *, interruptible=True):
     written = 0
     received = {"stdout": 0, "stderr": 0}
-    limits = {"stdout": stdout_limit or MAX_DIAGNOSTIC_BYTES, "stderr": MAX_DIAGNOSTIC_BYTES}
+    limits = {"stdout": stdout_limit or settings.max_diagnostic_bytes, "stderr": settings.max_diagnostic_bytes}
     result = bytearray()
     with selectors.DefaultSelector() as watcher:
         for name in received:
@@ -477,11 +542,12 @@ def child_pipes(child, payload, stdout_limit, deadline, *, interruptible=True):
             watcher.register(child.stdin, selectors.EVENT_WRITE, "stdin")
 
         while watcher.get_map():
-            for key, _ in watcher.select(min(remaining(deadline, interruptible=interruptible), 0.25)):
+            wait = min(remaining(deadline, interruptible=interruptible), settings.select_interval)
+            for key, _ in watcher.select(wait):
                 stream, name = key.fileobj, key.data
                 if name == "stdin":
                     try:
-                        written += os.write(key.fd, payload[written:written + CHUNK_BYTES])
+                        written += os.write(key.fd, payload[written:written + settings.chunk_bytes])
                     except BlockingIOError:
                         continue
                     except BrokenPipeError:
@@ -493,7 +559,7 @@ def child_pipes(child, payload, stdout_limit, deadline, *, interruptible=True):
 
                 available = limits[name] - received[name]
                 try:
-                    block = os.read(key.fd, min(CHUNK_BYTES, available + 1))
+                    block = os.read(key.fd, min(settings.chunk_bytes, available + 1))
                 except BlockingIOError:
                     continue
                 if not block:
@@ -507,7 +573,7 @@ def child_pipes(child, payload, stdout_limit, deadline, *, interruptible=True):
     return written, bytes(result)
 
 
-def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
+def bounded_child(command, env, timeout, settings, *, payload=b"", stdout_limit=0):
     global unresolved_child
     if unresolved_child is not None:
         raise ChildCleanupUnresolved()
@@ -518,6 +584,8 @@ def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
         raise ChildFailure()
     # Reinstall the default with fresh sigaction flags, clearing any inherited SA_NOCLDWAIT.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    # The child leads a process group of its own, which stop_child_group drains, and stays in this process's
+    # session, which the supervisor drains once this process has exited.
     child = subprocess.Popen(
         command,
         env=env,
@@ -525,12 +593,12 @@ def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         bufsize=0,
-        start_new_session=True,
+        process_group=0,
     )
     try:
-        written, output = child_pipes(child, memoryview(payload), stdout_limit, deadline)
-        await_child_exit(child, deadline)
-        if group_has_live_descendants(child.pid, deadline):
+        written, output = child_pipes(child, memoryview(payload), stdout_limit, deadline, settings)
+        await_child_exit(child, deadline, settings)
+        if group_has_live_descendants(child.pid, deadline, settings):
             raise ChildFailure()
         remaining(deadline)
         status = child.wait()
@@ -542,7 +610,7 @@ def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
         try:
             if child.returncode is None:
                 try:
-                    stop_child_group(child)
+                    stop_child_group(child, settings)
                 except (ChildFailure, OSError, ValueError, subprocess.TimeoutExpired):
                     raise ChildCleanupUnresolved() from None
         finally:
@@ -551,7 +619,7 @@ def bounded_child(command, env, timeout, *, payload=b"", stdout_limit=0):
             close_child_streams(child)
 
 
-def native_inventory(root, root_fd, node):
+def native_inventory(root, root_fd, node, settings):
     node = Path(node).resolve(strict=True)
     helper = Path(__file__).resolve().with_name("release-app-localization-corpus.mjs")
     identity = os.fstat(root_fd)
@@ -559,17 +627,18 @@ def native_inventory(root, root_fd, node):
         [str(node), "--input-type=module", "--eval", NATIVE_WORKER, "--",
          str(helper), str(root), str(identity.st_dev), str(identity.st_ino)],
         {},
-        GENERATOR_TIMEOUT,
-        stdout_limit=MAX_MANIFEST_BYTES,
+        settings.generator_timeout,
+        settings,
+        stdout_limit=settings.max_manifest_bytes,
     )
     if status:
         raise ChildFailure()
-    return read_inventory(output)
+    return read_inventory(output, settings)
 
 
-def run_matcher(matcher, wire):
+def run_matcher(matcher, wire, settings):
     env = {REGISTRY_ENV: os.environ[REGISTRY_ENV]} if REGISTRY_ENV in os.environ else {}
-    status, _ = bounded_child([str(matcher), "scan-corpus"], env, MATCHER_TIMEOUT, payload=wire)
+    status, _ = bounded_child([str(matcher), *MATCHER_WORDS], env, settings.matcher_timeout, settings, payload=wire)
     return status
 
 
@@ -578,7 +647,9 @@ def fail(message):
     return 1
 
 
-def main(args, inventory):
+def main(args, inventory, settings=None):
+    if settings is None:
+        settings = default_settings()
     native = args[:1] == ["--native-localizations"]
     paths = args[1:] if native else args
     if len(paths) != (3 if native else 2) or not all(Path(arg).is_absolute() for arg in paths):
@@ -592,15 +663,15 @@ def main(args, inventory):
         matcher = Path(paths[1]).resolve(strict=True)
         if native:
             try:
-                files = native_inventory(root, root_fd, paths[2])
+                files = native_inventory(root, root_fd, paths[2], settings)
             except (ChildFailure, InvalidCorpus, OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
                 return fail(GENERATOR_ERROR)
         else:
-            files = read_inventory(read_manifest_input(inventory))
+            files = read_inventory(read_manifest_input(inventory, settings), settings)
         require_same_root(root, root_fd)
-        wire = corpus_wire(root_fd, files)
+        wire = corpus_wire(root_fd, files, settings)
         try:
-            status = run_matcher(matcher, wire)
+            status = run_matcher(matcher, wire, settings)
         except (ChildFailure, OSError, ValueError, subprocess.TimeoutExpired):
             return fail(MATCHER_ERROR)
         if status == 0:

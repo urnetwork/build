@@ -13,6 +13,10 @@ umask 022
 # APPLE_API_KEY
 # APPLE_API_ISSUER
 # GITHUB_API_KEY (release creation, artifact uploads and finalization)
+# UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE (the operator's private registry of
+#            staging-only identifiers, an absolute path; the release
+#            disclosure scan holds every generated app string to it and
+#            fails the release without it)
 # (optional) BUILD_OUT
 # The all-release IP refresh requires geoipupdate and these readable inputs:
 # GEOIP_CONF_FILE defaults to $WARP_HOME/vault/mm-geoip.yml (MaxMind YAML)
@@ -1013,6 +1017,33 @@ builder_message "generating app localizations from the shared store"
     npm ci --silent &&
     URNETWORK_ROOT="$BUILD_HOME" npm run gen)
 error_trap 'localizations codegen'
+
+# scan every app string the shared store generated for the production compute
+# policy's staging-only identifiers (sidecar DESIGN-COMPUTE §5.4's codenames,
+# D-TEEP-7: each release's strings are scanned). The scanner checks each
+# generated file against the store's own output, then hands each string to
+# server's sidecarctl compute policy scan-corpus, which holds it to the
+# operator's registry (UR_COMPUTE_POLICY_PRODUCTION_DENY_FILE) as production
+# policy signing does. The supervisor holds every process the scan starts until
+# none is left. No registry, a match or a scan it cannot finish fails the
+# release; the messages never repeat a string, an entry or the registry's path.
+# The matcher is built from this release's server and sidecar (server's go.mod
+# replaces sidecar with ../sidecar) before the module paths take their version,
+# and removed whether or not the scan passes.
+release_disclosure_scan () {
+    local matcher_dir scan_result
+    matcher_dir=$(mktemp -d "${TMPDIR:-/tmp}/release-disclosure-matcher.XXXXXXXX") || return $?
+    (cd "$BUILD_HOME/server/sidecarctl" &&
+        GOWORK=off GOFLAGS= CGO_ENABLED=0 go build -trimpath -o "$matcher_dir/sidecarctl" .) &&
+        python3 "$BUILD_HOME/all/release-disclosure-supervisor.py" scan --native-localizations \
+            "$BUILD_HOME" "$matcher_dir/sidecarctl" "$(command -v node)" < /dev/null
+    scan_result=$?
+    rm -rf -- "$matcher_dir"
+    return $scan_result
+}
+builder_message "scanning app localizations for staging-only identifiers"
+release_disclosure_scan
+error_trap 'release disclosure scan of app localizations'
 
 # Gradle and deployment guard planning both need the freshly selected Warpctl.
 # Compile this before candidate sites so existing infrastructure blockers fail

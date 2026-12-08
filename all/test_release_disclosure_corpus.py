@@ -1,4 +1,8 @@
-"""Neutral fixtures for the release disclosure corpus and its private children."""
+"""Neutral fixtures for the release disclosure corpus and its private children.
+
+The fixtures that start real processes run only under `release-disclosure-supervisor.py fixtures`, which holds every
+process they start and confirms that none outlives the run; anywhere else unittest skips them.
+"""
 
 import contextlib
 import hashlib
@@ -34,19 +38,33 @@ def records(wire):
     return [json.loads(line) for line in wire.splitlines()]
 
 
-def wire_from_root(root, entries):
+def wire_from_root(root, entries, settings=None):
     descriptor = corpus.open_corpus_root(root)
     try:
-        return corpus.corpus_wire(descriptor, entries)
+        return corpus.corpus_wire(descriptor, entries, settings or corpus.default_settings())
     finally:
         os.close(descriptor)
 
 
-def main_with_manifest(args, content):
+def main_with_manifest(args, content, settings=None):
     with tempfile.TemporaryFile() as manifest:
         manifest.write(content)
         manifest.seek(0)
-        return corpus.main(args, manifest)
+        return corpus.main(args, manifest, settings)
+
+
+def settings_with(**fields):
+    settings = corpus.default_settings()
+    for name, value in fields.items():
+        setattr(settings, name, value)
+    return settings
+
+
+# Set only by release-disclosure-supervisor.py's fixture run, which holds the processes these fixtures start.
+FIXTURES_ENV = "UR_RELEASE_DISCLOSURE_FIXTURES"
+isolated = unittest.skipUnless(
+    os.environ.get(FIXTURES_ENV) == "isolated", "starts real processes: run it with release-disclosure-supervisor.py fixtures"
+)
 
 
 class CorpusTests(unittest.TestCase):
@@ -108,16 +126,18 @@ class CorpusTests(unittest.TestCase):
         ]
         for manifest in cases:
             with self.subTest(manifest=manifest), self.assertRaises(corpus.InvalidCorpus):
-                corpus.read_inventory(manifest)
+                corpus.read_inventory(manifest, corpus.default_settings())
 
     def test_inventory_enforces_byte_and_entry_limits(self):
         manifest = inventory(file_entry("one", b"a", "text"), file_entry("two", b"b", "text"))
-        with patch.object(corpus, "MAX_MANIFEST_BYTES", len(manifest)):
-            self.assertEqual(len(corpus.read_inventory(manifest)), 2)
-            with self.assertRaises(corpus.InvalidCorpus):
-                corpus.read_inventory(manifest + b" ")
-        with patch.object(corpus, "MAX_FILES", 1), self.assertRaises(corpus.InvalidCorpus):
-            corpus.read_inventory(manifest)
+        settings = settings_with(max_manifest_bytes=len(manifest))
+        self.assertEqual(len(corpus.read_inventory(manifest, settings)), 2)
+        with self.assertRaises(corpus.InvalidCorpus):
+            corpus.read_inventory(manifest + b" ", settings)
+        with self.assertRaises(corpus.InvalidCorpus):
+            corpus.read_inventory(manifest, settings_with(max_files=1))
+        # each call's settings are its own
+        self.assertIsNot(corpus.default_settings(), corpus.default_settings())
 
     def test_manifest_pipe_accepts_exact_limit_only_after_eof(self):
         content = inventory(file_entry("example", b"Example", "text"))
@@ -125,8 +145,7 @@ class CorpusTests(unittest.TestCase):
         with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as producer:
             producer.write(content)
             producer.close()
-            with patch.object(corpus, "MAX_MANIFEST_BYTES", len(content)):
-                self.assertEqual(corpus.read_manifest_input(source), content)
+            self.assertEqual(corpus.read_manifest_input(source, settings_with(max_manifest_bytes=len(content))), content)
             self.assertTrue(os.get_blocking(source.fileno()))
 
     def test_manifest_pipe_deadline_covers_empty_partial_and_complete_input(self):
@@ -138,9 +157,9 @@ class CorpusTests(unittest.TestCase):
                 producer.write(content)
                 producer.flush()
                 output = io.StringIO()
-                with patch.object(corpus, "MANIFEST_TIMEOUT", 0.025), patch.object(corpus, "run_matcher") as matcher:
+                with patch.object(corpus, "run_matcher") as matcher:
                     with contextlib.redirect_stderr(output):
-                        self.assertEqual(corpus.main(args, source), 1)
+                        self.assertEqual(corpus.main(args, source, settings_with(manifest_timeout=0.025)), 1)
                     matcher.assert_not_called()
                 self.assertEqual(output.getvalue(), corpus.CORPUS_ERROR + "\n")
                 self.assertTrue(os.get_blocking(source.fileno()))
@@ -150,11 +169,11 @@ class CorpusTests(unittest.TestCase):
         with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as producer:
             producer.write(b"Example")
             producer.flush()
-            with patch.object(corpus, "MAX_MANIFEST_BYTES", 4), patch.object(corpus, "MANIFEST_TIMEOUT", 0.1):
-                with patch.object(corpus, "remaining", wraps=corpus.remaining) as timer:
-                    with self.assertRaises(corpus.InvalidCorpus):
-                        corpus.read_manifest_input(source)
-                    timer.assert_called_once()
+            settings = settings_with(max_manifest_bytes=4, manifest_timeout=0.1)
+            with patch.object(corpus, "remaining", wraps=corpus.remaining) as timer:
+                with self.assertRaises(corpus.InvalidCorpus):
+                    corpus.read_manifest_input(source, settings)
+                timer.assert_called_once()
 
     def test_manifest_wait_honors_an_interrupt(self):
         def interrupted_poll(_timeout):
@@ -167,7 +186,7 @@ class CorpusTests(unittest.TestCase):
                 corpus.selectors.PollSelector, "select", side_effect=interrupted_poll
             ) as poll:
                 with self.assertRaises(corpus.InvalidCorpus):
-                    corpus.read_manifest_input(source)
+                    corpus.read_manifest_input(source, corpus.default_settings())
                 poll.assert_called_once()
             self.assertTrue(os.get_blocking(source.fileno()))
 
@@ -188,11 +207,12 @@ class CorpusTests(unittest.TestCase):
             os.mkfifo(root / "pipe")
             root_fd = os.open(root, corpus.DIRECTORY_FLAGS)
             try:
+                limit = corpus.default_settings().max_file_bytes
                 for path in ("alias/messages.json", "messages.json"):
                     with self.assertRaises(OSError):
-                        corpus.read_corpus_file(root_fd, path, corpus.MAX_FILE_BYTES)
+                        corpus.read_corpus_file(root_fd, path, limit)
                 with self.assertRaises(corpus.InvalidCorpus):
-                    corpus.read_corpus_file(root_fd, "pipe", corpus.MAX_FILE_BYTES)
+                    corpus.read_corpus_file(root_fd, "pipe", limit)
             finally:
                 os.close(root_fd)
 
@@ -226,7 +246,7 @@ class CorpusTests(unittest.TestCase):
             manifest = inventory(file_entry(path, data, "text"))
             args = [str(root), str(Path(__file__).resolve())]
 
-            def replace_after_admission(source):
+            def replace_after_admission(source, _settings):
                 root.rename(root.with_name("original"))
                 root.mkdir()
                 (root / path).write_bytes(data)
@@ -256,15 +276,15 @@ class CorpusTests(unittest.TestCase):
             (root / "second").write_bytes(data)
             entries = [file_entry(path, data, "text") for path in ("first", "second")]
             for name, limit in [
-                ("MAX_FILE_BYTES", 0),
-                ("MAX_FILE_DECODED_BYTES", 5),
-                ("MAX_CORPUS_BYTES", 12),
-                ("MAX_WIRE_BYTES", 9),
+                ("max_file_bytes", 0),
+                ("max_file_decoded_bytes", 5),
+                ("max_corpus_bytes", 12),
+                ("max_wire_bytes", 9),
             ]:
-                with self.subTest(bound=name), patch.object(corpus, name, limit), self.assertRaises(corpus.InvalidCorpus):
-                    wire_from_root(root, entries)
-            with patch.object(corpus, "MAX_FILE_BYTES", 1), patch.object(corpus, "MAX_FILE_DECODED_BYTES", 7):
-                self.assertEqual(records(wire_from_root(root, entries)), ["first", "a", "second", "a"])
+                with self.subTest(bound=name), self.assertRaises(corpus.InvalidCorpus):
+                    wire_from_root(root, entries, settings_with(**{name: limit}))
+            settings = settings_with(max_file_bytes=1, max_file_decoded_bytes=7)
+            self.assertEqual(records(wire_from_root(root, entries, settings)), ["first", "a", "second", "a"])
 
     def test_status_and_parse_failures_are_fixed(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -299,6 +319,32 @@ class CorpusTests(unittest.TestCase):
                 self.assertEqual(main_with_manifest(args, manifest), 1)
             self.assertEqual(output.getvalue(), corpus.CORPUS_ERROR + "\n")
 
+    def test_matcher_is_sidecarctl_scan_corpus_with_the_registry_alone(self):
+        settings = corpus.default_settings()
+        environment = {corpus.REGISTRY_ENV: "/registry-path-fixture", "EXAMPLE_OTHER": "Example"}
+        with patch.dict(os.environ, environment), patch.object(corpus, "bounded_child", return_value=(65, b"")) as child:
+            self.assertEqual(corpus.run_matcher(Path("/matcher-fixture"), b'"Example"\n', settings), 65)
+        command, env, timeout, passed = child.call_args.args
+        self.assertEqual(command, ["/matcher-fixture", "compute", "policy", "scan-corpus"])
+        self.assertEqual(env, {corpus.REGISTRY_ENV: "/registry-path-fixture"})
+        self.assertEqual((timeout, passed), (settings.matcher_timeout, settings))
+        self.assertEqual(child.call_args.kwargs, {"payload": b'"Example"\n'})
+        with patch.dict(os.environ, {}, clear=True), patch.object(corpus, "bounded_child", return_value=(66, b"")) as child:
+            self.assertEqual(corpus.run_matcher(Path("/matcher-fixture"), b"", settings), 66)
+        self.assertEqual(child.call_args.args[1], {})
+
+    def test_children_lead_their_own_group_inside_the_scanners_session(self):
+        with (
+            patch.object(corpus.signal, "getsignal", return_value=corpus.signal.SIG_DFL),
+            patch.object(corpus.signal, "signal"),
+            patch.object(corpus.subprocess, "Popen", side_effect=OSError) as popen,
+        ):
+            with self.assertRaises(OSError):
+                corpus.bounded_child(["/matcher-fixture"], {}, 5, corpus.default_settings())
+        options = popen.call_args.kwargs
+        self.assertEqual(options["process_group"], 0)
+        self.assertNotIn("start_new_session", options)
+
     def test_stdin_and_path_resolution_errors_are_fixed(self):
         class BrokenInput:
             def fileno(self):
@@ -314,21 +360,24 @@ class CorpusTests(unittest.TestCase):
 
 
 class ChildTests(unittest.TestCase):
+    @isolated
     def test_child_output_limits_cover_both_streams(self):
         for descriptor in (1, 2):
             command = [sys.executable, "-c", f"import os; os.write({descriptor}, b'Example' * 16384)"]
-            with self.subTest(descriptor=descriptor), patch.object(corpus, "MAX_DIAGNOSTIC_BYTES", 32):
-                with self.assertRaises(corpus.ChildFailure):
-                    corpus.bounded_child(command, {}, 5)
+            with self.subTest(descriptor=descriptor), self.assertRaises(corpus.ChildFailure):
+                corpus.bounded_child(command, {}, 5, settings_with(max_diagnostic_bytes=32))
 
+    @isolated
     def test_timeout_bounds_a_child_that_never_reads(self):
         command = [sys.executable, "-c", "import time; time.sleep(30)"]
         with self.assertRaises(corpus.ChildFailure):
-            corpus.bounded_child(command, {}, 0.25, payload=b"Example" * (1024 * 1024))
+            corpus.bounded_child(command, {}, 0.25, corpus.default_settings(), payload=b"Example" * (1024 * 1024))
 
+    @isolated
     def test_incomplete_matcher_input_cannot_report_success(self):
         with self.assertRaises(corpus.ChildFailure):
-            corpus.bounded_child([sys.executable, "-c", "pass"], {}, 5, payload=b"Example" * (1024 * 1024))
+            corpus.bounded_child([sys.executable, "-c", "pass"], {}, 5, corpus.default_settings(),
+                                 payload=b"Example" * (1024 * 1024))
 
     def test_post_reap_deadline_and_incomplete_input_never_signal(self):
         for expired in (False, True):
@@ -353,7 +402,7 @@ class ChildTests(unittest.TestCase):
                     patch.object(corpus.os, "killpg") as signal_group,
                 ):
                     with self.assertRaises(corpus.ChildFailure):
-                        corpus.bounded_child([], {}, 5, payload=b"x")
+                        corpus.bounded_child([], {}, 5, corpus.default_settings(), payload=b"x")
                 child.wait.assert_called_once_with()
                 signal_group.assert_not_called()
 
@@ -362,7 +411,7 @@ class ChildTests(unittest.TestCase):
         group_events = []
         observations = iter((True, True, True, False))
 
-        def inspect_group(pid, _deadline, **_):
+        def inspect_group(pid, _deadline, _settings, **_):
             self.assertEqual(pid, child.pid)
             self.assertIsNone(child.returncode)
             group_events.append("inspect")
@@ -388,7 +437,7 @@ class ChildTests(unittest.TestCase):
             patch.object(corpus.time, "sleep"),
         ):
             with self.assertRaises(corpus.ChildFailure):
-                corpus.bounded_child([], {}, 5)
+                corpus.bounded_child([], {}, 5, corpus.default_settings())
         self.assertEqual(group_events, ["inspect", "inspect", "signal", "inspect", "signal", "inspect", "reap"])
 
     def test_terminal_group_leader_and_zombies_are_drained_without_signals(self):
@@ -398,7 +447,7 @@ class ChildTests(unittest.TestCase):
             patch.object(corpus, "process_snapshot", return_value=b"321 321 Zs\n654 321 Z+\n987 987 R\n"),
             patch.object(corpus.os, "killpg") as signal_group,
         ):
-            corpus.stop_child_group(child)
+            corpus.stop_child_group(child, corpus.default_settings())
         child.wait.assert_called_once_with()
         signal_group.assert_not_called()
 
@@ -424,7 +473,7 @@ class ChildTests(unittest.TestCase):
             patch.object(corpus.time, "monotonic", return_value=0),
             patch.object(corpus.time, "sleep"),
         ):
-            corpus.stop_child_group(child)
+            corpus.stop_child_group(child, corpus.default_settings())
         self.assertEqual(probe.call_count, 3)
         signal_group.assert_called_once_with(child.pid, corpus.signal.SIGKILL)
         child.wait.assert_called_once_with()
@@ -433,11 +482,12 @@ class ChildTests(unittest.TestCase):
         for failure in ("lost ownership", "failed probe", "missing anchor", "deadline"):
             with self.subTest(failure=failure), patch.object(corpus, "unresolved_child", None):
                 child = Mock(pid=321, returncode=None, stdin=None, stdout=None, stderr=None)
+                settings = corpus.default_settings()
                 now = 0
 
                 def elapse(_):
                     nonlocal now
-                    now = corpus.CLEANUP_TIMEOUT
+                    now = settings.cleanup_timeout
 
                 def process_snapshot(*_, **_options):
                     if failure == "failed probe":
@@ -457,10 +507,10 @@ class ChildTests(unittest.TestCase):
                     patch.object(corpus.os, "killpg") as signal_group,
                 ):
                     with self.assertRaises(corpus.ChildCleanupUnresolved):
-                        corpus.bounded_child([], {}, 5)
+                        corpus.bounded_child([], {}, 5, settings)
                     self.assertIs(corpus.unresolved_child, child)
                     with self.assertRaises(corpus.ChildCleanupUnresolved):
-                        corpus.bounded_child([], {}, 5)
+                        corpus.bounded_child([], {}, 5, settings)
                 popen.assert_called_once()
                 child.wait.assert_not_called()
                 if failure == "deadline":
@@ -470,16 +520,17 @@ class ChildTests(unittest.TestCase):
 
     def test_process_snapshot_capture_is_bounded(self):
         snapshot = Mock(returncode=None, stdin=None, stdout=None, stderr=None)
+        settings = corpus.default_settings()
         with (
             patch.object(corpus.subprocess, "Popen", return_value=snapshot),
             patch.object(corpus, "child_pipes", side_effect=corpus.ChildFailure) as capture,
             patch.object(corpus.time, "monotonic", return_value=0),
         ):
             with self.assertRaises(corpus.ChildFailure):
-                corpus.process_snapshot(2, interruptible=False)
-        capture.assert_called_once_with(snapshot, b"", corpus.MAX_PROCESS_SNAPSHOT_BYTES, 2, interruptible=False)
+                corpus.process_snapshot(2, settings, interruptible=False)
+        capture.assert_called_once_with(snapshot, b"", settings.max_process_snapshot_bytes, 2, settings, interruptible=False)
         snapshot.kill.assert_called_once_with()
-        snapshot.wait.assert_called_once_with(timeout=corpus.CLEANUP_TIMEOUT)
+        snapshot.wait.assert_called_once_with(timeout=settings.cleanup_timeout)
 
     def test_sigchld_ownership_is_required_before_spawning(self):
         with (
@@ -488,7 +539,7 @@ class ChildTests(unittest.TestCase):
             patch.object(corpus.subprocess, "Popen") as popen,
         ):
             with self.assertRaises(corpus.ChildFailure):
-                corpus.bounded_child([], {}, 5)
+                corpus.bounded_child([], {}, 5, corpus.default_settings())
             popen.assert_not_called()
             reset.assert_not_called()
 
@@ -499,14 +550,17 @@ class ChildTests(unittest.TestCase):
             handler.return_value = corpus.signal.SIG_DFL
             popen.side_effect = check_spawn
             with self.assertRaises(OSError):
-                corpus.bounded_child([], {}, 5)
+                corpus.bounded_child([], {}, 5, corpus.default_settings())
 
+    @isolated
     def test_child_result_and_diagnostics_are_separate(self):
         command = [sys.executable, "-c", "import os; os.write(1, b'result'); os.write(2, b'Example')"]
-        self.assertEqual(corpus.bounded_child(command, {}, 5, stdout_limit=6), (0, b"result"))
+        settings = corpus.default_settings()
+        self.assertEqual(corpus.bounded_child(command, {}, 5, settings, stdout_limit=6), (0, b"result"))
         with self.assertRaises(corpus.ChildFailure):
-            corpus.bounded_child(command, {}, 5, stdout_limit=5)
+            corpus.bounded_child(command, {}, 5, settings, stdout_limit=5)
 
+    @isolated
     def test_native_worker_hides_a_noisy_generator_forced_exit(self):
         node = shutil.which("node")
         self.assertIsNotNone(node, "The source fixture requires the release host's Node")
