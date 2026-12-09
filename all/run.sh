@@ -43,6 +43,15 @@ umask 022
 #            pauses the ARIN refresh for this release while GeoLite2 still
 #            refreshes; the release message says so. Unset, the copy is not
 #            gated and the release message says so.
+# The supply gate (ip-databases.zsh, arin_supply_gate) holds a new ARIN
+#            database, publishing nothing and failing the build, when it adds
+#            more than 5% to the risky address space in force or takes more
+#            than 5% from the quality-verified space (arindbctl
+#            supply-change). (optional, one rerun) ARIN_SUPPLY_GATE_ACCEPT=
+#            <build epoch>:<percent>, as the held message suggests, ships it
+#            anyway while the database in force is the one built at <build
+#            epoch> and the change is at most <percent>; the release message
+#            records it.
 # (optional) SLACK_WEBHOOK
 # (optional) WARP_SKIP_DEPLOY set to skip deployment
 # (optional) BUILD_URIO_CHANGELOG=0 turns off the changelog generated from
