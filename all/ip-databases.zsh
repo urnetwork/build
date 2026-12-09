@@ -8,6 +8,86 @@
 # releases from 11-13 to 11-27) or none ran (11-22 to 11-27), and the served
 # database aged past five days.
 
+# The supply gate (2026-12-09). Risk removes a provider from every bucket and
+# always follows the latest ARIN database, so the canary cannot fall back from
+# a build that marks providers' addresses risky: only a corrected release
+# repairs it, after the supply is gone. On 2026-11-29 a build that pinned the
+# Spamhaus DROP lists hid about 55% of the online pool for over ten hours. The
+# gate measures every new build against the database in force, before
+# anything is published, with the selected Server's arindbctl supply-change:
+# the share of the risky address space in force that the new build adds, and
+# of the quality-verified space it takes away, in IPv4 and in IPv6. Raw
+# provider addresses are never stored, so the measure is address space, not
+# providers. When the largest of the four shares is above the limit
+# (max_change below), nothing is published, the release message says what
+# changed and the build fails.
+#
+# The limit is 5%, set from history: supply-change over the 41 consecutive
+# published builds from 2026-10-18 to 2026-12-09 found
+# - at most 0.2% for an ordinary build;
+# - 1.34% (risk, IPv4) for the first build after an 18-day gap in refreshes
+#   (2026-11-14), and 0.79% and 0.68% (risk, IPv4 and IPv6) for the 2026-12-03
+#   build that pinned the relay egress geofeeds again;
+# - 19.68% (IPv4) and 28.95% (IPv6) for the 2026-11-29 build, which removed
+#   about 55% of the online pool.
+# 5% is about 3.7 times the largest ordinary change and about a quarter of the
+# 2026-11-29 IPv4 change. Address space and providers do not move together:
+# the 2026-11-22 build's 0.21% took about 1-4% of the online pool out in the
+# canary (urnetwork_stats_arindb_loss_ratio), so the canary's
+# ArinDbRiskSupplyLoss stays the measure of providers, after deployment.
+#
+# ARIN_SUPPLY_GATE_ACCEPT=<build epoch>:<percent>, set for one rerun, ships a
+# held build anyway: it applies only while the database in force is the one
+# built at <build epoch> (the held message names it), and only to a change of
+# at most <percent>. Once the accepted build is published it is the database
+# in force, so the value can accept nothing later. Each acceptance is
+# announced and recorded in the release message.
+arin_supply_gate () {
+    local arindbctl="$1" database="$2" config_root="$3" report="$4"
+    # the limit, from the history above; not a setting
+    local max_change=0.05
+    local limit_percent
+    limit_percent="$(jq -nr --argjson limit "$max_change" '$limit * 100')%" || return $?
+    ARIN_SUPPLY_GATE_NOTE=''
+    if ! "$arindbctl" supply-change \
+            --database "$database" \
+            --previous-config "$config_root" \
+            --previous-env "$BUILD_ENV" > "$report"; then
+        builder_message "error: ARIN supply gate: arindbctl supply-change could not measure \`${EXTERNAL_WARP_VERSION}\` against the database in force (errors above), so nothing is published. The held build is $database."
+        return 1
+    fi
+    local change='' percent='' largest='' summary='' previous_epoch='' previous_path=''
+    if ! change=$(jq -er '.change | numbers' "$report") ||
+            ! percent=$(jq -er '.change * 10000 | round / 100' "$report") ||
+            ! largest=$(jq -er '.largest | strings' "$report") ||
+            ! summary=$(jq -er '.summary | strings' "$report") ||
+            ! previous_epoch=$(jq -r '.previous.build_epoch // empty' "$report") ||
+            ! previous_path=$(jq -r '.previous.path // empty' "$report"); then
+        builder_message "error: ARIN supply gate: unreadable supply-change report $report for \`${EXTERNAL_WARP_VERSION}\`, so nothing is published. The held build is $database."
+        return 1
+    fi
+    if jq -e --argjson limit "$max_change" '.change <= $limit' "$report" > /dev/null; then
+        ARIN_SUPPLY_GATE_NOTE="; supply gate: largest change ${percent}% (${largest}), limit ${limit_percent}"
+        return 0
+    fi
+    local accept="${ARIN_SUPPLY_GATE_ACCEPT:-}"
+    if [[ -n "$accept" && "$accept" =~ '^([0-9]+):([0-9]+([.][0-9]+)?)$' ]] &&
+            [[ -n "$previous_epoch" && "${match[1]}" = "$previous_epoch" ]] &&
+            jq -e --argjson accepted "${match[2]}" '.change * 100 <= $accepted' "$report" > /dev/null; then
+        ARIN_SUPPLY_GATE_NOTE="; supply gate: largest change ${percent}% (${largest}), above the ${limit_percent} limit, accepted by ARIN_SUPPLY_GATE_ACCEPT=${accept}"
+        builder_message "warning: ARIN supply gate: ARIN_SUPPLY_GATE_ACCEPT=${accept} ships \`${EXTERNAL_WARP_VERSION}\` although its largest change against the database in force (built at ${previous_epoch}, ${previous_path}) is ${percent}% (${largest}), above the ${limit_percent} limit: ${summary}"
+        return 0
+    fi
+    local accept_note=''
+    if [[ -n "$accept" ]]; then
+        accept_note=" ARIN_SUPPLY_GATE_ACCEPT=${accept} does not accept it: it must name the database in force, built at ${previous_epoch}, and a change of at least ${percent}%."
+    fi
+    local suggested
+    suggested=$(jq -r '.change * 100 | ceil + 1' "$report") || suggested=''
+    builder_message "error: ARIN supply gate held \`${EXTERNAL_WARP_VERSION}\`: its largest change against the database in force is ${percent}% (${largest}), above the ${limit_percent} limit, so nothing is published and the build stops. ${summary}. Inspect the newly risky sources named here, the held build $database and its report $report against the database in force $previous_path (built at ${previous_epoch}), and the feeds and rules changed since (server arindbctl, config ${BUILD_ENV}/arindb.yml).${accept_note} To ship it anyway, rerun once with ARIN_SUPPLY_GATE_ACCEPT=${previous_epoch}:${suggested}."
+    return 1
+}
+
 # Generate both databases from the selected versioned Server before packaging
 # config. Ordinary local builds may keep using their existing cache; this is
 # the explicit all-release refresh workflow, not a service startup gate.
@@ -137,6 +217,10 @@ refresh_ip_databases () {
         "${update_args[@]}" \
         --output "$ipdb_work/bundle" \
         --timeout 2h || return $?
+    # The supply gate (arin_supply_gate): a build that changes too much of the
+    # address space the database in force classifies is never published.
+    arin_supply_gate "$ipdb_work/arindbctl" "$ipdb_work/bundle/arindb/arin.mmdb" \
+        "$config_root" "$ipdb_work/supply-change.json" || return $?
     if [ -e "$geoip_target" ] || [ -L "$geoip_target" ] || [ -e "$arin_target" ] || [ -L "$arin_target" ]; then
         print -u2 -- "IP refresh version appeared during generation; nothing published"
         return 1
@@ -172,8 +256,8 @@ refresh_ip_databases () {
     mkdir -- "$ipdb_checkpoint" || return $?
     cp -R -- "$geoip_target" "$ipdb_checkpoint/mmdb" || return $?
     cp -R -- "$arin_target" "$ipdb_checkpoint/arindb" || return $?
-    print -r -- "${update_summary:-no update summary}${copy_note}" > "$ipdb_checkpoint/summary.txt" || return $?
-    builder_message "GeoLite2 and ARIN databases refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${update_summary:-no update summary}${copy_note}"
+    print -r -- "${update_summary:-no update summary}${copy_note}${ARIN_SUPPLY_GATE_NOTE}" > "$ipdb_checkpoint/summary.txt" || return $?
+    builder_message "GeoLite2 and ARIN databases refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${update_summary:-no update summary}${copy_note}${ARIN_SUPPLY_GATE_NOTE}"
 }
 
 # A scheduled IP-database-only run. It refreshes and publishes both databases

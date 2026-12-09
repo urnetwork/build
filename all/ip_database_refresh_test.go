@@ -27,6 +27,11 @@ func ipDatabaseRefreshFixture(t *testing.T, fail bool, env ...string) (string, s
 	}
 	fake := filepath.Join(dir, "fake-arindbctl")
 	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+if [ "$1" = supply-change ]; then
+  printf '%s\n' "$@" > "$IP_DATABASE_TEST_ARGS.supply"
+  printf '%s\n' "$IP_DATABASE_TEST_SUPPLY"
+  exit "${IP_DATABASE_TEST_SUPPLY_STATUS:-0}"
+fi
 if [ "$1" = canary-baseline ]; then
   printf '%s\n' "$@" > "$IP_DATABASE_TEST_ARGS.baseline"
   printf '%s\n' "${IP_DATABASE_TEST_BASELINE-copy}"
@@ -94,13 +99,16 @@ git() {
 git_push_generated_paths() { print -r -- push >> "$IP_DATABASE_TEST_EVENTS"; }
 builder_message() { print -r -- "message:$*" >> "$IP_DATABASE_TEST_EVENTS"; }
 eval "$1"
+eval "$2"
 refresh_ip_databases
 `
-	command := exec.Command("zsh", "-f", "-c", harness, "ip-database-test", runFunction(t, "refresh_ip_databases"))
+	command := exec.Command("zsh", "-f", "-c", harness, "ip-database-test", runFunction(t, "refresh_ip_databases"), runFunction(t, "arin_supply_gate"))
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "BUILD_HOME=" + buildHome, "WARP_HOME=" + warpHome, "BUILD_ENV=main", "GO_MOD_SUFFIX=/v2026", "WARP_VERSION=1.2.3+4", "EXTERNAL_WARP_VERSION=1.2.3-4", "IP_DATABASE_TEST_BINARY=" + fake, "IP_DATABASE_TEST_ARGS=" + filepath.Join(dir, "args"), "IP_DATABASE_TEST_EVENTS=" + filepath.Join(dir, "events"), "IP_DATABASE_TEST_FAIL=no"}
 	if fail {
 		command.Env[len(command.Env)-1] = "IP_DATABASE_TEST_FAIL=yes"
 	}
+	// ordinary churn unless a test names another supply-change report
+	command.Env = append(command.Env, "IP_DATABASE_TEST_SUPPLY="+testSupplyChangeReport(0.005))
 	command.Env = append(command.Env, env...)
 	return dir, warpHome, command
 }
