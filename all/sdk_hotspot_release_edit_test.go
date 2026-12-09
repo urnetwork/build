@@ -99,7 +99,7 @@ func readFixtureFile(t *testing.T, path string) string {
 func TestSdkReleaseRequiresTheTaggedProxyForTheHotspotProxy(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureFiles(t, root, map[string]string{
-		"go.mod": "module github.com/urnetwork/sdk\n\ngo 1.27.4\n\n" +
+		"go.mod": "module github.com/urnetwork/sdk\n\ngo 1.27.5\n\n" +
 			"require (\n\tgithub.com/urnetwork/connect v0.0.0\n\tgithub.com/urnetwork/proxy v0.0.0\n\tgithub.com/urnetwork/userwireguard v0.0.0 // indirect\n)\n\n" +
 			"replace github.com/urnetwork/connect => ../connect\n\n" +
 			"replace github.com/urnetwork/proxy => ../proxy\n\n" +
@@ -145,7 +145,7 @@ func TestSdkReleaseRequiresTheTaggedProxyForTheHotspotProxy(t *testing.T) {
 func TestSdkBuildReleaseRequiresTheTaggedProxyForTheAndroidBind(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureFiles(t, root, map[string]string{
-		"go.mod": "module github.com/urnetwork/sdk/build\n\ngo 1.27.4\n\n" +
+		"go.mod": "module github.com/urnetwork/sdk/build\n\ngo 1.27.5\n\n" +
 			"require github.com/urnetwork/sdk v0.0.0\n\n" +
 			"require (\n\tgithub.com/urnetwork/connect v0.0.0 // indirect\n\tgithub.com/urnetwork/proxy v0.0.0 // indirect\n\tgithub.com/urnetwork/userwireguard v0.0.0 // indirect\n)\n\n" +
 			"replace github.com/urnetwork/sdk => ..\n\n" +
@@ -179,7 +179,7 @@ func TestSdkBuildReleaseRequiresTheTaggedProxyForTheAndroidBind(t *testing.T) {
 func TestSdkCgoReleaseRequiresTheTaggedProxyForTheDesktopHotspotProxy(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureFiles(t, root, map[string]string{
-		"go.mod": "module github.com/urnetwork/sdk/cgo\n\ngo 1.27.4\n\n" +
+		"go.mod": "module github.com/urnetwork/sdk/cgo\n\ngo 1.27.5\n\n" +
 			"require github.com/urnetwork/sdk v0.0.0\n\n" +
 			"require (\n\tgithub.com/urnetwork/connect v0.0.0\n\tgithub.com/urnetwork/proxy v0.0.0 // indirect\n\tgithub.com/urnetwork/userwireguard v0.0.0 // indirect\n)\n\n" +
 			"replace github.com/urnetwork/sdk => ..\n\n" +

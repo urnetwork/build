@@ -34,11 +34,11 @@ func TestSdkReleaseVersionsTheGobindTemplateImport(t *testing.T) {
 	root := t.TempDir()
 	template := filepath.Join("build", "cmd", "gobind", "callback_exception_android.go.txt")
 	writeFixtureFiles(t, root, map[string]string{
-		"go.mod": "module github.com/urnetwork/sdk\n\ngo 1.27.4\n\n" +
+		"go.mod": "module github.com/urnetwork/sdk\n\ngo 1.27.5\n\n" +
 			"require github.com/urnetwork/glog v0.0.0\n\n" +
 			"replace github.com/urnetwork/glog => ../glog\n",
 		"sdk.go": "package sdk\n\nimport \"github.com/urnetwork/glog\"\n\nvar _ = glog.Infof\n",
-		"build/go.mod": "module github.com/urnetwork/sdk/build\n\ngo 1.27.4\n\n" +
+		"build/go.mod": "module github.com/urnetwork/sdk/build\n\ngo 1.27.5\n\n" +
 			"require github.com/urnetwork/sdk v0.0.0\n\n" +
 			"require github.com/urnetwork/glog v0.0.0 // indirect\n\n" +
 			"replace github.com/urnetwork/sdk => ..\n\n" +
