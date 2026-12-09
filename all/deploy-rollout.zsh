@@ -374,11 +374,17 @@ warp_rollout() {
     # mmm goes first in every wave. The load balancer routes the mmm sites'
     # hostnames to mmm (vault services.yml v26), so each wave starts mmm's
     # blocks before it brings any lb onto that routing (mmm/mmm/PLAN.md).
-    staged_services=(mmm lb taskworker api connect web app mcp)
-    # Gossip has no status route, while Proxy intentionally bypasses the load
-    # balancer. Without --only-older, a cumulative rollout would retag and
-    # restart already selected unobservable blocks in every later wave.
-    single_pass_services=(gossip proxy)
+    # Proxy closes every wave (2026-12-09): restarting all of its blocks in
+    # one pass made their clients reconnect at once and slowed the api, so a
+    # quarter of them restarts per wave, with the wave's sample, stage wait
+    # and the next wave's other promotions before the next quarter. Like lb,
+    # proxy cannot use --only-older, so each later wave selects the blocks the
+    # earlier waves promoted again: that rewrites their deployment selectors
+    # to the same version and retags them, and a block's worker restarts it
+    # only when its selector's version changes, so each block restarts once.
+    staged_services=(mmm lb taskworker api connect web app mcp proxy)
+    # Gossip has no status route and stays a single pass at 100%.
+    single_pass_services=(gossip)
 
     warp_rollout_sample 0 || return $?
 

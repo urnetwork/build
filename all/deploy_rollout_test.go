@@ -347,8 +347,8 @@ const (
 )
 
 // Assert the complete cumulative rollout order, zero convergence timeout on
-// every deploy, every only-older boundary, and the single pass for services
-// whose running versions cannot be sampled.
+// every deploy, every only-older boundary, proxy in every wave, and the single
+// pass for gossip.
 func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing.T) {
 	result := runRollout(t)
 	if result.exitCode != 0 {
@@ -369,11 +369,12 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 		deployEvent("grafana", 100, true),
 		deployMessage("grafana", 100, true),
 	}
-	// mmm leads every wave, so no lb routes the mmm sites before mmm runs.
-	services := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp"}
+	// mmm leads every wave, so no lb routes the mmm sites before mmm runs,
+	// and proxy closes every wave.
+	services := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "proxy"}
 	for _, percent := range []int{25, 50, 75, 100} {
 		for _, service := range services {
-			onlyOlder := service != "lb"
+			onlyOlder := service != "lb" && service != "proxy"
 			expected = append(
 				expected,
 				gateRpcEvent,
@@ -383,15 +384,13 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 			)
 		}
 		if percent == 100 {
-			for _, service := range []string{"gossip", "proxy"} {
-				expected = append(
-					expected,
-					gateRpcEvent,
-					gateGrafanaEvent,
-					deployEvent(service, 100, false),
-					deployMessage(service, 100, false),
-				)
-			}
+			expected = append(
+				expected,
+				gateRpcEvent,
+				gateGrafanaEvent,
+				deployEvent("gossip", 100, false),
+				deployMessage("gossip", 100, false),
+			)
 		}
 		sampleIndex := percent/25 + 1
 		expected = append(
@@ -424,6 +423,7 @@ func TestRolloutDeployFailureStopsImmediately(t *testing.T) {
 		{service: "config-updater", percent: 100, exitCode: 37},
 		{service: "mmm", percent: 25, exitCode: 43},
 		{service: "lb", percent: 50, exitCode: 38},
+		{service: "proxy", percent: 25, exitCode: 44},
 		{service: "proxy", percent: 100, exitCode: 39},
 		{service: "gossip", percent: 100, exitCode: 40},
 	}
@@ -460,6 +460,67 @@ func TestRolloutDeployFailureStopsImmediately(t *testing.T) {
 				result.events,
 			)
 		}
+	}
+}
+
+// Proxy rolls in the cumulative 25/50/75/100% waves (owner, 2026-12-09):
+// restarting every proxy block in one pass made their clients reconnect
+// together and slowed the api. Each wave promotes proxy last, behind the
+// validator-idle gate, and the wave's sample and stage wait separate it from
+// the next proxy wave. Gossip stays one pass at 100%.
+func TestRolloutStagesProxyWithStageWaitsBetweenWaves(t *testing.T) {
+	result := runRollout(t)
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	proxyAt := []int{}
+	gossipAt := []int{}
+	for index, event := range result.events {
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tproxy\t") {
+			proxyAt = append(proxyAt, index)
+		}
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tgossip\t") {
+			gossipAt = append(gossipAt, index)
+		}
+	}
+	percents := []int{25, 50, 75, 100}
+	if len(proxyAt) != len(percents) {
+		t.Fatalf("proxy promotions = %d, want one per wave at %v; events:\n%s", len(proxyAt), percents, strings.Join(result.events, "\n"))
+	}
+	for wave, index := range proxyAt {
+		percent := percents[wave]
+		if result.events[index] != deployEvent("proxy", percent, false) {
+			t.Fatalf("proxy wave %d = %q, want %q", wave+1, result.events[index], deployEvent("proxy", percent, false))
+		}
+		if index < 2 || result.events[index-2] != gateRpcEvent || result.events[index-1] != gateGrafanaEvent {
+			t.Fatalf("proxy %d%% promoted without the validator-idle gate", percent)
+		}
+		var after []string
+		if percent < 100 {
+			// proxy closes its wave: the wave's sample and stage wait follow
+			after = []string{
+				deployMessage("proxy", percent, false),
+				"warpctl\tls\tversions\tmain\t--sample",
+				fmt.Sprintf("message\tmain[%d%%] services: ```sample-%d```", percent, percent/25+1),
+				"sleep\t60",
+			}
+		} else {
+			after = []string{
+				deployMessage("proxy", 100, false),
+				gateRpcEvent,
+				gateGrafanaEvent,
+				deployEvent("gossip", 100, false),
+				deployMessage("gossip", 100, false),
+				"warpctl\tls\tversions\tmain\t--sample",
+			}
+		}
+		end := index + 1 + len(after)
+		if end > len(result.events) || strings.Join(result.events[index+1:end], "\n") != strings.Join(after, "\n") {
+			t.Fatalf("after proxy %d%%:\n%s\nwant:\n%s", percent, strings.Join(result.events[index+1:min(end, len(result.events))], "\n"), strings.Join(after, "\n"))
+		}
+	}
+	if len(gossipAt) != 1 || result.events[gossipAt[0]] != deployEvent("gossip", 100, false) || gossipAt[0] < proxyAt[len(proxyAt)-1] {
+		t.Fatalf("gossip promotions at %v, want one at 100%% after proxy's last wave", gossipAt)
 	}
 }
 
