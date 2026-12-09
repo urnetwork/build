@@ -52,7 +52,7 @@ elif name=="git":
         event("FORBIDDEN-GIT:"+" ".join(args)); sys.exit(91)
     os.execv("REALGIT",["REALGIT",*args])
 elif name=="go":
-    if args==["version"]: print("go version go1.27.4 darwin/arm64")
+    if args==["version"]: print("go version go1.27.5 darwin/arm64")
     # Probe genuine effective Go settings, including the three private-module
     # prefixes. Constant fake values previously hid a real resume-order bug.
     elif args[:2]==["env","-json"]: os.execv("REALGO",["REALGO",*args])
