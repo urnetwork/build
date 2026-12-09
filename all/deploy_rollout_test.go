@@ -3,6 +3,7 @@
 package allbuild
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -34,6 +35,16 @@ if [[ "${FAKE_VAULT:-present}" = present ]]; then
     print -r -- "grafana:
   admin_password: '$FAKE_PASSWORD'" > "$fake_home/vault/main/grafana.yml"
 fi
+# This release's image receipts, as release_image_receipt stores them: the
+# rollout pins each image to its receipt's SHA-256 (rolloutImageDigest).
+# FAKE_MISSING_RECEIPT names a service whose image the release did not record.
+receipts="$fake_home/.release-checkpoints/2026.9.3-1036806790"
+mkdir -p "$receipts"
+for receipt_service in config-updater grafana mmm lb taskworker api connect web app mcp proxy gossip; do
+    [[ "$receipt_service" = "${FAKE_MISSING_RECEIPT:-}" ]] && continue
+    printf '{"fixture":"image index of %s"}' "$receipt_service" > "$receipts/image-$receipt_service.json"
+done
+
 clock_file="$fake_home/clock"
 rpc_count_file="$fake_home/rpc-count"
 grafana_count_file="$fake_home/grafana-count"
@@ -307,8 +318,21 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 	return rolloutResult{exitCode: exitCode, events: events, output: string(output)}
 }
 
-// Format the fake process boundary exactly as the shell harness records it.
+// The digest the rollout pins service's image to: the SHA-256 of the receipt
+// the harness writes for it.
+func rolloutImageDigest(service string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fmt.Sprintf(`{"fixture":"image index of %s"}`, service))))
+}
+
+// Format the fake process boundary exactly as the shell harness records it,
+// pinned to the image's recorded digest.
 func deployEvent(service string, percent int, onlyOlder bool) string {
+	return deployEventUnpinned(service, percent, onlyOlder) + "\t--image-digest=" + rolloutImageDigest(service)
+}
+
+// deployEvent without a digest: only the future-image preflight, which runs
+// before the images exist, pins none.
+func deployEventUnpinned(service string, percent int, onlyOlder bool) string {
 	event := fmt.Sprintf(
 		"warpctl\tdeploy\tmain\t%s\t2026.9.3+1036806790\t--percent=%d\t--timeout\t0",
 		service,
@@ -321,6 +345,18 @@ func deployEvent(service string, percent int, onlyOlder bool) string {
 		event += "\t--initialize-unset"
 	}
 	return event
+}
+
+// The rollout's first message, as the harness records it: one line per
+// service image with the digest the rollout pins it to.
+func rolloutDigestsMessageEvents() []string {
+	services := []string{"config-updater", "grafana", "mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "proxy", "gossip"}
+	lines := []string{}
+	for _, service := range services {
+		lines = append(lines, service+" "+rolloutImageDigest(service))
+	}
+	message := "message\tmain `2026.9.3-1036806790` image digests (warpctl deploy --image-digest): ```" + strings.Join(lines, "\n") + "```"
+	return strings.Split(message, "\n")
 }
 
 // Format the success boundary paired with one successful deploy invocation.
@@ -357,8 +393,8 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 
 	// Every promotion but config-updater's first reads the validator-idle
 	// gate, which the fixture validator opens at once; only the first opening
-	// is reported.
-	expected := []string{
+	// is reported. The rollout first lists every image's pinned digest.
+	expected := append(rolloutDigestsMessageEvents(),
 		"warpctl\tls\tversions\tmain\t--sample",
 		"message\tmain[0%] services: ```sample-1```",
 		deployEvent("config-updater", 100, false),
@@ -368,7 +404,7 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 		"message\tmain[100%] grafana: SN25 validator idle: intent 26833 finalized, 42 min to the next boundary (head 9683512)",
 		deployEvent("grafana", 100, true),
 		deployMessage("grafana", 100, true),
-	}
+	)
 	// mmm leads every wave, so no lb routes the mmm sites before mmm runs,
 	// and proxy closes every wave.
 	services := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "proxy"}
@@ -697,4 +733,63 @@ func TestRunPreservesWarpVersionLookupFailures(t *testing.T) {
 			t.Errorf("run.sh lacks checked Warp version lookup %q", required)
 		}
 	}
+}
+
+// Every promotion pins its service's image to the digest the release
+// recorded for it (the SHA-256 of the image's receipt).
+func TestRolloutPinsEveryDeployToItsRecordedImageDigest(t *testing.T) {
+	result := runRollout(t)
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	deploys := 0
+	for _, event := range result.events {
+		fields := strings.Split(event, "\t")
+		if len(fields) < 4 || fields[0] != "warpctl" || fields[1] != "deploy" {
+			continue
+		}
+		deploys++
+		if want := "--image-digest=" + rolloutImageDigest(fields[3]); fields[len(fields)-1] != want {
+			t.Errorf("deploy %q is not pinned to %s", event, want)
+		}
+	}
+	if deploys == 0 {
+		t.Fatal("rollout deployed nothing")
+	}
+}
+
+// A release that did not record one of its images' digests deploys nothing:
+// the rollout stops before its first promotion and says which image.
+func TestRolloutWithoutAnImageReceiptDeploysNothing(t *testing.T) {
+	result := runRollout(t, "FAKE_MISSING_RECEIPT=proxy")
+	if result.exitCode != 65 {
+		t.Fatalf("rollout exit = %d, want 65; output=%s", result.exitCode, result.output)
+	}
+	for _, event := range result.events {
+		if strings.HasPrefix(event, "warpctl\t") || strings.HasPrefix(event, "curl\t") {
+			t.Fatalf("rollout without the proxy image's digest reached %q", event)
+		}
+	}
+	if !strings.Contains(result.output, "No image receipt for proxy 2026.9.3-1036806790") {
+		t.Fatalf("missing receipt not named: %q", result.output)
+	}
+}
+
+// A single deploy or image preflight of an image whose digest the release did
+// not record is refused before Warpctl; the future-image preflight, before the
+// images exist, needs none.
+func TestRolloutDeployWithoutAnImageReceiptIsRefused(t *testing.T) {
+	for _, deploys := range []string{"api:25", "api:100:preflight:images"} {
+		result := runRollout(t, "FAKE_MISSING_RECEIPT=api", "DEPLOYS="+deploys)
+		if result.exitCode != 65 {
+			t.Errorf("%s without a receipt: exit = %d, want 65; output=%s", deploys, result.exitCode, result.output)
+		}
+		for _, event := range result.events {
+			if strings.HasPrefix(event, "warpctl\t") {
+				t.Errorf("%s without a receipt reached %q", deploys, event)
+			}
+		}
+	}
+	result := runRollout(t, "FAKE_MISSING_RECEIPT=api", "DEPLOYS=api:100:preflight:future")
+	requireEvents(t, result, []string{deployEventUnpinned("api", 100, true) + "\t--preflight\t--allow-missing-image"})
 }

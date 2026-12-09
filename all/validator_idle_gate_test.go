@@ -331,7 +331,7 @@ func TestValidatorIdleGateSkipsConfigUpdaterAndPreflight(t *testing.T) {
 		deployEvent("config-updater", 100, false),
 		deployMessage("config-updater", 100, false),
 		deployEvent("api", 100, true) + "\t--preflight",
-		deployEvent("grafana", 100, true) + "\t--preflight\t--allow-missing-image",
+		deployEventUnpinned("grafana", 100, true) + "\t--preflight\t--allow-missing-image",
 	})
 }
 

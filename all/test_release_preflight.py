@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Execute the canonical preflight shell/helper with fake provider boundaries."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -119,6 +120,15 @@ os.execv(sys.executable,[sys.executable,*args])
                         PATH=str(self.bin) + os.pathsep + os.environ["PATH"])
         self.env.pop("WARP_SKIP_DEPLOY", None)
         self.env.pop("PYTHONDONTWRITEBYTECODE", None)
+        # The release's image receipts (release_image_receipt): the image
+        # preflight pins each service to its receipt's SHA-256.
+        receipts = self.root / ".release-checkpoints" / "9999.0.0-0"
+        receipts.mkdir(parents=True)
+        self.image_digests = {}
+        for name in SERVICES:
+            receipt = ('{"fixture":"image index of %s"}' % name).encode()
+            (receipts / f"image-{name}.json").write_bytes(receipt)
+            self.image_digests[name] = "sha256:" + hashlib.sha256(receipt).hexdigest()
         self.children = []
         self.unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                           start_new_session=True)
@@ -222,6 +232,8 @@ exit "$code"
                         expected += ["--only-older", "--initialize-unset"]
                     elif name in ("grafana", "taskworker", "api", "connect", "web", "app", "mcp"):
                         expected += ["--only-older"]
+                    if phase == "images":
+                        expected += ["--image-digest=" + self.image_digests[name]]
                     expected += ["--preflight"]
                     if phase == "future":
                         expected += ["--allow-missing-image"]

@@ -280,6 +280,35 @@ validator_idle_gate() {
     done
 }
 
+# Image digests.
+#
+# Hosts run a service only at the image digest its deployment record pins,
+# never by tag, and warpctl deploy refuses to deploy without one
+# (warp/warpctl/IMAGE-DIGESTS.md). The digest of record is the builder's own:
+# right after publishing each image, the release stores the image index the
+# registry then served, byte for byte, as its private receipt
+# (release_image_receipt in release-checkpoints.zsh, which also refuses a later
+# read that differs). The image's digest is the SHA-256 of that receipt.
+#
+# REPLY: the digest of this release's image of service $1. A missing or empty
+# receipt refuses the deploy (65): a rollout never deploys an image whose
+# digest the release did not record.
+release_image_digest() {
+    local receipt="${WARP_HOME:-}/.release-checkpoints/${EXTERNAL_WARP_VERSION:-}/image-$1.json"
+    local sum
+    if [[ -z "${WARP_HOME:-}" || -z "${EXTERNAL_WARP_VERSION:-}" || ! -s "$receipt" ]]; then
+        print -u2 -r -- "No image receipt for $1 ${EXTERNAL_WARP_VERSION:-}: refusing to deploy an image whose digest this release did not record ($receipt)"
+        return 65
+    fi
+    sum=$(shasum -a 256 < "$receipt") || return 65
+    sum="${sum%% *}"
+    if [[ ! "$sum" =~ '^[0-9a-f]{64}$' ]]; then
+        print -u2 -r -- "Cannot hash the image receipt for $1 ($receipt)"
+        return 65
+    fi
+    REPLY="sha256:$sum"
+}
+
 # Promote one rollout step without waiting for version convergence, and preserve
 # Warpctl's status before reporting success.
 # Config-updater, lb, transparent proxy, and statusless Gossip blocks cannot
@@ -327,6 +356,14 @@ warp_rollout_deploy() {
             return 64
             ;;
     esac
+
+    # Every deploy pins this release's image by the digest the builder
+    # recorded. The future-image preflight runs before the images exist, so it
+    # checks no image and pins none.
+    if [[ "${3:-}" != preflight || "${4:-}" != future ]]; then
+        release_image_digest "$service" || return $?
+        deploy_args+=("--image-digest=$REPLY")
+    fi
 
     # Preflight uses precisely the same classification and guard arguments as
     # promotion. Warpctl exits before all external writes/announcements.
@@ -385,6 +422,17 @@ warp_rollout() {
     staged_services=(mmm lb taskworker api connect web app mcp proxy)
     # Gossip has no status route and stays a single pass at 100%.
     single_pass_services=(gossip)
+
+    # Every image this rollout deploys must have its recorded digest before
+    # the first promotion: a release missing one deploys nothing. The digests
+    # go to the release's messages, so a later hand rollout or rollback can
+    # pin the same content.
+    local -a pinned_images
+    for service in config-updater grafana "${staged_services[@]}" "${single_pass_services[@]}"; do
+        release_image_digest "$service" || return $?
+        pinned_images+=("${service} ${REPLY}")
+    done
+    builder_message "${BUILD_ENV} \`${EXTERNAL_WARP_VERSION}\` image digests (warpctl deploy --image-digest): \`\`\`${(F)pinned_images}\`\`\`"
 
     warp_rollout_sample 0 || return $?
 
