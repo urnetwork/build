@@ -203,7 +203,8 @@ and generated outputs on a local `v<version>` branch. The next full build pulls
 `main`, and a same-version resume verifies the sealed checkout. The Go module's
 warp replacement is pinned to this release's `warp` submodule through a temporary
 workspace. Rollout deploys mmm first in every wave before load balancers route
-its hostnames.
+its hostnames. Proxy closes every wave, so a quarter of its blocks restarts per
+25/50/75/100% wave instead of all at once; gossip deploys once at 100%.
 
 Every rollout promotion except config-updater's (which restarts nothing) first
 waits for the SN25 validator to be idle (`deploy-rollout.zsh`): its newest
