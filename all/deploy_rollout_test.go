@@ -3,6 +3,7 @@
 package allbuild
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -21,7 +22,25 @@ event_log="$1"
 sample_count_file="$2"
 build_home="$3"
 rollout_source="$4"
+fake_home="$5"
 : > "$event_log"
+
+# The validator-idle gate reads its Grafana credential from WARP_HOME's vault.
+# Point it at a fixture so no test can read a deployment vault.
+export WARP_HOME="$fake_home"
+unset WARP_VAULT_HOME
+if [[ "${FAKE_VAULT:-present}" = present ]]; then
+    mkdir -p "$fake_home/vault/main"
+    print -r -- "grafana:
+  admin_password: '$FAKE_PASSWORD'" > "$fake_home/vault/main/grafana.yml"
+fi
+clock_file="$fake_home/clock"
+rpc_count_file="$fake_home/rpc-count"
+grafana_count_file="$fake_home/grafana-count"
+fake_start="${FAKE_CLOCK_START:-1796800000}"
+print -r -- "$fake_start" > "$clock_file"
+print -r -- 0 > "$rpc_count_file"
+print -r -- 0 > "$grafana_count_file"
 
 record_event() {
     printf '%s' "$1" >> "$event_log"
@@ -58,8 +77,125 @@ builder_message() {
     record_event message "$1"
 }
 
+# The fake clock moves only when something sleeps.
+fake_now() {
+    local now
+    read now < "$clock_file"
+    print -r -- "$now"
+}
+
 sleep() {
     record_event sleep "$1"
+    print -r -- $(( $(fake_now) + $1 )) > "$clock_file"
+}
+
+date() {
+    if [[ "$*" != "-u +%s" ]]; then
+        record_event date "$@"
+        return 2
+    fi
+    fake_now
+}
+
+# The fake chain starts FAKE_INTO blocks into native epoch 26833 (whose
+# boundary is block 9683362) and makes a block every 12 fake seconds.
+fake_head() {
+    print -r -- $(( 9423802 + 360 * 721 + ${FAKE_INTO:-150} + ($(fake_now) - fake_start) / 12 ))
+}
+
+# The fake validator finalizes each native epoch's intent FAKE_FINALIZE blocks
+# after its boundary; before that its newest intent is the previous epoch's,
+# applied. FAKE_GRAFANA shapes its health gauges.
+fake_gauges() {
+    local -i now head offset epoch left into intent_epoch intent_status sample progress=1
+    local host=validator-host sample_host=validator-host extra=""
+    now=$(fake_now)
+    head=$(fake_head)
+    offset=$(( head - 9423802 ))
+    epoch=$(( 26111 + (offset + 359) / 360 ))
+    left=$(( (360 - offset % 360) % 360 ))
+    into=$(( 360 - left ))
+    if (( into >= ${FAKE_FINALIZE:-100} )); then
+        intent_epoch=$epoch
+        intent_status=2
+    else
+        intent_epoch=$(( epoch - 1 ))
+        intent_status=3
+    fi
+    sample=$(( now - 30 ))
+    case "${FAKE_GRAFANA:-ok}" in
+        stale) sample=$(( now - 900 )) ;;
+        twohosts) extra=",{\"metric\":{\"__name__\":\"urnetwork_sn_validator_intent_status\",\"env\":\"main\",\"host\":\"standby-host\"},\"value\":[$now,\"2\"]}" ;;
+        splithosts) sample_host=standby-host ;;
+    esac
+    if [[ "${FAKE_GRAFANA:-ok}" = notok || "${FAKE_GRAFANA:-ok}" = nointent ]]; then
+        [[ "${FAKE_GRAFANA:-ok}" = notok ]] && progress=0
+        printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"urnetwork_sn_validator_progress_ok","env":"main","host":"%s"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_sample_timestamp_seconds","env":"main","host":"%s"},"value":[%d,"%d.25"]}]}}\n' \
+            "$host" "$now" "$progress" "$sample_host" "$now" "$sample"
+        return 0
+    fi
+    printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"urnetwork_sn_validator_intent_status","env":"main","host":"%s","job":"node"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_intent_native_epoch","env":"main","host":"%s","job":"node"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_progress_ok","env":"main","host":"%s","job":"node"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_sample_timestamp_seconds","env":"main","host":"%s","job":"node"},"value":[%d,"%d.388"]}%s]}}\n' \
+        "$host" "$now" "$intent_status" "$host" "$now" "$intent_epoch" "$host" "$now" "$progress" "$sample_host" "$now" "$sample" "$extra"
+}
+
+# The gate's two external reads. Grafana must receive the credential on
+# stdin as curl config, never in an argument.
+curl() {
+    local url="${@[-1]}" argument config
+    local -i calls
+    case "$url" in
+        https://lite.chain.opentensor.ai)
+            record_event curl rpc
+            read calls < "$rpc_count_file"
+            (( calls += 1 ))
+            print -r -- "$calls" > "$rpc_count_file"
+            if [[ "${FAKE_RPC:-ok}" = fail ]] && (( calls <= ${FAKE_RPC_FAIL_CALLS:-1000000} )); then
+                return 7
+            fi
+            if [[ "${FAKE_RPC:-ok}" = garbage ]]; then
+                print -r -- '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"busy"}}'
+                return 0
+            fi
+            printf '{"jsonrpc":"2.0","result":"0x%x","id":1}\n' "$(fake_head)"
+            ;;
+        https://main-grafana.bringyour.com/api/datasources/proxy/uid/warp-mimir/api/v1/query)
+            config=$(cat)
+            for argument in "$@"; do
+                if [[ "$argument" = *"$FAKE_PASSWORD"* || "$argument" = *"$FAKE_AUTH"* ]]; then
+                    record_event curl grafana credential-in-argument
+                    return 22
+                fi
+            done
+            if [[ "$config" != "header = \"Authorization: Basic $FAKE_AUTH\"" ]]; then
+                record_event curl grafana bad-auth
+                return 22
+            fi
+            if [[ "$*" != *'query={__name__=~"urnetwork_sn_validator_(intent_status|intent_native_epoch|progress_ok|sample_timestamp_seconds)",env="main"}'* ]]; then
+                record_event curl grafana bad-query
+                return 22
+            fi
+            record_event curl grafana
+            read calls < "$grafana_count_file"
+            (( calls += 1 ))
+            print -r -- "$calls" > "$grafana_count_file"
+            case "${FAKE_GRAFANA:-ok}" in
+                fail)
+                    if (( calls <= ${FAKE_GRAFANA_FAIL_CALLS:-1000000} )); then
+                        return 22
+                    fi
+                    ;;
+                error)
+                    print -r -- '{"status":"error","errorType":"bad_data","error":"parse error"}'
+                    return 0
+                    ;;
+            esac
+            fake_gauges
+            ;;
+        *)
+            record_event curl unexpected "$url"
+            return 2
+            ;;
+    esac
 }
 
 BUILD_ENV=main
@@ -71,12 +207,23 @@ STAGE_SECONDS=60
 # Execute the exact source command used by run.sh. This catches entrypoint path
 # regressions while every external rollout boundary remains a local fake.
 eval "$rollout_source"
-if [[ -n "${SINGLE_SERVICE:-}" ]]; then
+if [[ -n "${DEPLOYS:-}" ]]; then
+    # service:percent[:preflight[:phase]] steps, in order
+    for deploy in ${(s: :)DEPLOYS}; do
+        warp_rollout_deploy "${(@s.:.)deploy}" || exit $?
+    done
+elif [[ -n "${SINGLE_SERVICE:-}" ]]; then
     warp_rollout_deploy "$SINGLE_SERVICE" "${SINGLE_PERCENT:-25}"
 else
     warp_rollout
 fi
 `
+
+// The fixture vault's Grafana admin password, and the basic credential the
+// fake Grafana requires on curl's stdin.
+const rolloutFixturePassword = "fixture-admin-password"
+
+var rolloutFixtureAuth = base64.StdEncoding.EncodeToString([]byte("admin:" + rolloutFixturePassword))
 
 type rolloutResult struct {
 	exitCode int
@@ -117,6 +264,10 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 	tempDir := t.TempDir()
 	eventLog := filepath.Join(tempDir, "events")
 	sampleCountFile := filepath.Join(tempDir, "sample-count")
+	fakeHome := filepath.Join(tempDir, "home")
+	if err := os.Mkdir(fakeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	command := exec.Command(
 		"zsh",
 		"-c",
@@ -126,8 +277,14 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 		sampleCountFile,
 		filepath.Dir(rolloutRoot(t)),
 		rolloutSourceCommand(t),
+		fakeHome,
 	)
-	command.Env = append(os.Environ(), environment...)
+	command.Env = append(
+		os.Environ(),
+		"FAKE_PASSWORD="+rolloutFixturePassword,
+		"FAKE_AUTH="+rolloutFixtureAuth,
+	)
+	command.Env = append(command.Env, environment...)
 	output, err := command.CombinedOutput()
 	exitCode := 0
 	if err != nil {
@@ -183,6 +340,12 @@ func deployMessage(service string, percent int, onlyOlder bool) string {
 	)
 }
 
+// The validator-idle gate's two reads, as the fake boundaries record them.
+const (
+	gateRpcEvent     = "curl\trpc"
+	gateGrafanaEvent = "curl\tgrafana"
+)
+
 // Assert the complete cumulative rollout order, zero convergence timeout on
 // every deploy, every only-older boundary, and the single pass for services
 // whose running versions cannot be sampled.
@@ -192,11 +355,17 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
 	}
 
+	// Every promotion but config-updater's first reads the validator-idle
+	// gate, which the fixture validator opens at once; only the first opening
+	// is reported.
 	expected := []string{
 		"warpctl\tls\tversions\tmain\t--sample",
 		"message\tmain[0%] services: ```sample-1```",
 		deployEvent("config-updater", 100, false),
 		deployMessage("config-updater", 100, false),
+		gateRpcEvent,
+		gateGrafanaEvent,
+		"message\tmain[100%] grafana: SN25 validator idle: intent 26833 finalized, 42 min to the next boundary (head 9683512)",
 		deployEvent("grafana", 100, true),
 		deployMessage("grafana", 100, true),
 	}
@@ -207,6 +376,8 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 			onlyOlder := service != "lb"
 			expected = append(
 				expected,
+				gateRpcEvent,
+				gateGrafanaEvent,
 				deployEvent(service, percent, onlyOlder),
 				deployMessage(service, percent, onlyOlder),
 			)
@@ -215,6 +386,8 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 			for _, service := range []string{"gossip", "proxy"} {
 				expected = append(
 					expected,
+					gateRpcEvent,
+					gateGrafanaEvent,
 					deployEvent(service, 100, false),
 					deployMessage(service, 100, false),
 				)

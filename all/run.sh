@@ -4181,6 +4181,9 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
     # above), so the rollout implementation is directly under all/.
     # Its deploy commands use --timeout 0 to promote versions without waiting
     # for convergence; rollout samples and stage waits still run between waves.
+    # Every promotion but config-updater's first waits for the SN25 validator
+    # to be idle (the validator-idle gate in deploy-rollout.zsh); a gate that
+    # cannot open gives up after 80 minutes with a warning.
     source "$BUILD_HOME/all/deploy-rollout.zsh"
     error_trap 'load warp service rollout'
     warp_rollout

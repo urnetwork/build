@@ -150,7 +150,7 @@ Focused hermetic verification (no provider writes):
 cd build
 GO111MODULE=auto GOMAXPROCS=2 go test -p 1 ./all
 cd all
-python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_release_entrypoint.py test_release_preflight.py
+python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_release_entrypoint.py test_release_preflight.py test_grafana_curl_auth.py
 ```
 
 The canonical-entrypoint fixture runs unchanged copies of both production
@@ -204,6 +204,18 @@ and generated outputs on a local `v<version>` branch. The next full build pulls
 warp replacement is pinned to this release's `warp` submodule through a temporary
 workspace. Rollout deploys mmm first in every wave before load balancers route
 its hostnames.
+
+Every rollout promotion except config-updater's (which restarts nothing) first
+waits for the SN25 validator to be idle (`deploy-rollout.zsh`): its newest
+intent, read from its health gauges through Grafana with the vault's Grafana
+admin credential, must be the current native epoch's and read finalized or
+applied, with at least 15 minutes to the next native-epoch boundary (every 360
+blocks, the head read from the public Finney RPC). Unusable gauges are read
+again for 10 minutes, then the gate falls back to boundary timing alone (no
+deploy in the first 45 minutes after a boundary or the last 15 before one).
+After 80 minutes of waiting it gives up with a warning and does not wait again
+until the validator reads idle. `grafana-curl-auth.py` hands the credential to
+curl on stdin. The operator guide (`xops/builder/BUILD.md`) has the details.
 
 The extension consumes the exact localizations version published by the same
 release. It has no npm SDK dependency: it builds against this run's `sdk/js`
