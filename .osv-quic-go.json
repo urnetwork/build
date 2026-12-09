@@ -892,7 +892,7 @@
               },
               "details": "The ToASCII and ToUnicode functions incorrectly accept Punycode-encoded labels that decode to an ASCII-only label. For example, ToUnicode(\"xn--example-.com\") incorrectly returns the name \"example.com\" rather than an error.\n\nThis behavior can lead to privilege escalation in programs using the idna package. For example, a program which performs privilege checks on the ASCII hostname may reject \"example.com\" but permit \"xn--example-.com\". If that program subsequently converts the ASCII hostname to Unicode, it will inadvertently permits access to the Unicode name \"example.com\".",
               "id": "GO-2026-5026",
-              "modified": "2026-12-08T18:42:43.994495148Z",
+              "modified": "2026-12-09T03:42:34.968146811Z",
               "published": "2026-05-22T02:46:43Z",
               "references": [
                 {
@@ -924,6 +924,8 @@
                 "RHSA-2026:103512",
                 "RHSA-2026:103810",
                 "RHSA-2026:110631",
+                "RHSA-2026:110841",
+                "RHSA-2026:110842",
                 "RHSA-2026:23262",
                 "RHSA-2026:23264",
                 "RHSA-2026:30853",
@@ -1710,7 +1712,7 @@
               },
               "details": "Historically, we have been rather lax about malformed framing-related headers in our HTTP/2 implementation, as they cannot interfere with HTTP/2 framing. However, this makes it possible for our HTTP/2 implementation to forward responses containing such headers to an HTTP/1 client when acting as a reverse proxy. If the HTTP/1 client also does not behave strictly enough, this can result in response smuggling.",
               "id": "GO-2026-6610",
-              "modified": "2026-12-03T10:27:22.293635566Z",
+              "modified": "2026-12-09T03:42:34.931314238Z",
               "published": "2026-10-08T22:31:09Z",
               "references": [
                 {
@@ -1753,6 +1755,8 @@
                 "RHSA-2026:106693",
                 "RHSA-2026:106695",
                 "RHSA-2026:106696",
+                "RHSA-2026:110841",
+                "RHSA-2026:110842",
                 "RHSA-2026:86093",
                 "RHSA-2026:86196",
                 "RHSA-2026:86203",
@@ -2306,7 +2310,7 @@
               },
               "details": "A malicious HTTP/2 peer can cause excessive CPU consumption in the client or server by opening a large number of streams and then sending many small SETTINGS frames containing SETTINGS_INITIAL_WINDOW_SIZE values.",
               "id": "GO-2026-6611",
-              "modified": "2026-12-08T18:42:44.099799074Z",
+              "modified": "2026-12-09T03:42:34.380517633Z",
               "published": "2026-10-08T22:31:09Z",
               "references": [
                 {
@@ -2347,6 +2351,10 @@
                 "RHSA-2026:105916",
                 "RHSA-2026:109640",
                 "RHSA-2026:110631",
+                "RHSA-2026:110841",
+                "RHSA-2026:110842",
+                "RHSA-2026:110844",
+                "RHSA-2026:110848",
                 "RHSA-2026:86093",
                 "RHSA-2026:86196",
                 "RHSA-2026:86203",
