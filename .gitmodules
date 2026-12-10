@@ -57,3 +57,6 @@
 [submodule "sidecar"]
 	path = sidecar
 	url = git@github.com:urnetwork/sidecar.git
+[submodule "openwrt"]
+	path = openwrt
+	url = git@github.com:urnetwork/openwrt.git

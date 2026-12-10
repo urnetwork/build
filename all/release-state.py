@@ -53,7 +53,7 @@ TOOLS = (("go", "version"), ("java", "-version"), ("node", "--version"),
 # This is the exact set tagged by immutable preparation in run.sh. gvisor and
 # standalone candidate inputs are source-pinned but are not release-tagged.
 TAGGED_COMPONENTS = ("glog", "quic-go", "connect", "userwireguard", "goidenticons", "proxy", "sdk",
-                     "sn", "server", "android", "apple", "windows", "linux", "web",
+                     "sn", "server", "openwrt", "android", "apple", "windows", "linux", "web",
                      "warp", "localizations", "extension")
 
 

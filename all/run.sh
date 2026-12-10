@@ -926,6 +926,7 @@ if [ "$BUILD_RESET" ]; then
     (cd $BUILD_HOME && rm -rf goidenticons)
     (cd $BUILD_HOME && rm -rf extension)
     (cd $BUILD_HOME && rm -rf localizations)
+    (cd $BUILD_HOME && rm -rf openwrt)
     (cd $BUILD_HOME && 
         git stash -u && 
         git reset --hard && 
@@ -993,6 +994,8 @@ error_trap 'pull apple'
 error_trap 'pull windows'
 (cd $BUILD_HOME/linux && git_main)
 error_trap 'pull linux'
+(cd $BUILD_HOME/openwrt && git_main)
+error_trap 'pull openwrt'
 (cd $BUILD_HOME/sn && git_main)
 error_trap 'pull sn'
 (cd $BUILD_HOME/server && git_main)
@@ -1527,6 +1530,8 @@ error_trap 'apple prepare version branch'
 error_trap 'windows prepare version branch'
 (cd $BUILD_HOME/linux && git checkout -b v${EXTERNAL_WARP_VERSION})
 error_trap 'linux prepare version branch'
+(cd $BUILD_HOME/openwrt && git checkout -b v${EXTERNAL_WARP_VERSION})
+error_trap 'openwrt prepare version branch'
 (cd $BUILD_HOME/sn && git checkout -b v${EXTERNAL_WARP_VERSION})
 error_trap 'sn prepare version branch'
 (cd $BUILD_HOME/server && git checkout -b v${EXTERNAL_WARP_VERSION})
@@ -2399,6 +2404,34 @@ error_trap 'server edit'
 error_trap 'server push branch'
 
 
+# URnetwork for OpenWrt builds its urnetwork program against the modules tagged
+# above, like SN's commands: its go.mod requires their versioned paths at this
+# release and its imports name them. Nothing imports the openwrt module, so it
+# keeps its path and is not forked. Its sibling replacements go with the
+# requirements, but ../connect/sctp stays, as in SN and the sdk. The tidy
+# records the module graph of this release, including any dependency the
+# siblings took since openwrt's go.mod was last tidied on main.
+(cd $BUILD_HOME/openwrt &&
+    go_mod_edit_gvisor &&
+    go_mod_edit_require github.com/urnetwork/connect &&
+    go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
+    go_mod_edit_require github.com/urnetwork/sdk &&
+    go_mod_edit_require github.com/urnetwork/goidenticons &&
+    go_edit_require_subpackages github.com/urnetwork/connect &&
+    go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
+    go_edit_require_subpackages github.com/urnetwork/sdk &&
+    go_edit_require_subpackages github.com/urnetwork/goidenticons &&
+    go mod tidy)
+error_trap 'openwrt edit'
+
+(cd $BUILD_HOME/openwrt &&
+    git_commit &&
+    git_tag)
+error_trap 'openwrt push branch'
+
+
 (cd $BUILD_HOME/android && 
     git_commit &&
     git_tag)
@@ -3187,6 +3220,39 @@ error_trap 'proxy socks Go module link check'
 github_release_upload "urnetwork-proxy-socks-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build/proxy-socks.tar.gz"
 
 builder_message "proxy socks \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
+
+
+# URnetwork for OpenWrt (the openwrt repository): the urnetwork daemon and CLI
+# for routers, a static Go program for every CPU family OpenWrt runs on, packed
+# for both of OpenWrt's package managers, one package per OpenWrt package
+# architecture (openwrt/scripts/openwrt-arches.sh):
+#   urnetwork_<version>_<arch>.apk   apk, OpenWrt 25.12 and the snapshots
+#   urnetwork_<version>_<arch>.ipk   opkg, OpenWrt 24.10
+#   urnetwork-openwrt-<version>-linux-<goarch>.tar.gz
+#       the binary, LICENSE and NOTICE, which the feed Makefile
+#       (openwrt/package/urnetwork) downloads
+# openwrt/scripts/build-release.sh packs the .apk files with apk mkpkg in a
+# pinned Alpine container, then checks every file (each package's metadata,
+# files and modes, the same binary in each, and the arm64 binary starting on
+# OpenWrt's own userland in a container) before anything here uploads it.
+# Required: a failure stops the release, and the uploads below put every file's
+# sha256 in the signed BUILDER-SHA256SUMS.
+openwrt_out="$BUILD_HOME/openwrt/build/release"
+if release_build openwrt "$openwrt_out"; then
+VERSION="$EXTERNAL_WARP_VERSION" OUT_DIR="$openwrt_out" "$BUILD_HOME/openwrt/scripts/build-release.sh"
+error_trap 'build openwrt packages'
+release_complete openwrt "$openwrt_out"
+fi
+go_link_check "$openwrt_out/bin"
+error_trap 'openwrt Go module link check'
+openwrt_assets=("$openwrt_out/"urnetwork-openwrt-*.tar.gz(N) "$openwrt_out/"urnetwork_*.apk(N) "$openwrt_out/"urnetwork_*.ipk(N))
+require_build_artifacts "${openwrt_assets[@]}"
+error_trap 'required openwrt packages'
+for openwrt_asset in "${openwrt_assets[@]}"; do
+    github_release_upload "${openwrt_asset:t}" "$openwrt_asset"
+done
+
+builder_message "openwrt \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
 # (cd $BUILD_HOME/proxy${GO_MOD_SUFFIX}/http && make)
 # error_trap 'build proxy http'

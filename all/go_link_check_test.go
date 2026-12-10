@@ -369,6 +369,12 @@ func TestRunChecksGoLinksBeforePublishing(t *testing.T) {
 			before: []string{"github_release_upload \"urnetwork-proxy-socks-"},
 		},
 		{
+			// the OpenWrt binaries the packages hold, built or retained
+			after:  "release_complete openwrt ",
+			check:  "fi\ngo_link_check \"$openwrt_out/bin\"\nerror_trap 'openwrt Go module link check'\n",
+			before: []string{"github_release_upload \"${openwrt_asset:t}\" \"$openwrt_asset\""},
+		},
+		{
 			after:  "error_trap 'retained required windows artifacts'\n",
 			check:  "go_link_check \"$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip\"\nerror_trap 'windows Go module link check'\n",
 			before: []string{"github_release_upload \"URnetworkSdkWindows-", "github_release_upload \"$(basename \"$msi\")\""},
