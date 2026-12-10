@@ -40,6 +40,17 @@ publication = module("publication_under_test", "release-publication.py")
 VERSION = "2026.10.15-123456789"
 
 
+
+# Image manifests of manager's checked index in the app stage fixtures, and
+# others an import must not list instead. Synthetic: no registry holds them.
+APP_STAGE_MANIFESTS = [
+    {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + "1" * 64, "size": 1001,
+     "platform": {"architecture": "amd64", "os": "linux"}},
+    {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + "2" * 64, "size": 1002,
+     "platform": {"architecture": "arm64", "os": "linux", "variant": "v8"}},
+]
+APP_STAGE_OTHER_MANIFESTS = [dict(APP_STAGE_MANIFESTS[0], digest="sha256:" + "3" * 64), APP_STAGE_MANIFESTS[1]]
+
 class Checkpoints(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="release-state-test-")
@@ -149,8 +160,15 @@ sys.exit(state.main())
 ''')
         return boundary
 
-    def run_image_stage(self, service, outcome):
+    def run_image_stage(self, service, outcome, buildkit="pushed", imported="manager"):
+        """buildkit is what BuildKit records for a build: the digest it pushed,
+        another digest, or nothing; imported is what an import publishes: a new
+        index over manager's manifests, or over others."""
         self.checkpoint_boundary()
+        if service == "app":
+            manager = self.workspace / ".release-checkpoints" / VERSION / "image-manager.json"
+            if not manager.exists():
+                manager.write_text(json.dumps({"schemaVersion": 2, "manifests": APP_STAGE_MANIFESTS}, indent=3) + "\n")
         source = (HERE / "run.sh").read_text()
         match = re.search(r'(?ms)^if release_build image-' + re.escape(service) + r' .*?^builder_message "service ' + re.escape(service) + r' .*?\n', source)
         self.assertIsNotNone(match, service)
@@ -177,12 +195,26 @@ warpctl() {
         kill -KILL $$
         return 137
     fi
+    if [[ "$1" = import ]]; then
+        # imagetools create: a new index (other bytes) over the image manifests
+        print -r -- "$FIXTURE_IMPORTED_INDEX" > "$WARP_HOME/provider-$FIXTURE_SERVICE.json"
+        return 0
+    fi
     print -r -- '{"manifest":"verified-original"}' > "$WARP_HOME/provider-$FIXTURE_SERVICE.json"
+    # BuildKit's record of the index it pushed (--metadata-file)
+    case "$FIXTURE_BUILDKIT" in
+        pushed) print -r -- "{\"containerimage.digest\":\"sha256:$(shasum -a 256 < "$WARP_HOME/provider-$FIXTURE_SERVICE.json" | cut -d' ' -f1)\"}" > "$WARP_DOCKER_METADATA_FILE" ;;
+        other) print -r -- '{"containerimage.digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}' > "$WARP_DOCKER_METADATA_FILE" ;;
+    esac
 }
 '''
         environment = dict(os.environ, WARP_HOME=str(self.workspace), BUILD_HOME=str(HERE.parent),
                            EXTERNAL_WARP_VERSION=VERSION, BUILD_ENV="main", GO_MOD_SUFFIX="",
-                           FIXTURE_PYTHON=sys.executable, FIXTURE_SERVICE=service, FIXTURE_OUTCOME=outcome)
+                           FIXTURE_PYTHON=sys.executable, FIXTURE_SERVICE=service, FIXTURE_OUTCOME=outcome,
+                           FIXTURE_BUILDKIT=buildkit,
+                           FIXTURE_IMPORTED_INDEX=json.dumps({"manifests": list(reversed(
+                               APP_STAGE_MANIFESTS if imported == "manager" else APP_STAGE_OTHER_MANIFESTS)),
+                               "mediaType": "application/vnd.oci.image.index.v1+json", "schemaVersion": 2}))
         return subprocess.run(["/bin/zsh", "-c", body + match[0]], env=environment,
                               pass_fds=(self.fd,), capture_output=True, text=True, timeout=15)
 
@@ -302,6 +334,35 @@ refresh_crypto_sanctions() {
         self.assertEqual(changed.returncode, 65, changed.stdout + changed.stderr)
         self.assertIn("Versioned image changed", changed.stderr)
         self.assertEqual((self.workspace / "image-events").read_text().splitlines().count("publish-app"), 1)
+
+    def test_image_stage_completes_when_the_registry_serves_what_buildkit_pushed(self):
+        result = self.run_image_stage("api", "success")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.manifest()["effects"]["image-api-publication"]["state"], "complete")
+        self.assertEqual(self.manifest()["stages"]["image-api"]["state"], "complete")
+
+    def assert_image_stage_refused(self, result, diagnostic):
+        # the publication is not completed, so nothing deploys or signs it
+        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+        self.assertIn(diagnostic, result.stderr)
+        self.assertEqual(self.manifest()["effects"]["image-api-publication"]["state"], "uncertain")
+        self.assertEqual(self.manifest()["stages"]["image-api"]["state"], "running")
+
+    def test_image_stage_refuses_a_registry_index_other_than_buildkit_pushed(self):
+        # BuildKit pushed one index and the registry serves another: a swapped
+        # image, or a connection that serves other bytes
+        self.assert_image_stage_refused(self.run_image_stage("api", "success", buildkit="other"),
+                                        "BuildKit pushed sha256:0000")
+
+    def test_image_stage_refuses_an_image_buildkit_did_not_record(self):
+        self.assert_image_stage_refused(self.run_image_stage("api", "success", buildkit="none"),
+                                        "BuildKit recorded no pushed image digest")
+
+    def test_app_import_must_list_exactly_managers_checked_manifests(self):
+        result = self.run_image_stage("app", "success", imported="other")
+        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+        self.assertIn("does not list exactly the image manifests of manager", result.stderr)
+        self.assertEqual(self.manifest()["effects"]["image-app-publication"]["state"], "uncertain")
 
     def test_interrupted_stage_retries_completed_stage_reuses_exact_bytes_modes(self):
         target = self.completed()

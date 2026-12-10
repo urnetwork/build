@@ -111,6 +111,8 @@ release_image_absent() {
 # Tag absence is not proof that an earlier submitted job cannot publish later.
 # The absence probe is read-only; persist intent before the black-box build or
 # import can start, and never automatically replay a previously recorded one.
+# The build then has BuildKit record the image it pushes in the file
+# WARP_DOCKER_METADATA_FILE names (release_image_buildkit_check).
 release_image_publication_begin() {
     local service="$1" observed
     release_image_absent "$@" || return $?
@@ -119,15 +121,62 @@ release_image_publication_begin() {
         print -u2 -- "Image $service publication was already attempted without a completed checkpoint. A daemon-owned BuildKit job may still publish even though the tag is currently absent. Verify the old job and exact version with the owning operator; do not retry or clear its intent. Start a new release after owned cleanup if authoritative reconciliation is unavailable."
         return 65
     fi
+    WARP_DOCKER_METADATA_FILE="$(release_image_buildkit_file "$service")"
+    rm -f "$WARP_DOCKER_METADATA_FILE" || return $?
+    export WARP_DOCKER_METADATA_FILE
 }
 
 # Called only after the actual build/import returned successfully and all its
 # component gates passed. A registry receipt alone cannot establish that an
 # interrupted job has terminated. The later stage completion retains the
 # receipt atomically; a gap before that checkpoint still refuses publication.
+# The receipt must be what BuildKit pushed (release_image_buildkit_check).
 release_image_publication_complete() {
     release_image_receipt "$@" || return $?
+    release_image_buildkit_check "$1" || return $?
     release_state effect-complete "image-$1-publication"
+}
+
+# The file in which BuildKit records the image it pushed for service $1: the
+# image Makefiles pass WARP_DOCKER_METADATA_FILE to `docker buildx build
+# --metadata-file`, and BuildKit writes the digest of the image index it pushed
+# as containerimage.digest.
+release_image_buildkit_file() {
+    print -r -- "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-$1.buildkit.json"
+}
+
+# The receipt (the index the registry served right after the push) must be
+# exactly what BuildKit pushed: a registry, or a connection to it, that serves
+# other bytes stops the release here, before anything deploys or signs them.
+# The app image is manager's, published again by `imagetools create`, which
+# writes a new index over the same image manifests; its receipt must list
+# exactly the manifests of manager's checked receipt.
+release_image_buildkit_check() {
+    local service="$1" dir="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION"
+    local receipt metadata registry pushed ours theirs
+    local manifests='[(.manifests // [])[] | {mediaType, digest, size, platform}] | sort_by(.digest)'
+    receipt="$dir/image-$service.json"
+    metadata="$(release_image_buildkit_file "$service")"
+    unset WARP_DOCKER_METADATA_FILE
+    if [[ "$service" = app ]]; then
+        ours=$(jq -cS "$manifests" "$receipt" 2>/dev/null)
+        theirs=$(jq -cS "$manifests" "$dir/image-manager.json" 2>/dev/null)
+        if [[ -z "$ours" || "$ours" = "[]" || "$ours" != "$theirs" ]]; then
+            print -u2 -- "Image app does not list exactly the image manifests of manager's checked index; refusing"
+            return 65
+        fi
+        return 0
+    fi
+    registry="sha256:$(shasum -a 256 < "$receipt" | awk '{print $1}')"
+    pushed=$(jq -r '."containerimage.digest" // empty' "$metadata" 2>/dev/null)
+    if [[ ! "$pushed" =~ '^sha256:[0-9a-f]{64}$' ]]; then
+        print -u2 -- "BuildKit recorded no pushed image digest for $service ($metadata); refusing"
+        return 65
+    fi
+    if [[ "$pushed" != "$registry" ]]; then
+        print -u2 -- "Image $service: BuildKit pushed $pushed, but the registry serves $registry; refusing"
+        return 65
+    fi
 }
 
 release_verify_mmm() {

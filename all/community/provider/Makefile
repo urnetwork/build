@@ -36,12 +36,18 @@ warp_build:
 	@echo "warp_build must be run through warpctl build so govulncheck gates image publication." >&2
 	@false
 
+# BuildKit writes the digest of the image index it pushed here. A release
+# sets WARP_DOCKER_METADATA_FILE and checks that digest against the index the
+# registry then serves (all/release-checkpoints.zsh).
+WARP_DOCKER_METADATA_FILE ?= build/image-metadata.json
+
 warp_build_image:
 	docker buildx build --progress=plain \
 		--build-arg warp_env=${WARP_ENV} \
 		--build-arg warp_version=${WARP_VERSION} \
 		--platform linux/arm64/v8,linux/amd64 \
 		-t ${WARP_DOCKER_NAMESPACE}/${WARP_DOCKER_IMAGE}:${WARP_DOCKER_VERSION} \
+		--metadata-file "$(WARP_DOCKER_METADATA_FILE)" \
 		--no-cache \
 		--push \
 		.
