@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,39 @@ for receipt_service in config-updater grafana mmm lb taskworker api connect web 
     printf '{"fixture":"image index of %s"}' "$receipt_service" > "$receipts/image-$receipt_service.json"
 done
 
+# The build machine's chip signs each image pin (release_image_pin_signatures).
+# The fake chip tool counts its signatures, keeps each line it signed, and
+# answers with a signature-sized base64 string; FAKE_CHIPSIGN=fail makes it
+# fail and FAKE_CHIPSIGN=short answer something too short. FAKE_NO_CHIP=1
+# leaves the chip unset. FAKE_SIGNED_PIN names a service whose pin a run
+# signed already.
+print -r -- 0 > "$fake_home/chipsign-count"
+: > "$fake_home/chipsign-statements"
+cat > "$fake_home/chipsign" <<'CHIPSIGN'
+#!/bin/zsh
+home="${0:h}"
+read count < "$home/chipsign-count"
+print -r -- $(( count + 1 )) > "$home/chipsign-count"
+cat >> "$home/chipsign-statements"
+if [[ "$*" != "sign --key $home/build.chipkey --key-id f16e7e1d7bd53451 --reason Pin "* ]]; then
+    print -u2 -r -- "unexpected chip arguments: $*"
+    exit 2
+fi
+case "${FAKE_CHIPSIGN:-ok}" in
+    fail) exit 1 ;;
+    short) print -r -- AAAA ;;
+    *) printf '%06170d' 0 | tr 0 A; print -r -- '==' ;;
+esac
+CHIPSIGN
+chmod 0700 "$fake_home/chipsign"
+if [[ "${FAKE_NO_CHIP:-}" != 1 ]]; then
+    export BUILD_CHIPSIGN="$fake_home/chipsign" BUILD_CHIP_KEY="$fake_home/build.chipkey" BUILD_CHIP_KEY_ID=f16e7e1d7bd53451
+fi
+if [[ -n "${FAKE_SIGNED_PIN:-}" ]]; then
+    print -r -- "urnetwork-signatures 1
+ml-dsa-87 f16e7e1d7bd53451 signed-by-an-earlier-run" > "$receipts/image-$FAKE_SIGNED_PIN.pin.sigs"
+fi
+
 clock_file="$fake_home/clock"
 rpc_count_file="$fake_home/rpc-count"
 grafana_count_file="$fake_home/grafana-count"
@@ -63,6 +97,11 @@ record_event() {
 }
 
 warpctl() {
+    # the line a pin's signature covers, as warpctl image-pin prints it
+    if [[ "$1" = image-pin ]]; then
+        printf 'urnetwork-image-pin 1 %s %s %s %s\n' "$2" "$3" "$4" "$5"
+        return 0
+    fi
     record_event warpctl "$@"
 
     if [[ "$1" = ls ]]; then
@@ -236,10 +275,13 @@ const rolloutFixturePassword = "fixture-admin-password"
 
 var rolloutFixtureAuth = base64.StdEncoding.EncodeToString([]byte("admin:" + rolloutFixturePassword))
 
+// Events and output name the harness's home FAKE_HOME.
 type rolloutResult struct {
 	exitCode int
 	events   []string
 	output   string
+	// the harness's home, where the release checkpoints are
+	home string
 }
 
 // Resolve files beside this test without depending on the invoking directory.
@@ -310,12 +352,12 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 	if readErr != nil {
 		t.Fatalf("read rollout events: %v; output=%s", readErr, output)
 	}
-	eventText := strings.TrimSuffix(string(eventData), "\n")
+	eventText := strings.ReplaceAll(strings.TrimSuffix(string(eventData), "\n"), fakeHome, "FAKE_HOME")
 	events := []string{}
 	if eventText != "" {
 		events = strings.Split(eventText, "\n")
 	}
-	return rolloutResult{exitCode: exitCode, events: events, output: string(output)}
+	return rolloutResult{exitCode: exitCode, events: events, output: strings.ReplaceAll(string(output), fakeHome, "FAKE_HOME"), home: fakeHome}
 }
 
 // The digest the rollout pins service's image to: the SHA-256 of the receipt
@@ -325,9 +367,11 @@ func rolloutImageDigest(service string) string {
 }
 
 // Format the fake process boundary exactly as the shell harness records it,
-// pinned to the image's recorded digest.
+// pinned to the image's recorded digest with the pin's signature file.
 func deployEvent(service string, percent int, onlyOlder bool) string {
-	return deployEventUnpinned(service, percent, onlyOlder) + "\t--image-digest=" + rolloutImageDigest(service)
+	return deployEventUnpinned(service, percent, onlyOlder) +
+		"\t--image-digest=" + rolloutImageDigest(service) +
+		"\t--image-signatures=FAKE_HOME/.release-checkpoints/2026.9.3-1036806790/image-" + service + ".pin.sigs"
 }
 
 // deployEvent without a digest: only the future-image preflight, which runs
@@ -749,7 +793,7 @@ func TestRolloutPinsEveryDeployToItsRecordedImageDigest(t *testing.T) {
 			continue
 		}
 		deploys++
-		if want := "--image-digest=" + rolloutImageDigest(fields[3]); fields[len(fields)-1] != want {
+		if want := "--image-digest=" + rolloutImageDigest(fields[3]); !slices.Contains(fields, want) {
 			t.Errorf("deploy %q is not pinned to %s", event, want)
 		}
 	}
@@ -792,4 +836,92 @@ func TestRolloutDeployWithoutAnImageReceiptIsRefused(t *testing.T) {
 	}
 	result := runRollout(t, "FAKE_MISSING_RECEIPT=api", "DEPLOYS=api:100:preflight:future")
 	requireEvents(t, result, []string{deployEventUnpinned("api", 100, true) + "\t--preflight\t--allow-missing-image"})
+}
+
+// The signature-sized base64 string the fake chip answers with.
+var rolloutFakeChipSignature = strings.Repeat("A", 6170) + "=="
+
+var rolloutServices = []string{"config-updater", "grafana", "mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "proxy", "gossip"}
+
+// Every image's pin is signed once, before the first promotion, by the build
+// machine's chip with its key id, over exactly the line warpctl image-pin
+// gives for the env, service, version and recorded digest; the signature file
+// is kept beside the receipt and every deploy passes it.
+func TestRolloutSignsEveryPinOnceWithTheBuildKey(t *testing.T) {
+	result := runRollout(t)
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	count, err := os.ReadFile(filepath.Join(result.home, "chipsign-count"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(count)) != fmt.Sprint(len(rolloutServices)) {
+		t.Fatalf("chip signatures = %s, want one per image (%d)", strings.TrimSpace(string(count)), len(rolloutServices))
+	}
+	statements, err := os.ReadFile(filepath.Join(result.home, "chipsign-statements"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ""
+	for _, service := range rolloutServices {
+		want += fmt.Sprintf("urnetwork-image-pin 1 main %s 2026.9.3+1036806790 %s\n", service, rolloutImageDigest(service))
+		sigs, err := os.ReadFile(filepath.Join(result.home, ".release-checkpoints", "2026.9.3-1036806790", "image-"+service+".pin.sigs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(sigs) != "urnetwork-signatures 1\nml-dsa-87 f16e7e1d7bd53451 "+rolloutFakeChipSignature+"\n" {
+			t.Errorf("%s signature file = %.80q", service, sigs)
+		}
+	}
+	if string(statements) != want {
+		t.Fatalf("the chip signed:\n%s\nwant:\n%s", statements, want)
+	}
+	if !strings.HasPrefix(result.events[0], "message\tmain `2026.9.3-1036806790` image digests") {
+		t.Fatalf("pins were not signed before the rollout's first step: %q", result.events[0])
+	}
+}
+
+// A pin a run signed already is kept, not signed again.
+func TestRolloutReusesTheSignatureFileOfASignedPin(t *testing.T) {
+	result := runRollout(t, "FAKE_SIGNED_PIN=api")
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	count, err := os.ReadFile(filepath.Join(result.home, "chipsign-count"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(count)) != fmt.Sprint(len(rolloutServices)-1) {
+		t.Fatalf("chip signatures = %s, want every image but api's", strings.TrimSpace(string(count)))
+	}
+	sigs, err := os.ReadFile(filepath.Join(result.home, ".release-checkpoints", "2026.9.3-1036806790", "image-api.pin.sigs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sigs), "signed-by-an-earlier-run") {
+		t.Fatalf("api's signature file was replaced: %q", sigs)
+	}
+}
+
+// Without the build machine's chip, or when the chip does not give a
+// signature, the release deploys nothing.
+func TestRolloutWithoutASignedPinDeploysNothing(t *testing.T) {
+	for _, environment := range [][]string{
+		{"FAKE_NO_CHIP=1"},
+		{"FAKE_CHIPSIGN=fail"},
+		{"FAKE_CHIPSIGN=short"},
+		{"FAKE_NO_CHIP=1", "DEPLOYS=api:25"},
+		{"FAKE_CHIPSIGN=short", "DEPLOYS=api:100:preflight:images"},
+	} {
+		result := runRollout(t, environment...)
+		if result.exitCode != 65 {
+			t.Errorf("%v: rollout exit = %d, want 65; output=%s", environment, result.exitCode, result.output)
+		}
+		for _, event := range result.events {
+			if strings.HasPrefix(event, "warpctl\tdeploy") {
+				t.Errorf("%v: an unsigned pin reached %q", environment, event)
+			}
+		}
+	}
 }

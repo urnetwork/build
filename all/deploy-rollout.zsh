@@ -309,6 +309,53 @@ release_image_digest() {
     REPLY="sha256:$sum"
 }
 
+# Signed pins (warp/warpctl/IMAGE-DIGESTS.md): a host runs a pin only when a
+# key built into warpctl signed it. The release signs each image's pin, the
+# line `warpctl image-pin` prints for the env, service, version and digest,
+# with the build machine's chip key (the key of BUILDER-SHA256SUMS, no
+# confirm), once, and keeps the signature file beside the image's receipt.
+#
+# REPLY: the path of the signature file of this release's pin of service $1
+# at digest $2. A missing chip tool or key, or a chip that does not sign,
+# refuses the deploy (65).
+release_image_pin_signatures() {
+    local service="$1" digest="$2"
+    local dir="${WARP_HOME:-}/.release-checkpoints/${EXTERNAL_WARP_VERSION:-}"
+    local sigs="$dir/image-$service.pin.sigs" statement signature fresh
+    local -i code
+    if [[ -s "$sigs" ]]; then
+        REPLY="$sigs"
+        return 0
+    fi
+    if [[ -z "${BUILD_CHIPSIGN:-}" || -z "${BUILD_CHIP_KEY:-}" || -z "${BUILD_CHIP_KEY_ID:-}" ]]; then
+        print -u2 -r -- "Cannot sign the image pin of $service: BUILD_CHIPSIGN, BUILD_CHIP_KEY and BUILD_CHIP_KEY_ID are not set (xops builder/build.sh sets them)"
+        return 65
+    fi
+    statement=$(mktemp "$dir/.image-$service.pin.XXXXXXXX") || return 65
+    if ! warpctl image-pin "$BUILD_ENV" "$service" "$WARP_VERSION" "$digest" > "$statement"; then
+        rm -f "$statement"
+        print -u2 -r -- "Cannot state the image pin of $service $WARP_VERSION at $digest"
+        return 65
+    fi
+    signature=$("$BUILD_CHIPSIGN" sign --key "$BUILD_CHIP_KEY" --key-id "$BUILD_CHIP_KEY_ID" \
+        --reason "Pin $service $EXTERNAL_WARP_VERSION" < "$statement")
+    code=$?
+    rm -f "$statement"
+    # an ML-DSA-87 signature is 4627 bytes: 6172 characters of base64
+    if (( code != 0 )) || [[ ${#signature} -ne 6172 || "$signature" == *[!A-Za-z0-9+/=]* ]]; then
+        print -u2 -r -- "The build machine's chip did not sign the image pin of $service $EXTERNAL_WARP_VERSION"
+        return 65
+    fi
+    fresh=$(mktemp "$dir/.image-$service.pin.sigs.XXXXXXXX") || return 65
+    if ! { print -r -- "urnetwork-signatures 1" && print -r -- "ml-dsa-87 $BUILD_CHIP_KEY_ID $signature"; } > "$fresh" ||
+       ! mv -f "$fresh" "$sigs"; then
+        rm -f "$fresh"
+        print -u2 -r -- "Cannot write the signature file of the image pin of $service ($sigs)"
+        return 65
+    fi
+    REPLY="$sigs"
+}
+
 # Promote one rollout step without waiting for version convergence, and preserve
 # Warpctl's status before reporting success.
 # Config-updater, lb, transparent proxy, and statusless Gossip blocks cannot
@@ -358,11 +405,14 @@ warp_rollout_deploy() {
     esac
 
     # Every deploy pins this release's image by the digest the builder
-    # recorded. The future-image preflight runs before the images exist, so it
-    # checks no image and pins none.
+    # recorded, with the pin's signature file. The future-image preflight runs
+    # before the images exist, so it checks no image and pins none.
     if [[ "${3:-}" != preflight || "${4:-}" != future ]]; then
+        local digest
         release_image_digest "$service" || return $?
-        deploy_args+=("--image-digest=$REPLY")
+        digest="$REPLY"
+        release_image_pin_signatures "$service" "$digest" || return $?
+        deploy_args+=("--image-digest=$digest" "--image-signatures=$REPLY")
     fi
 
     # Preflight uses precisely the same classification and guard arguments as
@@ -423,14 +473,17 @@ warp_rollout() {
     # Gossip has no status route and stays a single pass at 100%.
     single_pass_services=(gossip)
 
-    # Every image this rollout deploys must have its recorded digest before
-    # the first promotion: a release missing one deploys nothing. The digests
-    # go to the release's messages, so a later hand rollout or rollback can
-    # pin the same content.
+    # Every image this rollout deploys must have its recorded digest and a
+    # signed pin before the first promotion: a release missing one deploys
+    # nothing. The digests go to the release's messages, so a later hand
+    # rollout or rollback can pin the same content.
     local -a pinned_images
+    local digest
     for service in config-updater grafana "${staged_services[@]}" "${single_pass_services[@]}"; do
         release_image_digest "$service" || return $?
-        pinned_images+=("${service} ${REPLY}")
+        digest="$REPLY"
+        release_image_pin_signatures "$service" "$digest" || return $?
+        pinned_images+=("${service} ${digest}")
     done
     builder_message "${BUILD_ENV} \`${EXTERNAL_WARP_VERSION}\` image digests (warpctl deploy --image-digest): \`\`\`${(F)pinned_images}\`\`\`"
 

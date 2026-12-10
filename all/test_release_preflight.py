@@ -129,6 +129,9 @@ os.execv(sys.executable,[sys.executable,*args])
             receipt = ('{"fixture":"image index of %s"}' % name).encode()
             (receipts / f"image-{name}.json").write_bytes(receipt)
             self.image_digests[name] = "sha256:" + hashlib.sha256(receipt).hexdigest()
+            # a pin an earlier run signed: the preflight passes it unchanged
+            (receipts / f"image-{name}.pin.sigs").write_text(
+                "urnetwork-signatures 1\nml-dsa-87 f16e7e1d7bd53451 fixture\n")
         self.children = []
         self.unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
                                           start_new_session=True)
@@ -233,7 +236,8 @@ exit "$code"
                     elif name in ("grafana", "taskworker", "api", "connect", "web", "app", "mcp"):
                         expected += ["--only-older"]
                     if phase == "images":
-                        expected += ["--image-digest=" + self.image_digests[name]]
+                        expected += ["--image-digest=" + self.image_digests[name],
+                                     "--image-signatures=" + str(self.root / ".release-checkpoints" / "9999.0.0-0" / f"image-{name}.pin.sigs")]
                     expected += ["--preflight"]
                     if phase == "future":
                         expected += ["--allow-missing-image"]
