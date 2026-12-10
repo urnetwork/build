@@ -885,7 +885,7 @@ func TestRunReleasesQuicGoLikeGlog(t *testing.T) {
 			t.Errorf("%s requires the released glog but not the released quic-go", block[1])
 		}
 	}
-	wantPublished := []string{"connect", "proxy", "sdk/build", "sdk/cgo", "sdk/js", "sdk", "sn", "server"}
+	wantPublished := []string{"connect", "proxy", "sdk/build", "sdk/cgo", "sdk/js", "sdk", "sn", "server", "openwrt"}
 	if strings.Join(published, " ") != strings.Join(wantPublished, " ") {
 		t.Errorf("published module edits = %v, want %v", published, wantPublished)
 	}

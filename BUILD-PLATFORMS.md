@@ -17,6 +17,7 @@ can verify a build on each platform before committing.
 | Linux | `build-linux.sh` | zig (cgo cross) + Docker (Ubuntu 22.04 daemon / 24.04 GUI) | `*.deb`, `*.install.tar.gz`, `*.rpm`, `*.pkg.tar.zst`, `*.AppImage` (amd64, arm64) |
 | Windows | `build-windows.sh` | QEMU/HVF Windows VM | `*.msi` (x64, arm64) |
 | Android (F-Droid) | `build-fdroid.sh` | Docker (F-Droid buildserver) | github/ungoogle `*.apk` |
+| OpenWrt | `openwrt/scripts/build-release.sh` | Go (static cross-builds) + Docker (`apk mkpkg`) | `urnetwork_<v>_<arch>.apk`, `urnetwork_<v>_<arch>.ipk`, `urnetwork-openwrt-<v>-linux-<goarch>.tar.gz` |
 
 For the iOS/macOS xcframework and the Play-store Android aar (the gomobile
 bindings, not covered by a `build-*.sh`), see `sdk/build/` — `make build_apple`
@@ -155,6 +156,28 @@ OUT_DIR=/tmp/linux-out \
   `urnetwork-daemon-<v>-<pkgarch>.pkg.tar.zst` (`<rpmarch>` and `<pkgarch>` are
   `x86_64`/`aarch64`), and `URnetwork-<v>-<arch>.AppImage` in `OUT_DIR`
   (default `$BUILD_HOME/out/desktop/linux`). The AppImage has no `.zsync`.
+
+## OpenWrt — apk + ipk
+
+The openwrt repository builds its own release: a static Go binary
+(`CGO_ENABLED=0`) for each CPU family OpenWrt runs on (arm64, arm, amd64, 386
+and the four MIPS families, softfloat), packed as an `.apk` (OpenWrt 25.12 and
+the snapshots; `apk mkpkg` in a pinned Alpine container) and an `.ipk` (OpenWrt
+24.10) for each OpenWrt package architecture, plus the tarball its feed
+Makefile downloads. It checks every file, and runs the arm64 binary on
+OpenWrt's userland, before it returns. It builds the sibling checkouts its
+`go.mod` replaces (sdk, connect, glog, quic-go, goidenticons, gvisor):
+
+```bash
+cd openwrt
+VERSION=2026.1.1-1000000000 OUT_DIR=/tmp/openwrt-out scripts/build-release.sh arm64
+```
+
+- Name GOARCHes to limit the families (default: all eight); `run.sh` builds
+  all of them into `openwrt/build/release` and uploads every package.
+- `openwrt/test.sh`, which the release's test loop runs, builds and checks the
+  arm64 release; `openwrt/tests/openwrt-rootfs.sh` installs, upgrades and
+  removes the packages on OpenWrt 24.10, 25.12 and a snapshot (needs network).
 
 ## Windows — MSI
 
