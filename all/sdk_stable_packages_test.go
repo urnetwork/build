@@ -304,7 +304,7 @@ func TestRunSDKStableLeavesVirusTotalQuotaToNightlyAssets(t *testing.T) {
 	}
 	later := []string{"URnetwork-0.0.0-123-arm64.flatpak", "com.bringyour.network-0.0.0-123.apk"}
 	nightly := append([]string{sdkNightlyAsset}, later...)
-	setup := componentFunctions(t, "virustotal", "virustotal_unavailable", "virustotal_verify") + sdkStableVirusTotalSetup
+	setup := componentFunctions(t, "virustotal_curl", "virustotal", "virustotal_unavailable", "virustotal_verify") + sdkStableVirusTotalSetup
 	for _, testCase := range []struct {
 		budget          string
 		nightlyStatus   []string

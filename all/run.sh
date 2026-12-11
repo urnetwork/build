@@ -2713,9 +2713,12 @@ github_release_upload () {
     fi
     virustotal "$1" "$2"
 
-    # This transport preserves GitHub's response headers/message and retries
-    # only explicit rate-limit rejections. Ambiguous transport failures,
-    # duplicate assets, and permanent authorization failures remain fail-closed.
+    # This transport preserves GitHub's response headers/message, retries
+    # explicit rate-limit rejections, and aborts a connection that stalls. After
+    # a stall, another transport failure or a 5xx it lists the release's assets:
+    # an upload that landed counts, its own "starter" leftover is deleted, and
+    # the upload is tried again within the retry budget. A duplicate asset or a
+    # permanent authorization failure remains fail-closed.
     GITHUB_UPLOAD=$("$BUILD_HOME/all/github-release-upload.zsh" \
         "$GITHUB_UPLOAD_URL" "$1" "$2")
     error_trap "github release upload $1"
@@ -2853,11 +2856,39 @@ github_release_upload_staged () {
 # analysis latency — must not block the release. Once the quota trips, later
 # artifacts skip the scan entirely instead of each burning the retry window.
 VIRUSTOTAL_QUOTA_EXCEEDED=""
+
+# virustotal_curl ARGS...: one VirusTotal request through BUILD_CURL, with a
+# connect timeout and a stall abort, so a dead connection cannot hang the
+# release (2026-12-11); the GETs add a --max-time of their own, the upload
+# does not, as a large file can be slow and still be moving. A network
+# failure is tried twice more, 10 seconds apart. The output and status are
+# then the last attempt's, for the callers' existing handling; an HTTP error
+# is not tried again.
+virustotal_curl () {
+    local output attempt
+    local -i curl_status
+    for attempt in 1 2 3; do
+        output=$("${BUILD_CURL[@]}" --connect-timeout 30 --speed-limit 1024 --speed-time 120 "$@")
+        curl_status=$?
+        case $curl_status in
+            5|6|7|16|18|28|35|52|55|56|92) ;;
+            *) break ;;
+        esac
+        if (( attempt < 3 )); then
+            print -u2 -- "virustotal request failed (curl transport error $curl_status); trying again in 10s ($attempt/3)"
+            sleep 10
+        fi
+    done
+    print -r -- "$output"
+    return $curl_status
+}
+
 virustotal () {
     SHA256=`shasum -a 256 "$2" | awk '{ print $1 }'`
 
     if [ "$VIRUSTOTAL_API_KEY" ] && [ ! "$VIRUSTOTAL_QUOTA_EXCEEDED" ]; then
-        VIRUSTOTAL_PREPARE_UPLOAD=`$BUILD_CURL \
+        VIRUSTOTAL_PREPARE_UPLOAD=`virustotal_curl \
+            --max-time 60 \
             -H 'Accept: application/json' \
             -H "x-apikey: $VIRUSTOTAL_API_KEY" \
             https://www.virustotal.com/api/v3/files/upload_url`
@@ -2866,7 +2897,7 @@ virustotal () {
             virustotal_unavailable "$1" "prepare upload failed ($VIRUSTOTAL_PREPARE_UPLOAD)"
             return
         fi
-        VIRUSTOTAL_UPLOAD=`$BUILD_CURL \
+        VIRUSTOTAL_UPLOAD=`virustotal_curl \
             -X POST \
             -H 'Accept: application/json' \
             -H 'Content-Type: multipart/form-data' \
@@ -2896,8 +2927,16 @@ virustotal_unavailable () {
 }
 
 virustotal_verify () {
+    # the polls below take about 15 minutes; this bounds them when each
+    # request is slow too
+    local deadline=$(( SECONDS + 1200 ))
     for i in {0..90}; do
-        VIRUSTOTAL_ANALYSIS=`$BUILD_CURL \
+        if (( SECONDS >= deadline )); then
+            echo "virustotal analysis $1 ($2) gave no verdict within 20 minutes"
+            return 1
+        fi
+        VIRUSTOTAL_ANALYSIS=`virustotal_curl \
+            --max-time 60 \
             -H 'Accept: application/json' \
             -H "x-apikey: $VIRUSTOTAL_API_KEY" \
             "https://www.virustotal.com/api/v3/analyses/$2"`
