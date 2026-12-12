@@ -265,7 +265,7 @@ go build -trimpath -o "$BUILD_HOME/urnetwork" ./cmd/urnetwork
 }
 
 // The stage between the draft and the release: build-release.sh's files are
-// link checked, then every package and tarball goes through
+// bundled and link checked, then only the bundle goes through
 // github_release_upload. A failed build stops the release with its own exit
 // status, before any upload.
 func TestRunPublishesOpenWrtPackagesBeforeTheRelease(t *testing.T) {
@@ -324,17 +324,26 @@ done
 		t.Fatalf("openwrt stage exited %d:\n%s", code, events)
 	}
 	out := filepath.Join(home, "openwrt", "build", "release")
+	bundle := "urnetwork-openwrt-" + openwrtTestVersion + "-packages.tar.gz"
 	want := strings.Join([]string{
 		"release_build openwrt " + out,
 		"release_complete openwrt " + out,
 		"go_link_check " + out + "/bin",
-		"upload urnetwork-openwrt-" + openwrtTestVersion + "-linux-arm64.tar.gz urnetwork-openwrt-" + openwrtTestVersion + "-linux-arm64.tar.gz",
-		"upload urnetwork_" + openwrtTestVersion + "_aarch64_generic.apk urnetwork_" + openwrtTestVersion + "_aarch64_generic.apk",
-		"upload urnetwork_" + openwrtTestVersion + "_aarch64_generic.ipk urnetwork_" + openwrtTestVersion + "_aarch64_generic.ipk",
+		"upload " + bundle + " " + bundle,
 		"stage finished",
 	}, "\n") + "\n"
 	if events != want {
 		t.Fatalf("openwrt stage events:\n%s\nwant:\n%s", events, want)
+	}
+	members, err := exec.Command("tar", "-tzf", filepath.Join(out, bundle)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("list OpenWrt bundle: %v\n%s", err, members)
+	}
+	wantMembers := "urnetwork-openwrt-" + openwrtTestVersion + "-linux-arm64.tar.gz\n" +
+		"urnetwork_" + openwrtTestVersion + "_aarch64_generic.apk\n" +
+		"urnetwork_" + openwrtTestVersion + "_aarch64_generic.ipk\n"
+	if string(members) != wantMembers {
+		t.Fatalf("OpenWrt bundle members:\n%s\nwant:\n%s", members, wantMembers)
 	}
 
 	code, events, _ = run("#!/bin/sh\necho 'synthetic build failure' >&2\nexit 3\n")

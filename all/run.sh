@@ -3274,22 +3274,23 @@ builder_message "proxy socks \`${EXTERNAL_WARP_VERSION}\` available - https://gi
 # pinned Alpine container, then checks every file (each package's metadata,
 # files and modes, the same binary in each, and the arm64 binary starting on
 # OpenWrt's own userland in a container) before anything here uploads it.
-# Required: a failure stops the release, and the uploads below put every file's
-# sha256 in the signed BUILDER-SHA256SUMS.
+# The nightly carries one signed bundle. The release program verifies and
+# expands it to individual files for OpenWrt releases and the package feed.
 openwrt_out="$BUILD_HOME/openwrt/build/release"
+openwrt_bundle="$openwrt_out/urnetwork-openwrt-${EXTERNAL_WARP_VERSION}-packages.tar.gz"
 if release_build openwrt "$openwrt_out"; then
 VERSION="$EXTERNAL_WARP_VERSION" OUT_DIR="$openwrt_out" "$BUILD_HOME/openwrt/scripts/build-release.sh"
 error_trap 'build openwrt packages'
+openwrt_assets=("$openwrt_out/"urnetwork-openwrt-*-linux-*.tar.gz(N) "$openwrt_out/"urnetwork_*.apk(N) "$openwrt_out/"urnetwork_*.ipk(N))
+require_build_artifacts "${openwrt_assets[@]}"
+error_trap 'required openwrt packages'
+COPYFILE_DISABLE=1 tar --format ustar -C "$openwrt_out" -czf "$openwrt_bundle" -- "${openwrt_assets[@]:t}"
+error_trap 'bundle openwrt packages'
 release_complete openwrt "$openwrt_out"
 fi
 go_link_check "$openwrt_out/bin"
 error_trap 'openwrt Go module link check'
-openwrt_assets=("$openwrt_out/"urnetwork-openwrt-*.tar.gz(N) "$openwrt_out/"urnetwork_*.apk(N) "$openwrt_out/"urnetwork_*.ipk(N))
-require_build_artifacts "${openwrt_assets[@]}"
-error_trap 'required openwrt packages'
-for openwrt_asset in "${openwrt_assets[@]}"; do
-    github_release_upload "${openwrt_asset:t}" "$openwrt_asset"
-done
+github_release_upload "${openwrt_bundle:t}" "$openwrt_bundle"
 
 builder_message "openwrt \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
