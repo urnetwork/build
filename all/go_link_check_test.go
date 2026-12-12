@@ -372,7 +372,7 @@ func TestRunChecksGoLinksBeforePublishing(t *testing.T) {
 			// the OpenWrt binaries the packages hold, built or retained
 			after:  "release_complete openwrt ",
 			check:  "fi\ngo_link_check \"$openwrt_out/bin\"\nerror_trap 'openwrt Go module link check'\n",
-			before: []string{"github_release_upload \"${openwrt_asset:t}\" \"$openwrt_asset\""},
+			before: []string{"github_release_upload \"${openwrt_bundle:t}\" \"$openwrt_bundle\""},
 		},
 		{
 			after:  "error_trap 'retained required windows artifacts'\n",
