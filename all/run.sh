@@ -2462,7 +2462,18 @@ error_trap 'linux push branch'
 error_trap 'web push branch'
 
 
-(cd $BUILD_HOME/warp && 
+# Warp's load balancer uses the same log identifier hasher as Connect.
+# The development replacements for Connect, glog and quic-go point at
+# module roots that move into versioned subdirectories during preparation.
+(cd "$BUILD_HOME/warp" &&
+    go_mod_edit_require github.com/urnetwork/connect &&
+    go_mod_drop_require github.com/urnetwork/glog &&
+    go_mod_drop_require github.com/urnetwork/quic-go &&
+    go_mod_edit_gvisor &&
+    go mod tidy)
+error_trap 'warp release dependencies'
+
+(cd $BUILD_HOME/warp &&
     git_commit &&
     git_tag)
 error_trap 'warp push branch'
