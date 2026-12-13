@@ -563,7 +563,7 @@ func TestRunPublishesManagerImageUnderAppServiceNameBeforeRollout(t *testing.T) 
 		t.Fatal("run.sh does not enter the canonical rollout")
 	}
 
-	managerBuild := `(cd $BUILD_HOME && warpctl build $BUILD_ENV web/manager/Makefile)`
+	managerBuild := `(cd $BUILD_HOME && GOWORK="$nginx_image_work" warpctl build $BUILD_ENV web/manager/Makefile)`
 	alias := `(cd $BUILD_HOME && warpctl import $BUILD_ENV "bringyour/${BUILD_ENV}-manager:${EXTERNAL_WARP_VERSION}" --service_name=app)`
 	managerBuildAt := strings.Index(runSource, managerBuild)
 	aliasAt := strings.Index(runSource, alias)

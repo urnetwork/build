@@ -1805,6 +1805,20 @@ go_mod_edit_gvisor () {
     go mod edit -replace="gvisor.dev/gvisor=github.com/urnetwork/gvisor@$GVISOR_GO_VERSION"
 }
 
+# The nginx front ends share the selected Warp, including the replacements
+# needed by its Connect log scrubber. Go ignores replacements in dependencies.
+nginx_release_workspace () {
+    local dir
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/urnetwork-nginx-gowork.XXXXXX") || return $?
+    (cd "$dir" &&
+        GOWORK=off go work init "$BUILD_HOME/web" "$WARP_HOME/mmm/mmm" &&
+        go work edit \
+            "-replace=github.com/urnetwork/warp=$BUILD_HOME/warp" \
+            "-replace=github.com/pion/sctp=$BUILD_HOME/connect/sctp" \
+            "-replace=gvisor.dev/gvisor=$BUILD_HOME/gvisor" go.work) || return $?
+    print -r -- "$dir/go.work"
+}
+
 go_mod_drop_require () {
     go mod edit -dropreplace=$1 &&
     go mod edit -droprequire=$1
@@ -2477,6 +2491,13 @@ error_trap 'warp release dependencies'
     git_commit &&
     git_tag)
 error_trap 'warp push branch'
+
+nginx_check_work=$(nginx_release_workspace)
+error_trap 'prepare nginx release workspace'
+GOWORK="$nginx_check_work" GOOS=linux GOARCH=arm64 go -C "$BUILD_HOME/web" build -o "${nginx_check_work:h}/" ./web ./manager &&
+    GOWORK="$nginx_check_work" GOOS=linux GOARCH=arm64 go -C "$WARP_HOME/mmm/mmm" build -o "${nginx_check_work:h}/mmm" .
+error_trap 'compile web, manager and MMM against release Warp'
+rm -rf "${nginx_check_work:h}"
 
 
 (cd $BUILD_HOME/localizations &&
@@ -4147,10 +4168,13 @@ release_image_receipt proxy
 error_trap 'verify retained proxy image digest'
 builder_message "service proxy \`${EXTERNAL_WARP_VERSION}\` available"
 
+nginx_image_work=$(nginx_release_workspace)
+error_trap 'prepare nginx image workspace'
+
 if release_build image-web "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-web.json"; then
 release_image_publication_begin web
 error_trap 'verify unpublished web image'
-(cd $BUILD_HOME && URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 warpctl build $BUILD_ENV web/web/Makefile)
+(cd $BUILD_HOME && GOWORK="$nginx_image_work" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 warpctl build $BUILD_ENV web/web/Makefile)
 error_trap 'warpctl build web'
 release_image_publication_complete web
 error_trap 'record web image digest'
@@ -4163,26 +4187,16 @@ builder_message "service web \`${EXTERNAL_WARP_VERSION}\` available"
 # The mmm service is the nginx front for the sites whose source lives in mmm
 # (mmm/mmm/PLAN.md). It builds from the checked and sealed mmm checkout above,
 # and warpctl names an image after its Makefile's directory,
-# so this publishes the service mmm. Its module replaces warp with ../../warp,
-# which from $WARP_HOME/mmm is the developer's warp checkout rather than this
-# release's, so a workspace outside both checkouts pins it to the release's
-# warp. mmm's Makefile and ur.io's astro build read WEB_BUILD_CHECKS by that
+# so this publishes the service mmm. Its workspace pins the release's Warp.
+# mmm's Makefile and ur.io's astro build read WEB_BUILD_CHECKS by that
 # name. Preserve the network snapshot generated and checked by the candidate
 # build, then committed and sealed above: live refresh here would change a
 # pinned input after hours of artifact work, just before image publication.
 if release_build image-mmm "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-mmm.json" "$WARP_HOME/mmm/mmm/build/linux" "$WARP_HOME/mmm/mmm/build/darwin"; then
 release_image_publication_begin mmm
 error_trap 'verify unpublished mmm image'
-mmm_go_work_dir=$(mktemp -d "${TMPDIR:-/tmp}/urnetwork-mmm-gowork.XXXXXX")
-error_trap 'mmm go workspace'
-printf 'go %s\n\nuse %s\n\nreplace github.com/urnetwork/warp => %s\n' \
-    "$(awk '$1 == "go" { print $2; exit }' "$WARP_HOME/mmm/mmm/go.mod")" \
-    "$WARP_HOME/mmm/mmm" \
-    "$BUILD_HOME/warp" > "$mmm_go_work_dir/go.work"
-error_trap 'mmm go workspace'
-(cd $BUILD_HOME && GOWORK="$mmm_go_work_dir/go.work" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 UR_PRESERVE_NETWORK_STATS=1 warpctl build $BUILD_ENV "$WARP_HOME/mmm/mmm/Makefile")
+(cd $BUILD_HOME && GOWORK="$nginx_image_work" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 UR_PRESERVE_NETWORK_STATS=1 warpctl build $BUILD_ENV "$WARP_HOME/mmm/mmm/Makefile")
 error_trap 'warpctl build mmm'
-rm -rf "$mmm_go_work_dir"
 release_verify_mmm
 error_trap 'verify four MMM binaries use release Warp and version'
 release_image_publication_complete mmm
@@ -4198,7 +4212,7 @@ builder_message "service mmm \`${EXTERNAL_WARP_VERSION}\` available"
 if release_build image-manager "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-manager.json"; then
 release_image_publication_begin manager
 error_trap 'verify unpublished manager image'
-(cd $BUILD_HOME && warpctl build $BUILD_ENV web/manager/Makefile)
+(cd $BUILD_HOME && GOWORK="$nginx_image_work" warpctl build $BUILD_ENV web/manager/Makefile)
 error_trap 'warpctl build web/manager'
 release_image_publication_complete manager
 error_trap 'record manager image digest'
@@ -4207,6 +4221,7 @@ fi
 release_image_receipt manager
 error_trap 'verify retained manager image digest'
 builder_message "service web/manager \`${EXTERNAL_WARP_VERSION}\` available"
+rm -rf "${nginx_image_work:h}"
 
 # The manager source directory supplies the deployed `app` service.  warpctl
 # derives an image name from the Makefile directory, so explicitly publish the
