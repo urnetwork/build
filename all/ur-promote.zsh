@@ -1,26 +1,30 @@
 #!/usr/bin/env zsh
-# Promotes a signed ur release to ur.io (DESIGN.md §4.10; REPO-M3-01; plan-REPO-release-signature-flow,
-# decided 2026-11-06): once both holders have signed a release's SHA256SUMS (ur-sign-release.zsh), this
-# verifies the signature again against the published RELEASE-KEY.pub, then stages
+# Promotes a signed ur release to ur.io (DESIGN.md §4.10, D-REPO-12; REPO-M3-01; owner decisions 821's
+# answer 6 and 822): once both holders have signed a release's SHA256SUMS twice (ur-sign-release.zsh),
+# this verifies both signatures again, the RSA-4096 one against the published RELEASE-KEY.pub with
+# ssh-keygen and the ML-DSA-87 one against RELEASE-KEY.mldsa with ur-sign, then stages
 #
 #   mmm/ur.io/astro/public/recurd/ur/<version>/SHA256SUMS
 #   mmm/ur.io/astro/public/recurd/ur/<version>/SHA256SUMS.sig
+#   mmm/ur.io/astro/public/recurd/ur/<version>/SHA256SUMS.mldsa
 #   mmm/ur.io/astro/public/recurd/ur/latest.json, a copy of the release's ur-release.json
 #
 # as one commit on the mmm checkout for the owner to push and deploy. install.sh reads latest.json,
-# verifies the sums' signature and latest.json's own line in them, then fetches the artifact from the
+# verifies the sums' RSA signature and latest.json's own line in them, then fetches the artifact from the
 # GitHub release. ur's artifacts are not copied here: GitHub serves them, and the signed sums bind them.
 #
 #   ur-promote.zsh <version> <sig>
 #
-# <sig> is SHA256SUMS.sig, with the release's SHA256SUMS and ur-release.json beside it.
-# UR_RELEASE_KEY names the published key (default: the sidecar checkout's RELEASE-KEY.pub beside this
-# build checkout), and UR_PROMOTE_MMM the mmm checkout (default: beside it too).
+# <sig> is SHA256SUMS.sig, with the release's SHA256SUMS, SHA256SUMS.mldsa and ur-release.json beside
+# it. UR_RELEASE_KEY and UR_RELEASE_KEY_MLDSA name the published keys (default: the sidecar checkout's
+# RELEASE-KEY.pub and RELEASE-KEY.mldsa beside this build checkout), UR_SIGN the ur-sign program
+# (default: ur-sign on PATH), and UR_PROMOTE_MMM the mmm checkout (default: beside it too).
 #
-# It refuses a signature that does not verify, sums that do not list this ur-release.json, an
+# It refuses a release without both signatures, either signature that does not verify, a key in an old
+# form (Ed25519, RSA under 4096 bits, ML-DSA-65), sums that do not list this ur-release.json, an
 # ur-release.json of another version, a latest.json it would move backward and a dirty mmm, and a
-# refusal changes nothing. RELEASE-KEY.pub does not exist until the key ceremony (EXT-3), and its
-# absence is a refusal: never commit a placeholder. Publishing waits on D-TRUST-3: no sidecar ships
+# refusal changes nothing. Neither key file exists until the key ceremony (EXT-3), and the absence of
+# either is a refusal: never commit a placeholder. Publishing waits on D-TRUST-3: no sidecar ships
 # before stage 1 and 7-day tokens. Nothing here pushes.
 #
 # exit: 0 promoted; 1 refused; 64 usage
@@ -40,21 +44,31 @@ version="$1"
 signature="$2"
 script_root="${0:A:h:h:h}"
 release_key="${UR_RELEASE_KEY:-$script_root/sidecar/RELEASE-KEY.pub}"
+release_key_mldsa="${UR_RELEASE_KEY_MLDSA:-$script_root/sidecar/RELEASE-KEY.mldsa}"
 mmm="${UR_PROMOTE_MMM:-$script_root/mmm}"
 public="ur.io/astro/public/recurd/ur"
 
 [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' ]] || ur_promote_die "$version is not a release version yyyy.m.d-code"
 directory="${signature:h}"
 sums="$directory/SHA256SUMS"
+mldsa_signature="$directory/SHA256SUMS.mldsa"
 release="$directory/ur-release.json"
-[[ -s "$signature" && -s "$sums" && -s "$release" ]] ||
-    ur_promote_die "$directory must hold SHA256SUMS, SHA256SUMS.sig and ur-release.json"
+[[ -s "$signature" && -s "$mldsa_signature" && -s "$sums" && -s "$release" ]] ||
+    ur_promote_die "$directory must hold SHA256SUMS, both its signatures SHA256SUMS.sig and SHA256SUMS.mldsa, and ur-release.json"
 
-# the published key: one Ed25519 line, or nothing to promote with until the ceremony
-[[ -s "$release_key" ]] || ur_promote_die "$release_key does not exist: the release key ceremony (EXT-3) has not run, so nothing can be promoted"
+# the published keys: one RSA-4096 line and one ML-DSA-87 line, or nothing to verify with until the
+# ceremony; an Ed25519 or shorter RSA key, or an ML-DSA-65 one, is an old form and refused (owner decision 822)
+[[ -s "$release_key" ]] || ur_promote_die "$release_key does not exist: the release key ceremony (EXT-3) has not run, so no release is signed"
+[[ -s "$release_key_mldsa" ]] || ur_promote_die "$release_key_mldsa does not exist: the release key ceremony (EXT-3) has not run, so no release is signed"
 key_lines=$(grep -c . "$release_key")
 key_type=$(awk 'NF { print $1; exit }' "$release_key")
-[[ "$key_lines" == 1 && "$key_type" == ssh-ed25519 ]] || ur_promote_die "$release_key is not one ssh-ed25519 key"
+[[ "$key_lines" == 1 && "$key_type" == ssh-rsa ]] || ur_promote_die "$release_key is not one ssh-rsa key: the release keys are RSA-4096 and ML-DSA-87 (owner decision 822)"
+key_bits=$(ssh-keygen -l -f "$release_key" 2> /dev/null | awk '{ print $1 }')
+[[ "$key_bits" == 4096 ]] || ur_promote_die "$release_key is not a 4096-bit RSA key"
+ur_sign="${UR_SIGN:-ur-sign}"
+command -v "$ur_sign" > /dev/null || ur_promote_die "no ur-sign program: build the sidecar repository's cmd/ur-sign and name it in UR_SIGN"
+mldsa_fingerprint=$("$ur_sign" fingerprint "$release_key_mldsa") || ur_promote_die "$release_key_mldsa is not one ML-DSA-87 key"
+rsa_fingerprint=$(ssh-keygen -l -f "$release_key" | awk '{ print $2 }')
 
 work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -62,6 +76,10 @@ print -r -- "ur-release namespaces=\"ur-release\" $(awk 'NF { print $1, $2; exit
 ssh-keygen -Y verify -f "$work/allowed_signers" -I ur-release -n ur-release -s "$signature" < "$sums" > "$work/verify.log" 2>&1 || {
     cat "$work/verify.log" >&2
     ur_promote_die "SHA256SUMS.sig does not verify against $release_key"
+}
+"$ur_sign" verify "$release_key_mldsa" "$sums" "$mldsa_signature" > "$work/verify.log" 2>&1 || {
+    cat "$work/verify.log" >&2
+    ur_promote_die "SHA256SUMS.mldsa does not verify against $release_key_mldsa"
 }
 awk 'NF != 2 || length($1) != 64 || $2 !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ { bad = 1 } END { exit bad }' "$sums" ||
     ur_promote_die "SHA256SUMS holds a line that is not shasum -a 256's"
@@ -111,12 +129,13 @@ head=$(git -C "$mmm" rev-parse HEAD) || exit 1
 mkdir -p "$mmm/$public/$version" || exit 1
 cp "$sums" "$mmm/$public/$version/SHA256SUMS" &&
     cp "$signature" "$mmm/$public/$version/SHA256SUMS.sig" &&
+    cp "$mldsa_signature" "$mmm/$public/$version/SHA256SUMS.mldsa" &&
     cp "$release" "$mmm/$public/latest.json" &&
-    git -C "$mmm" add -- "$public/$version/SHA256SUMS" "$public/$version/SHA256SUMS.sig" "$public/latest.json" &&
+    git -C "$mmm" add -- "$public/$version/SHA256SUMS" "$public/$version/SHA256SUMS.sig" "$public/$version/SHA256SUMS.mldsa" "$public/latest.json" &&
     git -C "$mmm" commit -q -m "Promote ur $version: its signed SHA256SUMS and latest.json on ur.io" || {
         git -C "$mmm" reset -q --hard "$head"
         git -C "$mmm" clean -q -fd -- "$public"
         ur_promote_die "the promotion commit failed; mmm is back at $head"
     }
-print -r -- "promoted ur $version in $mmm"
+print -r -- "promoted ur $version in $mmm, signed by RSA-4096 $rsa_fingerprint and ML-DSA-87 $mldsa_fingerprint"
 print -r -- "owner: git -C $mmm push origin $(git -C "$mmm" symbolic-ref --quiet --short HEAD || print -r -- HEAD)"
