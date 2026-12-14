@@ -1,29 +1,153 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// ur's release integrity (REPO-M3-01): the sums run.sh makes after every artifact, the offline
-// ceremony's ur-sign-release.zsh and ur-promote.zsh, round trip and refusals. Every key here is a
-// throwaway one, generated in a temp directory and gone with it: no key touches the build host's
-// home, the repository or vault.
+// ur's release integrity (REPO-M3-01; DESIGN.md §4.10, D-REPO-12; owner decisions 821's answer 6 and
+// 822): the sums run.sh makes after every artifact, the offline ceremony's ur-sign-release.zsh and
+// ur-promote.zsh, round trip and refusals, with both release signatures, RSA-4096 by ssh-keygen and
+// ML-DSA-87 by the sidecar repository's ur-sign. Every key here is a throwaway one, generated in a temp
+// directory and gone with it: no key touches the build host's home, the repository or vault.
 
 package allbuild
 
 import (
+	"encoding/base64"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
-// A throwaway Ed25519 key in a temp directory, and its public line.
+// RSA-4096 keys take ssh-keygen tens of seconds on a loaded host, so the package makes two once, in a
+// directory TestMain removes, and hands them out in turn: two calls in a row never share a key. ur-sign
+// is built once beside them.
+var (
+	releaseKeyPoolDirectory string
+	releaseKeyPoolOnce      sync.Once
+	releaseKeyPoolErr       error
+	releaseKeyPoolNext      atomic.Uint64
+	urSignOnce              sync.Once
+	urSignPath              string
+	urSignErr               string
+)
+
+const releaseKeyPoolSize = 2
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if releaseKeyPoolDirectory != "" {
+		os.RemoveAll(releaseKeyPoolDirectory)
+	}
+	os.Exit(code)
+}
+
+func releaseKeyPool(t *testing.T) string {
+	t.Helper()
+	releaseKeyPoolOnce.Do(func() {
+		releaseKeyPoolDirectory, releaseKeyPoolErr = os.MkdirTemp("", "ur-release-keys-")
+		if releaseKeyPoolErr != nil {
+			return
+		}
+		var group sync.WaitGroup
+		errs := make([]error, releaseKeyPoolSize)
+		for index := range releaseKeyPoolSize {
+			group.Go(func() {
+				key := filepath.Join(releaseKeyPoolDirectory, "rsa-"+string(rune('0'+index)))
+				if output, err := exec.Command("ssh-keygen", "-q", "-t", "rsa", "-b", "4096", "-N", "", "-C", "ur-release", "-f", key).CombinedOutput(); err != nil {
+					errs[index] = errors.New(err.Error() + "\n" + string(output))
+				}
+			})
+		}
+		group.Wait()
+		releaseKeyPoolErr = errors.Join(errs...)
+	})
+	if releaseKeyPoolErr != nil {
+		t.Fatalf("ssh-keygen: %v", releaseKeyPoolErr)
+	}
+	return releaseKeyPoolDirectory
+}
+
+// A throwaway pair of release keys in a temp directory: the RSA-4096 private key and its published
+// line, each with its ML-DSA-87 twin beside it (releaseMldsaPrivate, releaseMldsaPublic).
 func throwawayReleaseKey(t *testing.T) (string, string) {
 	t.Helper()
+	pooled := filepath.Join(releaseKeyPool(t), "rsa-"+string(rune('0'+releaseKeyPoolNext.Add(1)%releaseKeyPoolSize)))
 	key := filepath.Join(t.TempDir(), "release-key")
-	if output, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "ur-release", "-f", key).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v\n%s", err, output)
+	for _, suffix := range []string{"", ".pub"} {
+		data, err := os.ReadFile(pooled + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(key+suffix, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if output, err := exec.Command(urSignProgram(t), "keygen", releaseMldsaPrivate(key), releaseMldsaPublic(key+".pub")).CombinedOutput(); err != nil {
+		t.Fatalf("ur-sign keygen: %v\n%s", err, output)
 	}
 	return key, key + ".pub"
+}
+
+// The ML-DSA-87 private key beside an RSA private key.
+func releaseMldsaPrivate(key string) string {
+	return key + ".mldsa-private"
+}
+
+// The published ML-DSA-87 key beside a published RSA key, as RELEASE-KEY.mldsa is beside RELEASE-KEY.pub.
+func releaseMldsaPublic(public string) string {
+	return strings.TrimSuffix(public, ".pub") + ".mldsa"
+}
+
+// The sidecar checkout beside this build checkout, or "".
+func siblingSidecar(t *testing.T) string {
+	t.Helper()
+	root := rolloutRoot(t)
+	for _, sidecar := range []string{filepath.Join(root, "..", "sidecar"), filepath.Join(root, "..", "..", "sidecar")} {
+		if _, err := os.Stat(filepath.Join(sidecar, "cli", "go.mod")); err == nil {
+			return sidecar
+		}
+	}
+	return ""
+}
+
+// ur-sign, built from the sidecar checkout beside this one into the test's temp directory, or named by
+// UR_SIGN. Without either the test skips: the ML-DSA-87 signature is that program's.
+func urSignProgram(t *testing.T) string {
+	t.Helper()
+	if program := os.Getenv("UR_SIGN"); program != "" {
+		return program
+	}
+	sidecar := siblingSidecar(t)
+	if sidecar == "" {
+		t.Skip("no sidecar checkout beside build to build ur-sign from, and no UR_SIGN")
+	}
+	urSignOnce.Do(func() {
+		program := filepath.Join(releaseKeyPool(t), "ur-sign")
+		build := exec.Command("go", "build", "-o", program, "./cmd/ur-sign")
+		build.Dir = sidecar
+		build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=", "CGO_ENABLED=0")
+		if output, err := build.CombinedOutput(); err != nil {
+			urSignErr = err.Error() + "\n" + string(output)
+			return
+		}
+		urSignPath = program
+	})
+	if urSignPath == "" {
+		t.Fatalf("build ur-sign: %s", urSignErr)
+	}
+	return urSignPath
+}
+
+// Signs path again with the ML-DSA-87 key beside key, replacing path's SHA256SUMS.mldsa.
+func resignMldsa(t *testing.T, key string, path string) {
+	t.Helper()
+	os.Remove(path + ".mldsa")
+	if output, err := exec.Command(urSignProgram(t), "sign", releaseMldsaPrivate(key), path, path+".mldsa").CombinedOutput(); err != nil {
+		t.Fatalf("ur-sign sign: %v\n%s", err, output)
+	}
 }
 
 var browserTestFiles = []string{"index.html", "loader.js", "worker.js", "sidecar.wasm"}
@@ -80,11 +204,20 @@ func TestPromotionRefusesSignedReleaseWithoutBrowserFiles(t *testing.T) {
 	}
 }
 
+// ur-sign-release.zsh; "sign <version> <key> <directory>" passes the ML-DSA-87 key beside <key> too.
 func runSign(t *testing.T, typed string, arguments ...string) componentResult {
+	t.Helper()
+	if len(arguments) == 4 && arguments[0] == "sign" {
+		arguments = []string{"sign", arguments[1], arguments[2], releaseMldsaPrivate(arguments[2]), arguments[3]}
+	}
+	return runSignExactly(t, typed, arguments...)
+}
+
+func runSignExactly(t *testing.T, typed string, arguments ...string) componentResult {
 	t.Helper()
 	command := exec.Command("zsh", append([]string{filepath.Join(rolloutRoot(t), "ur-sign-release.zsh")}, arguments...)...)
 	command.Stdin = strings.NewReader(typed + "\n")
-	command.Env = environmentWith("UR_RELEASE_KEY=")
+	command.Env = environmentWith("UR_RELEASE_KEY=", "UR_RELEASE_KEY_MLDSA=", "UR_SIGN="+urSignProgram(t))
 	output, err := command.CombinedOutput()
 	result := componentResult{output: string(output)}
 	if exitError, ok := err.(*exec.ExitError); ok {
@@ -114,7 +247,7 @@ func newPromoteMmm(t *testing.T) string {
 func runPromote(t *testing.T, releaseKey string, mmm string, arguments ...string) componentResult {
 	t.Helper()
 	command := exec.Command("zsh", append([]string{filepath.Join(rolloutRoot(t), "ur-promote.zsh")}, arguments...)...)
-	command.Env = branchesGitEnvironment("UR_RELEASE_KEY="+releaseKey, "UR_PROMOTE_MMM="+mmm)
+	command.Env = branchesGitEnvironment("UR_RELEASE_KEY="+releaseKey, "UR_RELEASE_KEY_MLDSA="+releaseMldsaPublic(releaseKey), "UR_SIGN="+urSignProgram(t), "UR_PROMOTE_MMM="+mmm)
 	output, err := command.CombinedOutput()
 	result := componentResult{output: string(output)}
 	if exitError, ok := err.(*exec.ExitError); ok {
@@ -165,6 +298,9 @@ func TestSignThenVerifyRoundTrip(t *testing.T) {
 	if output, err := verify.CombinedOutput(); err != nil {
 		t.Fatalf("the signature is not ur-release's: %v\n%s", err, output)
 	}
+	if output, err := exec.Command(urSignProgram(t), "verify", releaseMldsaPublic(public), filepath.Join(release, "SHA256SUMS"), filepath.Join(release, "SHA256SUMS.mldsa")).CombinedOutput(); err != nil {
+		t.Fatalf("the ML-DSA-87 signature does not verify: %v\n%s", err, output)
+	}
 
 	mmm := newPromoteMmm(t)
 	promoted := runPromote(t, public, mmm, urTestVersion, filepath.Join(release, "SHA256SUMS.sig"))
@@ -175,6 +311,7 @@ func TestSignThenVerifyRoundTrip(t *testing.T) {
 	for _, pair := range [][2]string{
 		{filepath.Join(base, urTestVersion, "SHA256SUMS"), filepath.Join(release, "SHA256SUMS")},
 		{filepath.Join(base, urTestVersion, "SHA256SUMS.sig"), filepath.Join(release, "SHA256SUMS.sig")},
+		{filepath.Join(base, urTestVersion, "SHA256SUMS.mldsa"), filepath.Join(release, "SHA256SUMS.mldsa")},
 		{filepath.Join(base, "latest.json"), filepath.Join(release, "ur-release.json")},
 	} {
 		staged, err := os.ReadFile(pair[0])
@@ -204,8 +341,10 @@ func TestSignRefusesAVersionTheHoldersDidNotType(t *testing.T) {
 	if result.exitCode == 0 {
 		t.Fatalf("a version nobody typed was signed: %+v", result)
 	}
-	if _, err := os.Stat(filepath.Join(release, "SHA256SUMS.sig")); !os.IsNotExist(err) {
-		t.Errorf("a refused ceremony wrote a signature")
+	for _, name := range []string{"SHA256SUMS.sig", "SHA256SUMS.mldsa"} {
+		if _, err := os.Stat(filepath.Join(release, name)); !os.IsNotExist(err) {
+			t.Errorf("a refused ceremony wrote %s", name)
+		}
 	}
 }
 
@@ -306,40 +445,39 @@ func TestPromoteTouchesNothingOnRefusal(t *testing.T) {
 	}
 }
 
-// RELEASE-KEY.pub does not exist until the ceremony, and its absence is the check that fails closed, so
-// no placeholder stands in its place.
+// RELEASE-KEY.pub and RELEASE-KEY.mldsa do not exist until the ceremony, and their absence is the check
+// that fails closed, so no placeholder stands in their place; once they exist, each is one key in its
+// current form, RSA-4096 and ML-DSA-87 (owner decision 822).
 func TestNoPlaceholderReleaseKey(t *testing.T) {
-	root := rolloutRoot(t)
-	found := false
-	for _, sidecar := range []string{filepath.Join(root, "..", "sidecar"), filepath.Join(root, "..", "..", "sidecar")} {
-		if _, err := os.Stat(filepath.Join(sidecar, "cli", "go.mod")); err != nil {
-			continue
-		}
-		found = true
-		path := filepath.Join(sidecar, "RELEASE-KEY.pub")
-		data, err := os.ReadFile(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		fields := strings.Fields(string(data))
-		if strings.Count(strings.TrimSpace(string(data)), "\n") != 0 || len(fields) < 2 || fields[0] != "ssh-ed25519" {
-			t.Errorf("%s is not one ssh-ed25519 key: a placeholder must not stand in for the ceremony's key", path)
-		} else if output, err := exec.Command("ssh-keygen", "-l", "-f", path).CombinedOutput(); err != nil {
-			t.Errorf("%s does not parse as a key: %v\n%s", path, err, output)
-		}
-	}
-	if !found {
+	sidecar := siblingSidecar(t)
+	if sidecar == "" {
 		t.Skip("no sidecar checkout beside build")
+	}
+	path := filepath.Join(sidecar, "RELEASE-KEY.pub")
+	if data, err := os.ReadFile(path); err == nil {
+		fields := strings.Fields(string(data))
+		if strings.Count(strings.TrimSpace(string(data)), "\n") != 0 || len(fields) < 2 || fields[0] != "ssh-rsa" {
+			t.Errorf("%s is not one ssh-rsa key: a placeholder must not stand in for the ceremony's key", path)
+		} else if output, err := exec.Command("ssh-keygen", "-l", "-f", path).CombinedOutput(); err != nil || !strings.HasPrefix(string(output), "4096 ") {
+			t.Errorf("%s does not parse as a 4096-bit key: %v\n%s", path, err, output)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	path = filepath.Join(sidecar, "RELEASE-KEY.mldsa")
+	if _, err := os.Stat(path); err == nil {
+		if output, err := exec.Command(urSignProgram(t), "fingerprint", path).CombinedOutput(); err != nil {
+			t.Errorf("%s is not one ML-DSA-87 key: %v\n%s", path, err, output)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }
 
 // No private key, and no public key standing in for the release key, is in the scripts.
 func TestScriptsHoldNoKeyMaterial(t *testing.T) {
-	material := regexp.MustCompile(`PRIVATE KEY|BEGIN OPENSSH|ssh-ed25519 AAAA|ssh-rsa AAAA|ecdsa-sha2-nistp[0-9]+ AAAA`)
-	for _, name := range []string{"ur-sign-release.zsh", "ur-promote.zsh", "build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "run.sh"} {
+	material := regexp.MustCompile(`PRIVATE KEY|BEGIN OPENSSH|ssh-ed25519 AAAA|ssh-rsa AAAA|ecdsa-sha2-nistp[0-9]+ AAAA|ml-dsa-[0-9]+(-private)? [A-Za-z0-9+/]{40}`)
+	for _, name := range []string{"ur-sign-release.zsh", "ur-promote.zsh", "ur-channels.zsh", "build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "run.sh"} {
 		data, err := os.ReadFile(filepath.Join(rolloutRoot(t), name))
 		if err != nil {
 			t.Fatal(err)
@@ -377,4 +515,123 @@ func TestSumsRunAfterSigning(t *testing.T) {
 		}
 		previous = index
 	}
+}
+
+// The ML-DSA-87 signature is required beside the RSA one: a release with a bad one, or none, is never
+// promoted, and nothing changes in mmm.
+func TestPromoteRefusesABadMldsaSignature(t *testing.T) {
+	key, public := throwawayReleaseKey(t)
+	otherKey, _ := throwawayReleaseKey(t)
+	for _, spoil := range []struct {
+		label  string
+		apply  func(release string)
+		reason string
+	}{
+		{"another key's ML-DSA-87 signature", func(release string) {
+			resignMldsa(t, otherKey, filepath.Join(release, "SHA256SUMS"))
+		}, "SHA256SUMS.mldsa does not verify"},
+		{"a flipped ML-DSA-87 signature", func(release string) {
+			path := filepath.Join(release, "SHA256SUMS.mldsa")
+			fields := strings.Fields(readTestFile(t, path))
+			raw, err := base64.StdEncoding.DecodeString(fields[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw[200] ^= 1
+			copyTestContent(t, path, fields[0]+" "+fields[1]+" "+base64.StdEncoding.EncodeToString(raw)+"\n")
+		}, "SHA256SUMS.mldsa does not verify"},
+		{"no ML-DSA-87 signature", func(release string) {
+			if err := os.Remove(filepath.Join(release, "SHA256SUMS.mldsa")); err != nil {
+				t.Fatal(err)
+			}
+		}, "both its signatures"},
+		{"no RSA signature beside a good ML-DSA-87 one", func(release string) {
+			if err := os.Remove(filepath.Join(release, "SHA256SUMS.sig")); err != nil {
+				t.Fatal(err)
+			}
+		}, "both its signatures"},
+	} {
+		release := writeSignTestRelease(t, urTestVersion)
+		if result := runSign(t, urTestVersion, "sign", urTestVersion, key, release); result.exitCode != 0 {
+			t.Fatalf("signing failed: %+v", result)
+		}
+		spoil.apply(release)
+		mmm := newPromoteMmm(t)
+		before := mmmState(t, mmm)
+		result := runPromote(t, public, mmm, urTestVersion, filepath.Join(release, "SHA256SUMS.sig"))
+		if result.exitCode == 0 || !strings.Contains(result.output, spoil.reason) {
+			t.Errorf("%s: %+v", spoil.label, result)
+		}
+		if mmmState(t, mmm) != before {
+			t.Errorf("%s: a refused promotion changed mmm", spoil.label)
+		}
+	}
+}
+
+// The old and replaced key forms are refused, by the ceremony and by promotion: an Ed25519 key (owner
+// decision 77's), an RSA key under 4096 bits, an ML-DSA-65 key (821's, replaced by 822's ML-DSA-87),
+// and a published file of two keys.
+func TestOldReleaseKeyFormsAreRefused(t *testing.T) {
+	key, public := throwawayReleaseKey(t)
+	release := writeSignTestRelease(t, urTestVersion)
+	if result := runSign(t, urTestVersion, "sign", urTestVersion, key, release); result.exitCode != 0 {
+		t.Fatalf("signing failed: %+v", result)
+	}
+	signature := filepath.Join(release, "SHA256SUMS.sig")
+	mmm := newPromoteMmm(t)
+	before := mmmState(t, mmm)
+
+	oldKeys := t.TempDir()
+	for _, form := range [][]string{{"ed25519", "-t", "ed25519"}, {"rsa-2048", "-t", "rsa", "-b", "2048"}} {
+		path := filepath.Join(oldKeys, form[0])
+		if output, err := exec.Command("ssh-keygen", append([]string{"-q", "-N", "", "-C", "ur-release", "-f", path}, form[1:]...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen: %v\n%s", err, output)
+		}
+		copyTestContent(t, releaseMldsaPrivate(path), readTestFile(t, releaseMldsaPrivate(key)))
+		copyTestContent(t, releaseMldsaPublic(path+".pub"), readTestFile(t, releaseMldsaPublic(public)))
+		other := writeSignTestRelease(t, urTestVersion)
+		if result := runSign(t, urTestVersion, "sign", urTestVersion, path, other); result.exitCode == 0 || !strings.Contains(result.output, "owner decision 822") {
+			t.Errorf("the ceremony signed with an %s key: %+v", form[0], result)
+		}
+		if result := runPromote(t, path+".pub", mmm, urTestVersion, signature); result.exitCode == 0 {
+			t.Errorf("a published %s key was taken: %+v", form[0], result)
+		}
+	}
+
+	// an ML-DSA-65 key, in its own form and dressed as ML-DSA-87: 1952 bytes, not 2592
+	mldsa65 := base64.StdEncoding.EncodeToString(make([]byte, 1952))
+	for label, line := range map[string]string{
+		"ml-dsa-65":           "ml-dsa-65 " + mldsa65 + " ur-release\n",
+		"ml-dsa-65 as 87":     "ml-dsa-87 " + mldsa65 + " ur-release\n",
+		"two ml-dsa-87 lines": readTestFile(t, releaseMldsaPublic(public)) + readTestFile(t, releaseMldsaPublic(public)),
+	} {
+		directory := t.TempDir()
+		published := filepath.Join(directory, "RELEASE-KEY.pub")
+		copyTestContent(t, published, readTestFile(t, public))
+		copyTestContent(t, releaseMldsaPublic(published), line)
+		if result := runPromote(t, published, mmm, urTestVersion, signature); result.exitCode == 0 || !strings.Contains(result.output, "is not one ML-DSA-87 key") {
+			t.Errorf("a published %s key was taken: %+v", label, result)
+		}
+	}
+
+	// an RSA file of two keys
+	directory := t.TempDir()
+	published := filepath.Join(directory, "RELEASE-KEY.pub")
+	copyTestContent(t, published, readTestFile(t, public)+readTestFile(t, public))
+	copyTestContent(t, releaseMldsaPublic(published), readTestFile(t, releaseMldsaPublic(public)))
+	if result := runPromote(t, published, mmm, urTestVersion, signature); result.exitCode == 0 || !strings.Contains(result.output, "is not one ssh-rsa key") {
+		t.Errorf("a published file of two RSA keys was taken: %+v", result)
+	}
+	if mmmState(t, mmm) != before {
+		t.Errorf("a refused promotion changed mmm")
+	}
+}
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
