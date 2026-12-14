@@ -33,7 +33,16 @@ func TestBrowserOriginServesTheSignedPromotion(t *testing.T) {
 	candidate := filepath.Join(cache, urTestVersion, "ur-browser")
 	hostTable := filepath.Join(builder, "hosts.json")
 	copyTestContent(t, filepath.Join(builder, "nvm.sh"), "nvm() { test \"$1\" = use; }\n")
-	copyTestContent(t, hostTable, `{"hosts":[{"service":"api","host":"api.example.test","tcp":443}]}`)
+	// The key-origin loader requires an explicit host for every page service.
+	copyTestContent(t, hostTable, `{"hosts":[
+		{"service":"api","host":"api.example.test","tcp":443},
+		{"service":"auth","host":"auth.example.test","tcp":443},
+		{"service":"evs","host":"evs.example.test","tcp":443},
+		{"service":"gkm","host":"gkm.example.test","tcp":443},
+		{"service":"sockets","host":"sockets.example.test","tcp":443},
+		{"service":"dns","host":"dns.example.test","tcp":443},
+		{"service":"platform","host":"platform.example.test","tcp":443}
+	]}`)
 	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n")
 	transport := t.TempDir()
 	curl := filepath.Join(transport, "curl")
