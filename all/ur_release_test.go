@@ -464,11 +464,30 @@ chmod 0700 "$BUILD_HOME/all/build-ur.sh"
 MACOS_DIRECT_IDENTITY=SYNTHETIC
 UR_INSTALLER_IDENTITY=SYNTHETIC
 APPLE_API_KEY_P8=
+# The browser candidate is staged before this region runs.
+UR_BROWSER_OUT="$BUILD_OUT/ur-browser"
+mkdir -p "$UR_BROWSER_OUT/v1"
+for name in ` + strings.Join(browserTestFiles, " ") + `; do
+    printf 'browser fixture\n' > "$UR_BROWSER_OUT/v1/$name"
+done
 # ursums, after every artifact's upload
 go() {
     [[ "$1 $2" == "run ./ursums" && "$PWD" == "$BUILD_HOME/all" ]] || { printf 'unexpected-go\n' >> "$event_log"; return 41; }
     record_component_step sums || return $?
-    local output="${@: -1}"
+    shift 2
+    local output= name
+    while (( $# >= 2 )); do
+        case "$1" in
+            -o) output="$2" ;;
+            -also)
+                name="${2%%=*}"
+                [[ "$2" == "$name=$UR_BROWSER_OUT/v1/$name" ]] || return 42
+                record_component_step "also:$name" || return $?
+                ;;
+        esac
+        shift 2
+    done
+    [[ -n "$output" && $# == 0 ]] || return 43
     mkdir -p "$output" && printf 'release\n' > "$output/ur-release.json" && printf 'sums\n' > "$output/SHA256SUMS"
 }
 ` + setup
@@ -480,21 +499,28 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 	if result.exitCode != 0 || !strings.Contains(result.events, "release-continued") {
 		t.Fatalf("the ur region failed: %+v", result)
 	}
-	for _, name := range urTableNames(t, "0.0.0-123") {
-		if !strings.Contains(result.events, "asset:"+name+"\n") {
-			t.Errorf("the region did not upload %s: %+v", name, result)
+	artifacts := append(urTableNames(t, "0.0.0-123"), browserTestFiles...)
+	before, after, found := strings.Cut(result.events, "sums\n")
+	if !found || stepCount(result.events, "sums") != 1 {
+		t.Fatalf("expected one checksum step: %+v", result)
+	}
+	for _, name := range artifacts {
+		if stepCount(before, "asset:"+name) != 1 {
+			t.Errorf("expected one upload of %s before the checksum step: %+v", name, result)
 		}
 	}
-	if stepCount(result.events, "scan") != 16 {
-		t.Errorf("VirusTotal ran %d times, not once a file", stepCount(result.events, "scan"))
+	for _, name := range browserTestFiles {
+		if stepCount(after, "also:"+name) != 1 {
+			t.Errorf("expected %s in the checksum inputs: %+v", name, result)
+		}
 	}
-	// the sums come after every artifact's upload, and go up last
-	sums := strings.Index(result.events, "sums\n")
-	lastArtifact := strings.LastIndex(result.events, "asset:ur-0.0.0-123-windows-arm64.zip\n")
-	release := strings.Index(result.events, "asset:ur-release.json\n")
-	listing := strings.Index(result.events, "asset:SHA256SUMS\n")
-	if !(lastArtifact >= 0 && lastArtifact < sums && sums < release && release < listing) {
-		t.Errorf("the sums did not follow every artifact's upload: %+v", result)
+	if got, want := stepCount(result.events, "scan"), len(artifacts)+2; got != want {
+		t.Errorf("expected one scan per upload, got %d, want %d", got, want)
+	}
+	release := strings.Index(after, "asset:ur-release.json\n")
+	listing := strings.Index(after, "asset:SHA256SUMS\n")
+	if release < 0 || listing < release {
+		t.Errorf("release metadata and checksums must be uploaded last, in order: %+v", result)
 	}
 }
 
