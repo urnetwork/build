@@ -33,10 +33,16 @@ func TestReleaseRepositoryStagesWithoutRetiredDocs(t *testing.T) {
 			components = append(components, fields[1])
 		}
 	}
-	setup := `
+	// The publish region also pins Warp's release dependencies before Warp's
+	// tag and compiles the nginx front ends against that Warp after it. Those
+	// steps run the production helpers; the Go toolchain is the boundary here.
+	setup := componentFunctions(t, "go_mod_edit_require", "go_mod_drop_require", "go_edit_require", "go_mod_edit_gvisor", "nginx_release_workspace") + `
+export TMPDIR="$BUILD_HOME/tmp"
+mkdir -p "$TMPDIR"
 for component in ` + strings.Join(components, " ") + `; do
     mkdir -p "$BUILD_HOME/$component"
 done
+go() { record_component_step "go:${PWD:t}"; }
 git_main() { record_component_step "pull:${PWD:t}"; }
 git_commit() { record_component_step "commit:${PWD:t}"; }
 git_tag() { record_component_step "tag:${PWD:t}"; }
