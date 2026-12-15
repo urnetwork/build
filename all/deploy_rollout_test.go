@@ -41,6 +41,10 @@ fake_start="${FAKE_CLOCK_START:-1796800000}"
 print -r -- "$fake_start" > "$clock_file"
 print -r -- 0 > "$rpc_count_file"
 print -r -- 0 > "$grafana_count_file"
+freeze_rpc_count_file="$fake_home/freeze-rpc-count"
+freeze_report_count_file="$fake_home/freeze-report-count"
+print -r -- 0 > "$freeze_rpc_count_file"
+print -r -- 0 > "$freeze_report_count_file"
 
 record_event() {
     printf '%s' "$1" >> "$event_log"
@@ -103,6 +107,99 @@ fake_head() {
     print -r -- $(( 9423802 + 360 * 721 + ${FAKE_INTO:-150} + ($(fake_now) - fake_start) / 12 ))
 }
 
+# The fake SN25 coordinator (the epoch freeze's clock): settlement epoch
+# FAKE_SETTLE_EPOCH ends FAKE_SETTLE_END_IN blocks after the fake head's
+# start, every epoch is 50400 blocks, and each epoch's root commit window is
+# FAKE_SETTLE_WINDOW blocks. By default the boundaries are days away.
+fake_start_head=$(( 9423802 + 360 * 721 + ${FAKE_INTO:-150} ))
+fake_settle() {
+    local -i head base passed=0
+    head=$(fake_head)
+    base=$(( fake_start_head + ${FAKE_SETTLE_END_IN:-30000} ))
+    if (( head >= base )); then
+        passed=$(( (head - base) / 50400 + 1 ))
+    fi
+    settle_epoch=$(( ${FAKE_SETTLE_EPOCH:-10} + passed ))
+    settle_end=$(( base + passed * 50400 ))
+}
+
+fake_settle_end_of() {
+    print -r -- $(( settle_end + ($1 - settle_epoch) * 50400 ))
+}
+
+# The freeze's JSON-RPC batches: the head and currentEpoch(), then
+# epochEndBlock and policyAt. Answers come in reverse id order, as a batch
+# answer may. FAKE_FREEZE_RPC: ok, fail (every RPC), litefail (only the
+# first RPC) or garbage.
+fake_freeze_rpc() {
+    local host="$1" body="$2" request id data selector answers="" answer
+    local -i calls call_argument
+    read calls < "$freeze_rpc_count_file"
+    (( calls += 1 ))
+    print -r -- "$calls" > "$freeze_rpc_count_file"
+    if [[ "${FAKE_FREEZE_EVENTS:-quiet}" = record ]]; then
+        record_event curl freeze-rpc "$host"
+    fi
+    case "${FAKE_FREEZE_RPC:-ok}" in
+        fail) return 7 ;;
+        litefail) [[ "$host" = lite ]] && return 7 ;;
+        garbage)
+            print -r -- '[{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"busy"}}]'
+            return 0
+            ;;
+    esac
+    fake_settle
+    for request in ${(f)"$(print -r -- "$body" | jq -r '.[] | "\(.id) \(.method) \(.params[0].data // "-") \(.params[0].to // "-")"')"}; do
+        id=${${(s: :)request}[1]}
+        data=${${(s: :)request}[3]}
+        if [[ "${${(s: :)request}[2]}" = eth_blockNumber ]]; then
+            answer=$(printf '"0x%x"' "$(fake_head)")
+        elif [[ "${${(s: :)request}[4]}" != 0xc18925925e2b7bb9059b7d696b8c92762ae86406 ]]; then
+            answer='"0x"'
+        else
+            selector=${data[1,10]}
+            call_argument=$(( 16#${data[11,-1]:-0} ))
+            case "$selector" in
+                0x76671808) answer=$(printf '"0x%064x"' "$settle_epoch") ;;
+                0xc5419226) answer=$(printf '"0x%064x"' "$(fake_settle_end_of "$call_argument")") ;;
+                0xb9a7f076)
+                    answer=$(printf '"0x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x"' \
+                        7 0 9240028 50400 "${FAKE_SETTLE_WINDOW:-1200}" 900 75 8 1 20 1200 0 0)
+                    ;;
+                *) answer='"0x"' ;;
+            esac
+        fi
+        answers="{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${answer}}${answers:+,}${answers}"
+    done
+    print -r -- "[$answers]"
+}
+
+# The taskworkers' epoch-step report (the freeze's commit check). The fake
+# taskworker commits each ended epoch's root FAKE_COMMIT_AFTER blocks (150)
+# after its boundary, unless the window (plus the report's 75-block grace)
+# closes first; until then its newest report lists the epoch's close and
+# commit outstanding. An older report of another process always lists them,
+# so only the newest report may decide. FAKE_REPORT: ok, stale, fail or error.
+fake_report() {
+    local -i now head previous previous_end window sample deadline
+    local outstanding=""
+    now=$(fake_now)
+    head=$(fake_head)
+    fake_settle
+    previous=$(( settle_epoch - 1 ))
+    previous_end=$(fake_settle_end_of "$previous")
+    window=${FAKE_SETTLE_WINDOW:-1200}
+    sample=$(( now - 30 ))
+    [[ "${FAKE_REPORT:-ok}" = stale ]] && sample=$(( now - 1200 ))
+    deadline=$(( now + (previous_end + window - head) * 12 ))
+    if (( head < previous_end + ${FAKE_COMMIT_AFTER:-150} && head < previous_end + window + 75 )); then
+        outstanding=$(printf ',{"metric":{"__name__":"urnetwork_st_publish_step_outstanding_since_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1","epoch":"%d","step":"v2commit"},"value":[%d,"%d.5"]},{"metric":{"__name__":"urnetwork_st_publish_step_outstanding_since_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1","epoch":"%d","step":"v2close"},"value":[%d,"%d.5"]},{"metric":{"__name__":"urnetwork_st_publish_step_deadline_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1","epoch":"%d","step":"v2commit"},"value":[%d,"%d.5"]}' \
+            "$previous" "$now" "$(( now - (head - previous_end) * 12 ))" "$previous" "$now" "$(( now - (head - previous_end) * 12 ))" "$previous" "$now" "$deadline")
+    fi
+    printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"urnetwork_st_publish_step_sample_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1"},"value":[%d,"%d.25"]},{"metric":{"__name__":"urnetwork_st_publish_step_sample_timestamp_seconds","env":"main","service":"taskworker","block":"g2","host":"edge-b","instance":"b1"},"value":[%d,"%d.25"]},{"metric":{"__name__":"urnetwork_st_publish_step_outstanding_since_timestamp_seconds","env":"main","service":"taskworker","block":"g2","host":"edge-b","instance":"b1","epoch":"%d","step":"v2commit"},"value":[%d,"%d"]}%s]}}\n' \
+        "$now" "$sample" "$now" "$(( sample - 600 ))" "$previous" "$now" "$(( now - 3600 ))" "$outstanding"
+}
+
 # The fake validator finalizes each native epoch's intent FAKE_FINALIZE blocks
 # after its boundary; before that its newest intent is the previous epoch's,
 # applied. FAKE_GRAFANA shapes its health gauges.
@@ -143,8 +240,21 @@ fake_gauges() {
 curl() {
     local url="${@[-1]}" argument config
     local -i calls
+    local body=""
+    local -i index
+    for (( index = 1; index < $#; index++ )); do
+        [[ "${@[index]}" = --data ]] && body="${@[index + 1]}"
+    done
     case "$url" in
-        https://lite.chain.opentensor.ai)
+        https://lite.chain.opentensor.ai|https://archive.chain.opentensor.ai)
+            if [[ "$body" = '['* ]]; then
+                fake_freeze_rpc "${${url#https://}%%.*}" "$body"
+                return $?
+            fi
+            if [[ "$url" != https://lite.chain.opentensor.ai ]]; then
+                record_event curl unexpected "$url"
+                return 2
+            fi
             record_event curl rpc
             read calls < "$rpc_count_file"
             (( calls += 1 ))
@@ -169,6 +279,23 @@ curl() {
             if [[ "$config" != "header = \"Authorization: Basic $FAKE_AUTH\"" ]]; then
                 record_event curl grafana bad-auth
                 return 22
+            fi
+            if [[ "$*" = *'query={__name__=~"urnetwork_st_publish_step_(sample|outstanding_since|deadline)_timestamp_seconds",env="main",service="taskworker"}'* ]]; then
+                read calls < "$freeze_report_count_file"
+                (( calls += 1 ))
+                print -r -- "$calls" > "$freeze_report_count_file"
+                if [[ "${FAKE_FREEZE_EVENTS:-quiet}" = record ]]; then
+                    record_event curl freeze-report
+                fi
+                case "${FAKE_REPORT:-ok}" in
+                    fail) return 22 ;;
+                    error)
+                        print -r -- '{"status":"error","errorType":"bad_data","error":"parse error"}'
+                        return 0
+                        ;;
+                esac
+                fake_report
+                return 0
             fi
             if [[ "$*" != *'query={__name__=~"urnetwork_sn_validator_(intent_status|intent_native_epoch|progress_ok|sample_timestamp_seconds)",env="main"}'* ]]; then
                 record_event curl grafana bad-query
@@ -212,6 +339,10 @@ if [[ -n "${DEPLOYS:-}" ]]; then
     for deploy in ${(s: :)DEPLOYS}; do
         warp_rollout_deploy "${(@s.:.)deploy}" || exit $?
     done
+elif [[ -n "${FREEZE_GATE:-}" ]]; then
+    # label:scope, as run.sh gates its Main migration
+    epoch_freeze_gate "${FREEZE_GATE%%:*}" "${FREEZE_GATE#*:}" || exit $?
+    record_event passed
 elif [[ -n "${SINGLE_SERVICE:-}" ]]; then
     warp_rollout_deploy "$SINGLE_SERVICE" "${SINGLE_PERCENT:-25}"
 else

@@ -23,6 +23,12 @@
 # after 80 minutes (a cycle and a margin) it gives up with a warning, and the
 # later gates in this rollout do not wait again until the validator reads
 # idle, so a broken signal delays a release by at most one cap.
+# The SN25 epoch close freeze (epoch-freeze.zsh, beside this file): no
+# promotion that restarts a service from two hours before a settlement
+# epoch's boundary (four for the taskworker) until the ended epoch's root is
+# committed. Each gated promotion checks it after the validator-idle gate.
+source "${${(%):-%x}:A:h}/epoch-freeze.zsh" || return $?
+
 VALIDATOR_IDLE_RPC_URL='https://lite.chain.opentensor.ai'
 VALIDATOR_IDLE_ORIGIN_BLOCK=9423802
 VALIDATOR_IDLE_ORIGIN_EPOCH=26111
@@ -280,13 +286,29 @@ validator_idle_gate() {
     done
 }
 
+# The gates of one promotion: the validator-idle gate, then the epoch freeze,
+# the last check before the deploy. A freeze that made the step wait may have
+# outlasted the validator's idle stretch, so both are read again after it.
+warp_rollout_gates() {
+    local service="$1"
+    local percent="$2"
+    local scope=""
+    # the taskworker runs the settlement close
+    [[ "$service" = taskworker ]] && scope=close
+    while true; do
+        validator_idle_gate "$service" "$percent" || return $?
+        epoch_freeze_gate "${BUILD_ENV}[${percent}%] ${service}" "$scope" || return $?
+        (( epoch_freeze_waited )) || return 0
+    done
+}
+
 # Promote one rollout step without waiting for version convergence, and preserve
 # Warpctl's status before reporting success.
 # Config-updater, lb, transparent proxy, and statusless Gossip blocks cannot
 # observe their live versions through per-block LB status routes, so Warpctl
 # deliberately rejects --only-older for those services.
 # Every promotion except config-updater's waits for the validator-idle gate
-# above; preflight never does.
+# and the epoch freeze (warp_rollout_gates); preflight never does.
 warp_rollout_deploy() {
     local service="$1"
     local percent="$2"
@@ -334,7 +356,7 @@ warp_rollout_deploy() {
         deploy_args+=(--preflight)
         if [[ "${4:-}" = future ]]; then deploy_args+=(--allow-missing-image); fi
     elif [[ "$gated" = yes ]]; then
-        validator_idle_gate "$service" "$percent" || return $?
+        warp_rollout_gates "$service" "$percent" || return $?
     fi
 
     warpctl "${deploy_args[@]}"
