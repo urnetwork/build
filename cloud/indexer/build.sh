@@ -109,6 +109,11 @@ build() {
     install -D -m 0644 "$recipe/80-ur-uplink.network" "$extra/etc/systemd/network/80-ur-uplink.network"
     install -D -m 0644 "$recipe/timesyncd-$cloud.conf" "$extra/etc/systemd/timesyncd.conf.d/ur-cloud.conf"
     install -D -m 0644 "$recipe/debian.sources" "$extra/etc/apt/sources.list.d/debian.sources"
+    # The image's marker, by which ur update names the cloud wizard's planned move as this ur's way to
+    # update (DESIGN-SECOND-PASS.md entry 17, CO-105).
+    mkdir -p "$extra/etc/ur"
+    printf 'ur-indexer %s %s\n' "$version" "$cloud" > "$extra/etc/ur/image"
+    chmod 0644 "$extra/etc/ur/image"
     (cd "$profile" && mkosi build)
     test -f "$profile/ur-indexer.raw" && test ! -L "$profile/ur-indexer.raw"
 }

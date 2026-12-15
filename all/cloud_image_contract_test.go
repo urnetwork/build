@@ -946,6 +946,7 @@ func TestCloudImageIndexerDefinitionLint(t *testing.T) {
 		"ssh.socket", "cloud-init.service", "systemd-getty-generator", "systemd-ssh-generator", `"ur-daemon@$cloud.service"`, "usr/lib/systemd/system/*.socket")
 	script := read("build.sh")
 	requires("build.sh", script, "sha256sum --check --strict artifacts.sha256", "sort -cu", "openssh-server|dropbear", "Environment=UR_CLOUD=%s",
+		`printf 'ur-indexer %s %s\n' "$version" "$cloud" > "$extra/etc/ur/image"`,
 		`"$recipe/snapshot.conf"`, "build first", "build second")
 	compare := strings.Index(script, `cmp -s "$work/first/ur-indexer.raw" "$work/second/ur-indexer.raw"`)
 	install := strings.Index(script, `mv -fT -- "$publish" "$output/ur-indexer-$cloud.raw"`)
