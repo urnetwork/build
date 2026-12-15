@@ -1,0 +1,23 @@
+# The EC2 instance types that AWS's enclave image is measured for, with their vCPU counts. An SEV-SNP launch
+# measurement on EC2 covers AWS's firmware and the VM's first state, so it varies with the vCPU count
+# (DESIGN-COMPUTE.md §11.3, D-ENC-22). These are every shared-tenancy SEV-SNP size of m6a, c6a and r6a that
+# DESIGN-COMPUTE.md §11.3 lists: m6a large to 8xlarge, c6a large to 16xlarge, and r6a large to 4xlarge. The
+# wizard creates cpu-2, cpu-4 and cpu-8 as m6a.large, m6a.xlarge and m6a.2xlarge. A person may resize the
+# instance within its stack's scope, so each of these sizes needs a measurement that the sums and policy hold.
+# measure.zsh measures each line. manifest write refuses a manifest that lacks any line's measurement.
+m6a.large 2
+m6a.xlarge 4
+m6a.2xlarge 8
+m6a.4xlarge 16
+m6a.8xlarge 32
+c6a.large 2
+c6a.xlarge 4
+c6a.2xlarge 8
+c6a.4xlarge 16
+c6a.8xlarge 32
+c6a.12xlarge 48
+c6a.16xlarge 64
+r6a.large 2
+r6a.xlarge 4
+r6a.2xlarge 8
+r6a.4xlarge 16
