@@ -4257,6 +4257,16 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
     MAIN_BRINGYOURCTL_DIR="$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl"
     MAIN_BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_DIR/build/$BUILD_HOST_GOOS/$BUILD_HOST_GOARCH/bringyourctl"
 
+    # No Main migration, and so no rollout, inside the SN25 epoch close
+    # freeze: from four hours before a settlement epoch's boundary until the
+    # ended epoch's root is committed (epoch-freeze.zsh; the rollout's own
+    # promotions check it again). Before the preflight, which a long wait
+    # would leave stale.
+    source "$BUILD_HOME/all/epoch-freeze.zsh"
+    error_trap 'load epoch freeze'
+    epoch_freeze_gate 'Main db migrate' close
+    error_trap 'SN25 epoch freeze before the Main migration'
+
     release_preflight "$MAIN_BRINGYOURCTL_DIR" "$MAIN_BRINGYOURCTL_BINARY" future
     error_trap 'dynamic preflight immediately before Main mutations'
 
