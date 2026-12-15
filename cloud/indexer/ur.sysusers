@@ -1,0 +1,2 @@
+# The unprivileged user ur daemon runs as; its home is the data disk's mount.
+u ur - "ur daemon" /var/lib/ur /usr/sbin/nologin

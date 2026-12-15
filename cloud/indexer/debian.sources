@@ -1,0 +1,14 @@
+# A cloud indexer updates as any Linux host does, through its image's package source (D-ENC-22): Debian 13
+# and its security updates, which unattended-upgrades applies. ur itself changes only by a planned move to a
+# newer image, since v0 ships no self-updater (DESIGN.md §4.10).
+Types: deb
+URIs: https://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: https://security.debian.org/debian-security
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg

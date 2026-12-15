@@ -1,0 +1,51 @@
+#!/bin/sh
+# Formats the instance's blank data disk as ext4 labeled ur-data (ur-data-format@.service).
+#
+#   ur-data-format gcp|aws
+#
+# A candidate is a whole disk that is not the boot disk, whose model is the cloud's persistent disk
+# (GCE's PersistentDisk on SCSI or nvme_card-pd on NVMe; AWS's Amazon Elastic Block Store), with no
+# partition and no filesystem or partition-table signature. Local SSDs and instance storage never match.
+# Exactly one candidate is formatted; none, or more than one, is a refusal that formats nothing. The model
+# strings are vendor details checked at M8's entry (build/cloud/indexer/README.md).
+set -eu
+
+refuse() {
+    echo "ur-data-format: $1" >&2
+    exit 1
+}
+
+case "${1:-}" in
+    gcp) models='PersistentDisk
+nvme_card-pd' ;;
+    aws) models='Amazon Elastic Block Store' ;;
+    *) echo 'usage: ur-data-format gcp|aws' >&2; exit 2 ;;
+esac
+if test -e /dev/disk/by-label/ur-data; then
+    exit 0
+fi
+
+root_source=$(findmnt -no SOURCE /)
+root_disk=$(lsblk -ndo PKNAME "$root_source")
+test -n "$root_disk" || refuse "cannot find the boot disk of $root_source"
+
+candidate=
+for path in /sys/block/*; do
+    disk=${path##*/}
+    case "$disk" in loop*|ram*|zram*|dm-*|sr*|md*) continue ;; esac
+    test "$disk" != "$root_disk" || continue
+    model=$(sed 's/[[:space:]]*$//' "$path/device/model" 2>/dev/null || true)
+    printf '%s\n' "$models" | grep -Fxq -- "$model" || continue
+    for part in "$path/$disk"*; do
+        test ! -e "$part" || continue 2
+    done
+    # blkid -p exits 2 only when it finds no signature at all; a signature (0), an ambivalent probe (8) or
+    # any error keeps the disk out.
+    status=0
+    blkid -p "/dev/$disk" > /dev/null 2>&1 || status=$?
+    test "$status" -eq 2 || continue
+    test -z "$candidate" || refuse "more than one blank data disk ($candidate and $disk)"
+    candidate=$disk
+done
+test -n "$candidate" || refuse "no blank data disk of the $1 instance"
+mkfs.ext4 -q -L ur-data -E lazy_itable_init=1,lazy_journal_init=1 "/dev/$candidate"

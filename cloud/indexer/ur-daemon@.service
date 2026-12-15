@@ -1,0 +1,35 @@
+# ur daemon on a cloud indexer, the instance naming its cloud (gcp or aws). On first start with no state
+# it reads its invite from GCE's metadata server or IMDSv2 user data, enrolls from memory, writes its boot
+# line to the serial console and waits unadmitted; it never reads the metadata again once enrolled
+# (D-CORE-26, D-TEAM-40; cloud-boot). It listens on loopback alone, as an unprivileged user, with its state
+# on the cloud's data disk.
+[Unit]
+Description=ur daemon, the cloud indexer on %i
+Wants=network-online.target
+After=network-online.target ur-data-format@%i.service var-lib-ur.mount
+Requires=ur-data-format@%i.service var-lib-ur.mount
+
+[Service]
+Type=exec
+User=ur
+Group=ur
+SupplementaryGroups=dialout
+ExecStart=/usr/bin/ur daemon --unit --listen 127.0.0.1 --cloud-boot=%i
+StateDirectory=ur
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/ur
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

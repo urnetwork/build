@@ -1,0 +1,15 @@
+# Formats the cloud's data disk on first boot, before its mount: the one blank persistent disk of the
+# instance's cloud beside the boot disk, as ext4 labeled ur-data. A disk already labeled ur-data is kept as
+# it is, so a stopped and started VM, or a disk reattached to a newer image, keeps its data (11.11). No
+# blank disk, or more than one, fails this unit, and with it the mount and ur daemon.
+[Unit]
+Description=Format the %i data disk on first boot
+DefaultDependencies=no
+After=systemd-udev-settle.service local-fs-pre.target
+Before=var-lib-ur.mount
+ConditionPathExists=!/dev/disk/by-label/ur-data
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/ur/ur-data-format %i
