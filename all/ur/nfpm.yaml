@@ -22,7 +22,7 @@ section: devel
 priority: optional
 maintainer: "URnetwork <support@ur.io>"
 vendor: "URnetwork"
-homepage: "https://ur.io"
+homepage: "https://ur.io/app"
 license: "MPL-2.0"
 description: |
   ur, the URnetwork sidecar

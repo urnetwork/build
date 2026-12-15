@@ -4,12 +4,13 @@
 # this verifies both signatures again, the RSA-4096 one against the published RELEASE-KEY.pub with
 # ssh-keygen and the ML-DSA-87 one against RELEASE-KEY.mldsa with ur-sign, then stages
 #
-#   mmm/ur.io/astro/public/recurd/ur/<version>/SHA256SUMS
-#   mmm/ur.io/astro/public/recurd/ur/<version>/SHA256SUMS.sig
-#   mmm/ur.io/astro/public/recurd/ur/<version>/SHA256SUMS.mldsa
-#   mmm/ur.io/astro/public/recurd/ur/latest.json, a copy of the release's ur-release.json
+#   mmm/ur.io/astro/public/app/ur/<version>/SHA256SUMS
+#   mmm/ur.io/astro/public/app/ur/<version>/SHA256SUMS.sig
+#   mmm/ur.io/astro/public/app/ur/<version>/SHA256SUMS.mldsa
+#   mmm/ur.io/astro/public/app/ur/latest.json, a copy of the release's ur-release.json
 #
-# as one commit on the mmm checkout for the owner to push and deploy. install.sh reads latest.json,
+# as one commit on the mmm checkout for the owner to push and deploy. ur.io serves that tree at
+# https://ur.io/app/ur/, ahead of the web app's routes (owner decision 820). install.sh reads latest.json,
 # verifies the sums' RSA signature and latest.json's own line in them, then fetches the artifact from the
 # GitHub release. ur's artifacts are not copied here: GitHub serves them, and the signed sums bind them.
 #
@@ -46,7 +47,7 @@ script_root="${0:A:h:h:h}"
 release_key="${UR_RELEASE_KEY:-$script_root/sidecar/RELEASE-KEY.pub}"
 release_key_mldsa="${UR_RELEASE_KEY_MLDSA:-$script_root/sidecar/RELEASE-KEY.mldsa}"
 mmm="${UR_PROMOTE_MMM:-$script_root/mmm}"
-public="ur.io/astro/public/recurd/ur"
+public="ur.io/astro/public/app/ur"
 
 [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' ]] || ur_promote_die "$version is not a release version yyyy.m.d-code"
 directory="${signature:h}"

@@ -24,7 +24,7 @@ func TestBrowserOriginServesTheSignedPromotion(t *testing.T) {
 	}
 	key, public := throwawayReleaseKey(t)
 	mmm := newPromoteMmm(t)
-	promotion := filepath.Join(mmm, "ur.io", "astro", "public", "recurd", "ur")
+	promotion := filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur")
 	image := t.TempDir()
 	origin := filepath.Join(image, "build", "sidecar.ur.io")
 	builder := t.TempDir()
@@ -100,7 +100,7 @@ error_trap() { return $?; }
 	makeTarget("fetch-promoted-sidecar", true, freshCache)
 	makeTarget("stage-sidecar-image", false, freshCache)
 	for name, data := range channelFiles(t, promotion) {
-		copyTestContent(t, filepath.Join(image, "build", "preview.ur.io", "recurd", "ur", name), data)
+		copyTestContent(t, filepath.Join(image, "build", "preview.ur.io", "app", "ur", name), data)
 	}
 	makeTarget("stage-sidecar-image", true, freshCache)
 	served := channelFiles(t, origin)

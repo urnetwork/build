@@ -4,7 +4,7 @@
 # keychain (D-CORE-12). It installs the release's static binary and never builds from source.
 class Ur < Formula
   desc "Command-line client and git remote helper for the URnetwork sidecar"
-  homepage "https://ur.io/recurd"
+  homepage "https://ur.io/app"
   version "2026.11.6-1234567"
   license "MPL-2.0"
 

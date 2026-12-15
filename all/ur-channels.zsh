@@ -43,7 +43,7 @@ mmm="${UR_PROMOTE_MMM:-$script_root/mmm}"
 out="${UR_CHANNELS_OUT:-${BUILD_OUT:-${here:h}/out}/ur-channels/$version}"
 
 [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' ]] || ur_channels_die "$version is not a release version yyyy.m.d-code"
-promoted="$mmm/ur.io/astro/public/recurd/ur/$version"
+promoted="$mmm/ur.io/astro/public/app/ur/$version"
 [[ -s "$promoted/SHA256SUMS" ]] ||
     ur_channels_die "$promoted holds no SHA256SUMS: only a promoted release has channels (ur-promote.zsh)"
 [[ -s "$promoted/SHA256SUMS.sig" ]] ||

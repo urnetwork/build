@@ -7,18 +7,21 @@ import (
 	"testing"
 )
 
-// Checks the descriptions and tags consumed by the package builders and saved in the channel fixtures.
+// Checks the descriptions, tags and homepages consumed by the package builders and saved in the channel
+// fixtures: the product is the sidecar, and its page is the web app, https://ur.io/app (owner decision 820).
 func TestUrPackageMetadataNamesSidecar(t *testing.T) {
 	const description = "Command-line client and git remote helper for the URnetwork sidecar"
-	brewCopy := []string{"  desc \"" + description + "\""}
+	const homepage = "https://ur.io/app"
+	brewCopy := []string{"  desc \"" + description + "\"", "  homepage \"" + homepage + "\""}
 	wingetCopy := []string{
 		"ShortDescription: " + description + ".",
 		"Tags:\n  - git\n  - sidecar\nManifestType: defaultLocale",
+		"PackageUrl: " + homepage,
 	}
 	linuxCopy := []string{`description: |
   ur, the URnetwork sidecar
   The command line for the URnetwork sidecar includes its daemon, its MCP
-  server for agent harnesses, and git-remote-ur for ur:// remotes.`}
+  server for agent harnesses, and git-remote-ur for ur:// remotes.`, `homepage: "` + homepage + `"`}
 
 	root := rolloutRoot(t)
 	goldens := channelGoldenDir(t)

@@ -36,7 +36,7 @@ func promoteChannelsRelease(t *testing.T) (string, string, string) {
 }
 
 func promotedDir(mmm string, version string) string {
-	return filepath.Join(mmm, "ur.io", "astro", "public", "recurd", "ur", version)
+	return filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur", version)
 }
 
 // ur-channels.zsh with curl and wget ahead of the rest of PATH, each logging its call and failing,

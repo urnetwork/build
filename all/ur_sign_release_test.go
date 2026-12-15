@@ -307,7 +307,7 @@ func TestSignThenVerifyRoundTrip(t *testing.T) {
 	if promoted.exitCode != 0 {
 		t.Fatalf("promotion failed: %+v", promoted)
 	}
-	base := filepath.Join(mmm, "ur.io", "astro", "public", "recurd", "ur")
+	base := filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur")
 	for _, pair := range [][2]string{
 		{filepath.Join(base, urTestVersion, "SHA256SUMS"), filepath.Join(release, "SHA256SUMS")},
 		{filepath.Join(base, urTestVersion, "SHA256SUMS.sig"), filepath.Join(release, "SHA256SUMS.sig")},
@@ -440,7 +440,7 @@ func TestPromoteTouchesNothingOnRefusal(t *testing.T) {
 	if result := runPromote(t, public, mmm, urTestVersion, signature); result.exitCode == 0 || !strings.Contains(result.output, "changes outside a commit") {
 		t.Errorf("a dirty mmm was promoted into: %+v", result)
 	}
-	if _, err := os.Stat(filepath.Join(mmm, "ur.io", "astro", "public", "recurd")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(mmm, "ur.io", "astro", "public", "app")); !os.IsNotExist(err) {
 		t.Errorf("a refused promotion wrote into mmm")
 	}
 }
