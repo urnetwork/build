@@ -3,10 +3,14 @@
 package allbuild
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The epoch freeze (epoch-freeze.zsh) runs inside the canonical rollout
@@ -344,5 +348,151 @@ func TestRunGatesTheMainMigrationOnTheEpochFreeze(t *testing.T) {
 	}
 	if strings.Count(runSource, `run-main-lan.sh" db migrate`) != 1 {
 		t.Fatalf("run.sh migrates Main in more than one place")
+	}
+}
+
+// The release's deploying branch of run.sh: from its WARP_SKIP_DEPLOY test to
+// its closing fi.
+func runDeployBlock(t *testing.T) (string, int, int) {
+	t.Helper()
+	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSource := string(runData)
+	start := strings.Index(runSource, "\nif [ \"$WARP_SKIP_DEPLOY\" = \"\" ]; then\n    # Apply the exact Server release's schema")
+	if start < 0 {
+		t.Fatal("run.sh has no deploying branch")
+	}
+	start++
+	end := strings.Index(runSource[start:], "\nfi\n")
+	if end < 0 {
+		t.Fatal("run.sh's deploying branch does not close")
+	}
+	end = start + end + len("\nfi\n")
+	return runSource, start, end
+}
+
+// A publish-only release (WARP_SKIP_DEPLOY set, as the builder runs until
+// after 2026-12-18) never sources the freeze or the rollout: every line that
+// names either sits inside the deploying branch, and running that branch with
+// WARP_SKIP_DEPLOY=1 calls nothing at all. With deployment on, the freeze is
+// loaded and read first, and a freeze that stops (75) ends the release before
+// the preflight and the Main migration.
+func TestRunReadsTheEpochFreezeOnlyWhenItDeploys(t *testing.T) {
+	runSource, start, end := runDeployBlock(t)
+	for index, line := range strings.Split(runSource, "\n") {
+		if !strings.Contains(line, "epoch-freeze.zsh") && !strings.Contains(line, "epoch_freeze_") && !strings.Contains(line, "deploy-rollout.zsh") {
+			continue
+		}
+		offset := len(strings.Join(strings.Split(runSource, "\n")[:index], "\n"))
+		if offset < start || offset > end {
+			t.Fatalf("run.sh line %d names the freeze or the rollout outside the deploying branch: %s", index+1, line)
+		}
+	}
+	block := runSource[start:end]
+	harness := `
+record="$1"
+: > "$record"
+source() { print -r -- "source $*" >> "$record"; }
+.() { print -r -- ". $*" >> "$record"; }
+go() { print -r -- "go $*" >> "$record"; print -r -- fake; }
+curl() { print -r -- "curl" >> "$record"; return 7; }
+python3() { print -r -- "python3" >> "$record"; return 1; }
+sleep() { print -r -- "sleep $*" >> "$record"; }
+release_preflight() { print -r -- "preflight $3" >> "$record"; }
+epoch_freeze_gate() { print -r -- "gate $*" >> "$record"; return "${GATE_EXIT:-0}"; }
+builder_message() { print -r -- "message $*" >> "$record"; }
+error_trap() {
+    local code=$?
+    if (( code != 0 )); then
+        print -r -- "error_trap $1 $code" >> "$record"
+        exit $code
+    fi
+}
+BUILD_HOME=/nonexistent-build-home
+eval "$2"
+print -r -- done >> "$record"
+`
+	run := func(environment ...string) (int, string) {
+		record := filepath.Join(t.TempDir(), "record")
+		command := exec.Command("zsh", "-f", "-c", harness, "deploy-block", record, block)
+		command.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}, environment...)
+		output, err := command.CombinedOutput()
+		code := 0
+		if err != nil {
+			var exitError *exec.ExitError
+			if !errors.As(err, &exitError) {
+				t.Fatal(err)
+			}
+			code = exitError.ExitCode()
+		}
+		data, readErr := os.ReadFile(record)
+		if readErr != nil {
+			t.Fatalf("%v; output=%s", readErr, output)
+		}
+		return code, string(data)
+	}
+
+	code, record := run("WARP_SKIP_DEPLOY=1")
+	if code != 0 || record != "done\n" {
+		t.Fatalf("publish-only: exit %d, calls:\n%s", code, record)
+	}
+
+	code, record = run("WARP_SKIP_DEPLOY=", "GATE_EXIT=75")
+	want := "go env GOOS\ngo env GOARCH\nsource /nonexistent-build-home/all/epoch-freeze.zsh\ngate Main db migrate close\nerror_trap SN25 epoch freeze before the Main migration 75\n"
+	if code != 75 || record != want {
+		t.Fatalf("frozen deploy: exit %d, calls:\n%s\nwant:\n%s", code, record, want)
+	}
+
+	code, record = run("WARP_SKIP_DEPLOY=")
+	want = "go env GOOS\ngo env GOARCH\nsource /nonexistent-build-home/all/epoch-freeze.zsh\ngate Main db migrate close\npreflight future\nerror_trap Main database migration before service rollout 127\n"
+	if code != 127 || record != want {
+		t.Fatalf("clear deploy: exit %d, calls:\n%s\nwant:\n%s", code, record, want)
+	}
+}
+
+// Loading epoch-freeze.zsh only defines its constants and functions: under a
+// bare zsh with set -u nothing is read, run, printed or waited for.
+func TestEpochFreezeSourcingHasNoSideEffects(t *testing.T) {
+	script := `
+set -u
+record="$1"
+: > "$record"
+for name in curl jq python3 date sleep warpctl builder_message logger; do
+    eval "$name() { print -r -- \"$name \$*\" >> \"\$record\"; return 1; }"
+done
+source "$2"
+print -r -- "loaded $(( ${+functions[epoch_freeze_gate]} + ${+functions[epoch_freeze_check]} ))"
+`
+	record := filepath.Join(t.TempDir(), "record")
+	command := exec.Command("zsh", "-f", "-c", script, "source-test", record, filepath.Join(rolloutRoot(t), "epoch-freeze.zsh"))
+	command.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
+	output, err := command.CombinedOutput()
+	if err != nil || string(output) != "loaded 2\n" {
+		t.Fatalf("sourcing: err %v, output %q", err, output)
+	}
+	if data, _ := os.ReadFile(record); len(data) != 0 {
+		t.Fatalf("sourcing called:\n%s", data)
+	}
+}
+
+// The freeze's times are UTC by arithmetic, whatever the builder's TZ.
+func TestEpochFreezeTimeIsUTC(t *testing.T) {
+	stamps := []int64{0, 951782400, 951868799, 1709164800, 1797316192, 1797628680, 1798761599, 1798761600, 4107542400}
+	script := `source "$1"; shift; for stamp in "$@"; do epoch_freeze_time "$stamp"; print -r -- "$REPLY"; done`
+	args := []string{"-f", "-c", script, "time-test", filepath.Join(rolloutRoot(t), "epoch-freeze.zsh")}
+	want := []string{}
+	for _, stamp := range stamps {
+		args = append(args, fmt.Sprint(stamp))
+		want = append(want, time.Unix(stamp, 0).UTC().Format("01-02 15:04Z"))
+	}
+	for _, zone := range []string{"UTC", "America/Chicago", "Asia/Kolkata"} {
+		command := exec.Command("zsh", args...)
+		command.Env = []string{"PATH=/usr/bin:/bin", "TZ=" + zone}
+		output, err := command.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(output)) != strings.Join(want, "\n") {
+			t.Fatalf("TZ=%s: err %v\ngot:\n%s\nwant:\n%s", zone, err, output, strings.Join(want, "\n"))
+		}
 	}
 }

@@ -60,16 +60,26 @@ EPOCH_FREEZE_UNREADABLE_POLL_SECONDS=60
 EPOCH_FREEZE_FROZEN_CAP_SECONDS=36000
 EPOCH_FREEZE_UNREADABLE_CAP_SECONDS=1800
 
-zmodload -F zsh/datetime b:strftime
-
 epoch_freeze_now() {
     date -u +%s
 }
 
-# REPLY: the unix time $1 as month-day hour:minute UTC.
+# REPLY: the unix time $1 as month-day hour:minute UTC, by arithmetic alone
+# (the civil calendar from days since 1970), so neither TZ nor a date or
+# strftime implementation on the builder can change it.
 epoch_freeze_time() {
-    local TZ=UTC
-    strftime -s REPLY '%m-%d %H:%MZ' "$1"
+    local -i t="$1" days seconds z era doe yoe doy mp day month
+    days=$(( t / 86400 ))
+    seconds=$(( t % 86400 ))
+    z=$(( days + 719468 ))
+    era=$(( z / 146097 ))
+    doe=$(( z - era * 146097 ))
+    yoe=$(( (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 ))
+    doy=$(( doe - (365 * yoe + yoe / 4 - yoe / 100) ))
+    mp=$(( (5 * doy + 2) / 153 ))
+    day=$(( doy - (153 * mp + 2) / 5 + 1 ))
+    month=$(( mp < 10 ? mp + 3 : mp - 9 ))
+    REPLY=$(printf '%02d-%02d %02d:%02dZ' "$month" "$day" $(( seconds / 3600 )) $(( seconds % 3600 / 60 )))
 }
 
 # Print the Prometheus answer to the instant query $1, read through Grafana's
@@ -282,7 +292,7 @@ epoch_freeze_gate() {
     [[ "${BUILD_ENV:-}" = main ]] || return 0
     [[ "$scope" = close ]] && lead=EPOCH_FREEZE_CLOSE_LEAD_SECONDS
     if [[ -n "$override" ]]; then
-        if [[ "${override:l}" = (1|y|yes|true|on|override) ]]; then
+        if [[ "${(L)override}" = (1|y|yes|true|on|override) ]]; then
             builder_message "error: ${label}: EPOCH_FREEZE_OVERRIDE must give the reason for overriding the SN25 epoch freeze, not '${override}'; the step does not start"
             return 64
         fi
