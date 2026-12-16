@@ -1522,7 +1522,7 @@
               },
               "details": "When \"Trailer\" headers are sent by a client, the HTTP server internally uses the header values to populate the Request.Trailer map passed to the server handler. Because Request.Trailer is a map, each entry incurs memory overhead. For HTTP/2 servers, a malicious client can exploit this by sending a \"Trailer\" header that declares a large number of fields, causing the server to allocate a disproportionate amount of memory while bypassing Server.MaxHeaderValueCount and Server.MaxHeaderBytes limits. This exploit is not applicable for HTTP/1 servers, which do not support multiplexing a large number of requests over one TCP connection, and whose Server.MaxHeaderBytes are calculated differently.",
               "id": "GO-2026-6603",
-              "modified": "2026-12-04T10:27:31.338876789Z",
+              "modified": "2026-12-16T15:27:33.544839630Z",
               "published": "2026-10-08T22:31:09Z",
               "references": [
                 {
@@ -1564,6 +1564,7 @@
                 "RHSA-2026:106693",
                 "RHSA-2026:106695",
                 "RHSA-2026:106696",
+                "RHSA-2026:116560",
                 "RHSA-2026:86093",
                 "RHSA-2026:86196",
                 "RHSA-2026:86203",
@@ -2332,7 +2333,7 @@
               },
               "details": "A malicious HTTP/2 peer can cause excessive CPU consumption in the client or server by opening a large number of streams and then sending many small SETTINGS frames containing SETTINGS_INITIAL_WINDOW_SIZE values.",
               "id": "GO-2026-6611",
-              "modified": "2026-12-10T09:42:37.876096923Z",
+              "modified": "2026-12-16T03:42:29.573453214Z",
               "published": "2026-10-08T22:31:09Z",
               "references": [
                 {
@@ -2378,6 +2379,8 @@
                 "RHSA-2026:110844",
                 "RHSA-2026:110846",
                 "RHSA-2026:110848",
+                "RHSA-2026:113931",
+                "RHSA-2026:114974",
                 "RHSA-2026:86093",
                 "RHSA-2026:86196",
                 "RHSA-2026:86203",
