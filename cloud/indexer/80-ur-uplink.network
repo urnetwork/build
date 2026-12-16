@@ -1,0 +1,8 @@
+# The VM's one uplink: DHCP on its first Ethernet device, egress only (D-ENC-22); the cloud's network
+# opens no inbound port.
+[Match]
+Type=ether
+Kind=!*
+
+[Network]
+DHCP=yes

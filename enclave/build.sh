@@ -1,12 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # Run the pinned Sidecar image recipe twice and install matching verified image bytes locally.
+# DISTRIBUTION is debian, the default, or ubuntu: AWS's enclave image is the same recipe on Ubuntu 24.04
+# LTS, since AWS lists no Debian release for SEV-SNP (DESIGN-COMPUTE.md D-ENC-22; build/cloud/README.md).
 set -eu
 
-if [ "$#" -ne 6 ]; then
-    echo 'usage: build.sh ABSOLUTE_SIDECAR_REPOSITORY SIDECAR_COMMIT ABSOLUTE_INPUT_DIRECTORY ABSOLUTE_OUTPUT_DIRECTORY IMAGE_VERSION ABSOLUTE_TOOL_DIRECTORY' >&2
+if [ "$#" -ne 6 ] && [ "$#" -ne 7 ]; then
+    echo 'usage: build.sh ABSOLUTE_SIDECAR_REPOSITORY SIDECAR_COMMIT ABSOLUTE_INPUT_DIRECTORY ABSOLUTE_OUTPUT_DIRECTORY IMAGE_VERSION ABSOLUTE_TOOL_DIRECTORY [DISTRIBUTION]' >&2
     exit 2
 fi
+case "${7:-debian}" in
+    debian|ubuntu) ;;
+    *) echo 'the distribution is debian or ubuntu' >&2; exit 2 ;;
+esac
 case "$6" in
     *:*) echo 'use one absolute tool directory' >&2; exit 2 ;;
     /*) ;;
@@ -18,7 +24,7 @@ if ! test -d "$6"; then
 fi
 
 exec /usr/bin/env -i "PATH=$6:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C \
-    python3 -I -S -B - "$1" "$2" "$3" "$4" "$5" "$6" "${TMPDIR:-/tmp}" <<'PY'
+    python3 -I -S -B - "$1" "$2" "$3" "$4" "$5" "$6" "${TMPDIR:-/tmp}" "${7:-debian}" <<'PY'
 import filecmp
 import hashlib
 import os
@@ -113,7 +119,7 @@ def extract_recipe(git_program, repository, commit, source, git_home):
             path.chmod(int(mode, 8) & 0o777)
 
 
-def build(leg, seed, expected, version):
+def build(leg, seed, expected, version, distribution):
     leg.mkdir()
     snapshot = leg / "snapshot"
     shutil.copytree(seed, snapshot, symlinks=True)
@@ -128,7 +134,11 @@ def build(leg, seed, expected, version):
                       XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
     output = leg / "image"
     recipe = snapshot / "source/enclave/image/build.sh"
-    result = subprocess.run([str(recipe), str(snapshot / "inputs"), str(output), version],
+    # The Debian build passes no distribution, so the recipe runs exactly as it always has.
+    arguments = [str(recipe), str(snapshot / "inputs"), str(output), version]
+    if distribution != "debian":
+        arguments.append(distribution)
+    result = subprocess.run(arguments,
                             cwd=leg, env=recipe_env, stdin=subprocess.DEVNULL)
     if result.returncode:
         raise ValueError(leg.name + " enclave image build failed")
@@ -157,7 +167,7 @@ def install_image(image, expected_digest, output):
 
 
 def main():
-    repository, commit, input_path, output_path, version, tool_directory, scratch_path = sys.argv[1:]
+    repository, commit, input_path, output_path, version, tool_directory, scratch_path, distribution = sys.argv[1:]
     repository, input_path, output_path, tool_directory, scratch_path = map(
         Path, (repository, input_path, output_path, tool_directory, scratch_path)
     )
@@ -182,8 +192,8 @@ def main():
             staged.chmod(0o400)
         expected = fingerprint(seed)
 
-        first, first_digest = build(work / "first", seed, expected, version)
-        second, second_digest = build(work / "second", seed, expected, version)
+        first, first_digest = build(work / "first", seed, expected, version, distribution)
+        second, second_digest = build(work / "second", seed, expected, version, distribution)
         if (first.is_symlink() or second.is_symlink() or first_digest != second_digest
                 or not filecmp.cmp(first, second, shallow=False)):
             raise ValueError("the two verified enclave images differ or cannot be compared")

@@ -1,0 +1,17 @@
+apt
+bash
+ca-certificates
+coreutils
+debian-archive-keyring
+e2fsprogs
+iproute2
+linux-image-cloud-amd64
+systemd
+systemd-boot-efi
+systemd-resolved
+systemd-sysv
+systemd-timesyncd
+systemd-ukify
+udev
+unattended-upgrades
+util-linux

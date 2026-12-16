@@ -8,11 +8,15 @@
 #   mmm/ur.io/astro/public/app/ur/<version>/SHA256SUMS.sig
 #   mmm/ur.io/astro/public/app/ur/<version>/SHA256SUMS.mldsa
 #   mmm/ur.io/astro/public/app/ur/latest.json, a copy of the release's ur-release.json
+#   mmm/ur.io/astro/public/app/ur/<version>/ur-cloud-images.json, when the signed sums list it
 #
-# as one commit on the mmm checkout for the owner to push and deploy. ur.io serves that tree at
-# https://ur.io/app/ur/, ahead of the web app's routes (owner decision 820). install.sh reads latest.json,
-# verifies the sums' RSA signature and latest.json's own line in them, then fetches the artifact from the
-# GitHub release. ur's artifacts are not copied here: GitHub serves them, and the signed sums bind them.
+# as one commit on the mmm checkout for the owner to push and deploy. A release whose sums list
+# ur-cloud-images.json also has its cloud images made public and its CloudFormation template uploaded
+# here, only after both signatures verify (DESIGN.md §19.11, D-OPS-25; build/cloud/README.md). ur.io
+# serves that tree at https://ur.io/app/ur/, ahead of the web app's routes (owner decision 820).
+# install.sh reads latest.json, verifies the sums' RSA signature and latest.json's own line in them, then
+# fetches the artifact from the GitHub release. ur's artifacts are not copied here: GitHub serves them, and
+# the signed sums bind them.
 #
 #   ur-promote.zsh <version> <sig>
 #
@@ -126,13 +130,47 @@ fi
 [[ -z "$(git -C "$mmm" status --porcelain --untracked-files=all)" ]] || ur_promote_die "$mmm has changes outside a commit"
 head=$(git -C "$mmm" rev-parse HEAD) || exit 1
 
+# Cloud images (DESIGN.md §19.11, D-OPS-25; STORAGE-814's T72). A release whose signed sums list
+# ur-cloud-images.json carries the cloud wizard's images and template. run.sh imported the images privately
+# and wrote the manifest; promotion is the only act that makes them public. Promotion first checks that both
+# files beside the sums are the signed ones. Then build/cloud's scripts check every GCP image, every AMI
+# with its region's block public access, and the template's S3 key before any of them changes anything.
+# Then the scripts share the images and upload the template. The manifest is staged beside the sums, where
+# the apps' cloud_release.go reads it. A cloud failure leaves mmm unchanged. Every act is idempotent, so
+# promoting again resumes. UR_CLOUD_MANIFEST passes through to those scripts. A release without the manifest
+# publishes no cloud image, and the wizard refuses it.
+cloud_manifest="$directory/ur-cloud-images.json"
+cloud_template="$directory/ur-cloud-aws-$version.json"
+cloud_scripts="${0:A:h:h}/cloud"
+listed_manifest=$(awk '$2 == "ur-cloud-images.json" { print $1 }' "$sums")
+listed_template=$(awk -v name="${cloud_template:t}" '$2 == name { print $1 }' "$sums")
+cloud_files=()
+if [[ -n "$listed_manifest" || -n "$listed_template" ]]; then
+    [[ -n "$listed_manifest" && -n "$listed_template" ]] ||
+        ur_promote_die "the signed SHA256SUMS lists one of ur-cloud-images.json and ${cloud_template:t} without the other"
+    [[ -s "$cloud_manifest" && "$listed_manifest" == "$(shasum -a 256 "$cloud_manifest" | awk '{ print $1 }')" ]] ||
+        ur_promote_die "the signed SHA256SUMS does not list this ur-cloud-images.json"
+    [[ -s "$cloud_template" && "$listed_template" == "$(shasum -a 256 "$cloud_template" | awk '{ print $1 }')" ]] ||
+        ur_promote_die "the signed SHA256SUMS does not list this ${cloud_template:t}"
+    zsh "$cloud_scripts/gcp-publish.zsh" check "$version" "$cloud_manifest" &&
+        zsh "$cloud_scripts/aws-publish.zsh" check "$version" "$cloud_manifest" &&
+        zsh "$cloud_scripts/aws-template-upload.zsh" --check "$version" "$cloud_manifest" "$cloud_template" ||
+        ur_promote_die "the release's cloud images or template cannot be published; nothing is shared and mmm is unchanged"
+    zsh "$cloud_scripts/gcp-publish.zsh" share "$version" "$cloud_manifest" &&
+        zsh "$cloud_scripts/aws-publish.zsh" share "$version" "$cloud_manifest" &&
+        zsh "$cloud_scripts/aws-template-upload.zsh" "$version" "$cloud_manifest" "$cloud_template" ||
+        ur_promote_die "publishing the cloud images or template failed; mmm is unchanged, and promoting again resumes"
+    cloud_files=("$public/$version/ur-cloud-images.json")
+fi
+
 # every check has passed; now the files and one commit, undone if the commit fails
 mkdir -p "$mmm/$public/$version" || exit 1
 cp "$sums" "$mmm/$public/$version/SHA256SUMS" &&
     cp "$signature" "$mmm/$public/$version/SHA256SUMS.sig" &&
     cp "$mldsa_signature" "$mmm/$public/$version/SHA256SUMS.mldsa" &&
     cp "$release" "$mmm/$public/latest.json" &&
-    git -C "$mmm" add -- "$public/$version/SHA256SUMS" "$public/$version/SHA256SUMS.sig" "$public/$version/SHA256SUMS.mldsa" "$public/latest.json" &&
+    { (( ${#cloud_files} == 0 )) || cp "$cloud_manifest" "$mmm/$public/$version/ur-cloud-images.json" } &&
+    git -C "$mmm" add -- "$public/$version/SHA256SUMS" "$public/$version/SHA256SUMS.sig" "$public/$version/SHA256SUMS.mldsa" "$public/latest.json" "${cloud_files[@]}" &&
     git -C "$mmm" commit -q -m "Promote ur $version: its signed SHA256SUMS and latest.json on ur.io" || {
         git -C "$mmm" reset -q --hard "$head"
         git -C "$mmm" clean -q -fd -- "$public"

@@ -1,0 +1,51 @@
+#!/bin/sh
+# Finalizes a cloud indexer's root: the installed packages must be exactly the lock; no login on any
+# console and no SSH or cloud-init; no socket a unit could listen on but the base system's internal ones;
+# and ur daemon, the data disk's format, networkd, resolved and timesyncd enabled for the image's cloud.
+set -eu
+
+root=${BUILDROOT:?}
+source=${SRCDIR:?}
+cloud=${UR_CLOUD:?}
+case "$cloud" in gcp|aws) ;; *) echo "unknown cloud $cloud" >&2; exit 1 ;; esac
+expected="$source/packages.lock"
+actual=$(mktemp)
+trap 'rm -f "$actual"' EXIT HUP INT TERM
+
+dpkg-query --admindir="$root/var/lib/dpkg" -W -f='${binary:Package}=${Version}\n' |
+    LC_ALL=C sort > "$actual"
+if ! cmp -s "$expected" "$actual"; then
+    echo "the indexer's installed package versions differ from its lock" >&2
+    exit 1
+fi
+
+units="$root/etc/systemd/system"
+generators="$root/etc/systemd/system-generators"
+mkdir -p "$units" "$generators"
+ln -sfn /usr/lib/systemd/system/multi-user.target "$units/default.target"
+for generator in systemd-getty-generator systemd-ssh-generator systemd-debug-generator; do
+    ln -sfn /dev/null "$generators/$generator"
+done
+for unit in getty.target getty@.service serial-getty@.service container-getty@.service \
+    console-getty.service debug-shell.service ssh.service ssh.socket sshd.service sshd.socket \
+    systemd-ssh-generator.service cloud-init-local.service cloud-init.service cloud-config.service \
+    cloud-final.service systemd-firstboot.service
+do
+    ln -sf /dev/null "$units/$unit"
+done
+for installed_socket in "$root"/usr/lib/systemd/system/*.socket; do
+    test -e "$installed_socket" || continue
+    unit=${installed_socket##*/}
+    case "$unit" in
+        systemd-journald.socket|systemd-journald-dev-log.socket|systemd-journald-audit.socket|\
+        systemd-udevd-control.socket|systemd-udevd-kernel.socket|systemd-networkd.socket|dbus.socket) continue ;;
+    esac
+    ln -sf /dev/null "$units/$unit"
+done
+
+systemd-sysusers --root="$root"
+systemctl --root="$root" enable systemd-networkd.service systemd-resolved.service systemd-timesyncd.service \
+    "ur-daemon@$cloud.service"
+ln -sfn ../run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
+test -L "$units/multi-user.target.wants/ur-daemon@$cloud.service" ||
+    { echo "ur daemon is not enabled for $cloud" >&2; exit 1; }

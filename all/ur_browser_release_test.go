@@ -82,6 +82,7 @@ cp "$TEST_ASSETS/$asset" "$2"
 	publish := exec.Command("zsh", "-f", "-c", `set -e
 github_release_upload() { cp "$2" "$PUBLISHED/$1"; }
 error_trap() { return $?; }
+builder_message() { :; }
 `+section)
 	publish.Env = environmentWith("BUILD_HOME="+filepath.Dir(rolloutRoot(t)), "BUILD_OUT="+t.TempDir(),
 		"EXTERNAL_WARP_VERSION="+urTestVersion, "UR_BROWSER_OUT="+candidate, "UR_OUT="+native, "PUBLISHED="+release)

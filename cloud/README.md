@@ -1,0 +1,87 @@
+# Cloud images and the template
+
+From M8, each release that the key holders promote publishes what the apps' cloud wizard boots and links. That is the indexer and enclave images in GCP and AWS, and the CloudFormation template a quick-create link names (DESIGN.md §19.11's cloud images and template, D-OPS-25; DESIGN-COMPUTE.md §11.3, §11.5 and D-ENC-22; owner decision 817). Nothing unpromoted is ever public. The pipeline builds and imports every image privately. The release's two-person signed `SHA256SUMS` lists `ur-cloud-images.json` and the template. Only `all/ur-promote.zsh`, after both signatures verify, shares the images and uploads the template.
+
+Agents cannot fetch mkosi, sev-snp-measure, OS snapshots, AWS's firmware or either cloud (QD-025). These scripts are written and contract-tested (`all/cloud_image_contract_test.go`, `manifest/main_test.go`), never run. The owner runs them as below.
+
+## The images
+
+| Image | Built on | Recipe | GCP | AWS |
+|---|---|---|---|---|
+| enclave | Debian 13 (GCP), Ubuntu 24.04 LTS (AWS) | `sidecar/enclave/image/`, its Ubuntu variant in `ubuntu/`, built twice by `build/enclave/build.sh` | `ur-enclave-<version>` in family `ur-enclave`, with SEV_SNP_CAPABLE, TDX_CAPABLE, UEFI_COMPATIBLE, GVNIC and VIRTIO_SCSI_MULTIQUEUE | `ur-enclave-<version>` in US East (Ohio) and Europe (Ireland), the shared-tenancy SEV-SNP regions, UEFI boot |
+| indexer | Debian 13 | `indexer/`, built twice by `indexer/build.sh` | `ur-indexer-<version>` in family `ur-indexer` | `ur-indexer-<version>` in every region the wizard offers indexers in |
+
+In a GCP name the version's dots become hyphens. AWS lists no Debian release for SEV-SNP, so AWS's enclave image is Ubuntu 24.04 built by the same recipe. Debian 13 replaces it there only if AWS lists Debian, or if M8's spike shows Debian booting and attesting on all three families (D-ENC-22).
+
+## The manifest, `ur-cloud-images.json`
+
+`manifest/` writes it (`manifest write`), and the release's sums list it. The apps' `cloud_release.go` (cloud-attest) reads it once the signed sums verify, and it holds the following.
+
+- `format` is 1. A reader refuses any other value. `version` is the release, and `sidecar_commit` is the sidecar commit the images were built from, which run.sh requires to be the release's.
+- `images` has four entries in role, then cloud, order: enclave/aws, enclave/gcp, indexer/aws and indexer/gcp. Each has its `os`, the `sha256` of the raw disk both builds produced, and its cloud ids:
+  - `gcp`: the project, name, family and guest OS features.
+  - `aws_amis`: the region, name and AMI for each region, in region order.
+- AWS's enclave image also holds `snp_measurements`, one for each offered shape in `aws-enclave-shapes.txt`, in machine type order. Each has the machine type, the vCPU count, `vmm_type` `ec2`, the 48-byte `measurement` in lowercase hex, the `firmware_sha256` of AWS's firmware, and the measuring `tool` with its digest.
+  - On EC2 the launch measurement covers AWS's firmware and the VM's first state alone. The boot volume is not covered, so AWS's enclaves are labeled AP (DESIGN-COMPUTE.md §11.3).
+  - GCP's firmware measurements come from Google's signed launch endorsement (QD-1538). The manifest therefore holds no GCP measurement.
+- `template` holds the template's release name `ur-cloud-aws-<version>.json`, its `sha256`, and its S3 `bucket`, `region`, `key` (`ur/<version>/<name>`) and virtual-hosted HTTPS `url`. The `url` is what the apps' `CloudAwsSettings.TemplateUrl` names for the release.
+
+The file has one canonical form: two-space indented JSON and a final newline, as `manifest write` emits it. `manifest check` and `manifest rows` refuse any other bytes, any unknown field and any rule `write` would refuse. A device admits a cloud enclave's measurement only when the signed sums, through this file, and the signed policy both hold it (FS-145, FI-35).
+
+sidecar's `testdata/cloud/release/ur-cloud-images.json` is this tool's output for fixed inputs, and the device's tests (`cloud_images_release_test.go`) read it through `cloud_release.go`. `all/cloud_image_contract_test.go`'s `TestCloudImageManifestIsTheDevicesFixture` writes it again and requires the same bytes, so a format change here fails until that fixture is regenerated (its README says how).
+
+## The release template, `ur-cloud-aws-<version>.json`
+
+sidecar's `cloud_aws_stack.json`, which the apps embed, names no image: its `Images` mapping holds one placeholder row, `unpublished`, and no region, so a stack made from it fails at its launch template (cloud-aws). `manifest write -template-source` fills that mapping with the release's AMIs and writes the result beside the manifest. Each region the release publishes an AMI in gets a row naming the `indexer` and `enclave` AMI there, and `unpublished` for a role it has none of there. The template's rules keep enclave stacks to the two SEV-SNP regions, and a row naming both roles keeps every `Fn::FindInMap` defined. Every other byte of the source is kept, so the release copy differs from the commit's template in that mapping alone. `manifest check -template-source` fills the commit's source again and requires the release copy's exact bytes.
+
+## The owner's run
+
+Prerequisites, all the owner's (§23.7; STORAGE-814 section 10's owner steps):
+
+- **Release keys.** The release key ceremony (EXT-3), so the sums can be signed.
+- **GCP.** URnetwork's GCP publishing project and a staging bucket in it.
+- **AWS.** An account with:
+  - an import bucket and the `vmimport` service role in the home region;
+  - a public template bucket, whose policy lets anyone read `ur/*`;
+  - AMI block public access off in every offered region.
+- **Measurement tool.** sev-snp-measure pinned in `sev-snp-measure.lock` (`version=` and `sha256=` of its source archive, after review). No lock is committed, and none exists until then.
+- **AWS firmware.** AWS's firmware built from github.com/aws/uefi at a reviewed commit.
+- **Builder.** A Linux builder with mkosi, GNU tar, Python 3 and the gcloud and AWS CLI v2 signed in to the publishing accounts.
+
+The steps, for release `<version>`:
+
+1. Run `all/run.sh` as usual, setting `UR_CLOUD_IMAGES` to an empty directory. It tags the sidecar release commit, builds and uploads ur's artifacts, and stops at the cloud step until that directory holds the manifest.
+2. On the Linux builder, from that tagged commit and the uploaded `ur_<version>_amd64.deb`:
+   1. Build the enclave images twice each:
+      - `build/enclave/build.sh` for GCP's Debian 13 image;
+      - the same script with the distribution `ubuntu` for AWS's.
+   2. Build the indexer images, `indexer/build.sh <in> <out> <version> gcp`, and then `aws`.
+   3. Measure AWS's shapes: `measure.zsh <AWS firmware> aws-enclave-shapes.txt measurements.tsv`.
+   4. Import privately, appending each command's rows to `gcp.tsv` or `aws.tsv`:
+      - `gcp-publish.zsh import enclave|indexer <version> <raw disk>`;
+      - `aws-publish.zsh import enclave <version> <raw disk> us-east-2 eu-west-1`;
+      - `aws-publish.zsh import indexer <version> <raw disk> <home region> <offered regions...>`.
+   5. Write the manifest and the release template: `manifest write -version <version> -sidecar-commit <commit> -o $UR_CLOUD_IMAGES -image enclave/aws=… -image enclave/gcp=… -image indexer/aws=… -image indexer/gcp=… -gcp gcp.tsv -aws aws.tsv -measurements measurements.tsv -aws-enclave-shapes aws-enclave-shapes.txt -aws-indexer-regions <offered regions> -template-source <sidecar>/cloud_aws_stack.json -template-bucket <bucket> -template-region <region>`. The offered regions are those sidecar's `DefaultCloudSettings` runs the indexer kind in on AWS (US East (Ohio) and Europe (Ireland) today).
+3. Resume `run.sh`. It checks the manifest against the version and the sidecar commit, and `ur-cloud-aws-<version>.json` against the manifest and against `cloud_aws_stack.json` at that commit filled again. It then adds the manifest and the template to SHA256SUMS with ursums' `-also` and uploads both.
+4. The two holders sign the sums as for every release (`all/ur-sign-release.zsh`).
+5. Run `all/ur-promote.zsh <version> <SHA256SUMS.sig>` with the manifest and template beside the sums, signed in to both clouds.
+   1. It checks that both files are the signed ones.
+   2. It checks every GCP image's description and every AMI's `ur:sha256` tag against the manifest, each region's block public access, and the template's S3 key, before anything changes.
+   3. It grants `roles/compute.imageUser` to `allAuthenticatedUsers` on each GCP image and `launchPermission` group `all` on each AMI. It uploads the template with `If-None-Match: *`, never over another object.
+   4. It stages the manifest beside the sums in mmm.
+
+   A failure leaves mmm unchanged, and promoting again resumes. Every act is idempotent.
+6. The two compute-policy holders take the manifest's SEV-SNP measurements into the signed policy as `reproduced` profiles (DESIGN-COMPUTE.md §5.4).
+
+## Checks against sidecar
+
+Three tests hold this pipeline to the sidecar commit beside build. Each reads that sibling checkout and skips without it.
+
+- `all/cloud_image_contract_test.go`'s `TestCloudImageReleaseTemplateIsSidecarsWithItsAmis` fills cloud-aws's real `cloud_aws_stack.json`. It requires that only the image mapping changed, that the template's rules allow enclave stacks exactly where the enclave AMI is, that its launch template reads only the two roles, and that every machine type it allows is one `aws-enclave-shapes.txt` measures.
+- `TestCloudImageManifestIsTheDevicesFixture` holds sidecar's device fixture to this tool's output (above).
+- sidecar's `cli/cloud_boot_indexer_unit_test.go` parses `indexer/ur-daemon@.service`'s ExecStart under ur daemon's own usage and runs cloud-boot's checks on it for both clouds.
+
+## Not built yet
+
+- **Enclave pipeline inputs (ENC-M14-17, track enc-m14-08).** Preparing the enclave images' inputs is not built: the enclave-tagged `ur`, PiG, the Rust toolchain, the kernel package and the package locks. Neither is the enclave measurement manifest `enclave-measurements.json`, with GCP's image-dependent registers and the payload root hash. That work belongs to enc-m14-08.
+- **The AWS price table.** The table each promoted release publishes for the wizard's estimate (QD-1541) is cloud-aws's and not part of this pipeline yet.

@@ -3488,6 +3488,36 @@ for ur_artifact in "${ur_browser_files[@]}"; do
     github_release_upload "$ur_artifact" "$UR_BROWSER_OUT/v1/$ur_artifact"
     ur_browser_sums+=(-also "$ur_artifact=$UR_BROWSER_OUT/v1/$ur_artifact")
 done
+# The cloud wizard's images and template (DESIGN.md §19.11, D-OPS-25; DESIGN-COMPUTE.md D-ENC-22;
+# STORAGE-814's T72). The image pipeline in build/cloud/README.md runs on a Linux builder with mkosi. It
+# builds the indexer and enclave images twice each from the sidecar commit this release tagged, then imports
+# them privately into GCP and AWS. It measures AWS's enclave shapes and writes ur-cloud-images.json into
+# UR_CLOUD_IMAGES, beside ur-cloud-aws-<version>.json: sidecar's cloud_aws_stack.json at that commit, the
+# template the apps embed, with its image mapping filled with the release's AMIs. This step checks that
+# manifest against this release's version and sidecar commit, and that template against the manifest and
+# against cloud_aws_stack.json at that commit filled again. It then adds both to the sums with -also, so
+# the two holders sign the images' digests, cloud ids, measurements and the template's hash. Nothing here
+# is public: ur-promote.zsh shares the images and uploads the template only on promotion. Without
+# UR_CLOUD_IMAGES the release carries no cloud image, and the apps' cloud wizard refuses it.
+ur_cloud_sums=()
+if [[ -n "${UR_CLOUD_IMAGES:-}" ]]; then
+    ur_cloud_manifest="$UR_CLOUD_IMAGES/ur-cloud-images.json"
+    ur_cloud_template="$UR_CLOUD_IMAGES/ur-cloud-aws-$EXTERNAL_WARP_VERSION.json"
+    ur_cloud_source="$BUILD_HOME/sidecar/cloud_aws_stack.json"
+    ur_cloud_commit=$(git -C "$BUILD_HOME/sidecar" rev-parse --verify 'HEAD^{commit}')
+    error_trap 'ur cloud images: the sidecar release commit'
+    [[ -s "$ur_cloud_manifest" && -s "$ur_cloud_template" && -s "$ur_cloud_source" ]] || {
+        builder_message "error: UR_CLOUD_IMAGES has no ur-cloud-images.json or ur-cloud-aws-$EXTERNAL_WARP_VERSION.json, or sidecar $ur_cloud_commit has no cloud_aws_stack.json; run the image pipeline from that commit (build/cloud/README.md), then resume"
+        exit 1
+    }
+    (cd "$BUILD_HOME/cloud/manifest" &&
+        GOWORK=off GOFLAGS= go run . check -version "$EXTERNAL_WARP_VERSION" -sidecar-commit "$ur_cloud_commit" \
+            -template "$ur_cloud_template" -template-source "$ur_cloud_source" "$ur_cloud_manifest")
+    error_trap 'ur cloud images: the manifest or template does not match this release'
+    ur_cloud_sums=(-also "ur-cloud-images.json=$ur_cloud_manifest" -also "ur-cloud-aws-$EXTERNAL_WARP_VERSION.json=$ur_cloud_template")
+else
+    builder_message "warning: UR_CLOUD_IMAGES is unset, so \`${EXTERNAL_WARP_VERSION}\` carries no cloud images and the apps' cloud wizard cannot create from it"
+fi
 # SHA256SUMS over ur's artifacts and ur-release.json (REPO-M3-01), made once
 # every artifact is final, since notarization, stapling and Authenticode all
 # change the bytes, and uploaded after each artifact's VirusTotal scan. Nothing
@@ -3497,8 +3527,12 @@ done
 UR_SUMS_OUT="${BUILD_OUT:-$BUILD_HOME/out}/ur-sums"
 rm -rf "$UR_SUMS_OUT"
 (cd "$BUILD_HOME/all" &&
-    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}")
+    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_cloud_sums[@]}")
 error_trap 'ur sums'
+if (( ${#ur_cloud_sums} )); then
+    github_release_upload "ur-cloud-images.json" "$ur_cloud_manifest"
+    github_release_upload "ur-cloud-aws-$EXTERNAL_WARP_VERSION.json" "$ur_cloud_template"
+fi
 github_release_upload "ur-release.json" "$UR_SUMS_OUT/ur-release.json"
 github_release_upload "SHA256SUMS" "$UR_SUMS_OUT/SHA256SUMS"
 builder_message "ur \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"

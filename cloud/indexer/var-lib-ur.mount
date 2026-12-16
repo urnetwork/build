@@ -1,0 +1,10 @@
+# The cloud's data disk, which outlives the VM (DESIGN-COMPUTE.md §11.3: autoDelete off on GCP,
+# DeleteOnTermination off on AWS), mounted where ur daemon keeps its state.
+[Unit]
+Description=ur's state on the cloud data disk
+
+[Mount]
+What=/dev/disk/by-label/ur-data
+Where=/var/lib/ur
+Type=ext4
+Options=nodev,nosuid,noexec
