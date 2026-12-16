@@ -1,0 +1,8 @@
+        <ul>
+          <li>Steadier connections on slow and unstable mobile networks</li>
+          <li>“Poor signal” no longer shows for a slow but steady connection</li>
+          <li>With Post Quantum Encryption on, no fallback to a classical key exchange, and post-quantum DNS by default</li>
+          <li>Appearance setting: Dark, Light or Auto</li>
+          <li>Sign in with X</li>
+          <li>Fewer freezes on Android, and a crash on Mac fixed</li>
+        </ul>
