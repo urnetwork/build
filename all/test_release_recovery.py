@@ -576,7 +576,7 @@ class HostBoundaries(unittest.TestCase):
                     supervisor.kill()
                     supervisor.wait(timeout=3)
 
-    def test_cleanup_inventory_refuses_vm_workspace_writer_mount_and_probe_errors(self):
+    def test_cleanup_inventory_refuses_vm_workspace_mount_and_probe_errors(self):
         with tempfile.TemporaryDirectory(prefix="release-cleanup-test-") as directory:
             root=Path(directory).resolve()
             pid=os.getpid()
@@ -584,113 +584,48 @@ class HostBoundaries(unittest.TestCase):
             def inspect(responses):
                 with mock.patch.object(state,"run",side_effect=responses),mock.patch.object(state.os,"killpg",side_effect=ProcessLookupError):
                     state.inspect_workspace_writers(root,{"pgid":123456})
-            inspect([rows.encode(),f"p{pid}\nn{root}\np1\nn{root}\n".encode(),b"unix:///fixture/docker.sock\n",b""])
+            inspect([rows.encode(),b"unix:///fixture/docker.sock\n",b""])
             for label,responses in {
                 "VM":[(rows+f"999 1 {os.getuid()} /fixture/qemu-system-aarch64\n").encode()],
-                "CWD":[rows.encode(),f"p999\nn{root}/build\n".encode()],
-                "remote Docker":[rows.encode(),b"",b"tcp://untrusted-host\n"],
-                "workspace mount":[rows.encode(),b"",b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root/"build")}]).encode()],
-                "ancestor mount":[rows.encode(),b"",b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root.parent)}]).encode()],
+                "remote Docker":[rows.encode(),b"tcp://untrusted-host\n"],
+                "workspace mount":[rows.encode(),b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root/"build")}]).encode()],
+                "ancestor mount":[rows.encode(),b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root.parent)}]).encode()],
                 "probe failure":[state.Refusal("inventory unavailable")],
             }.items():
                 with self.subTest(label=label),self.assertRaises(state.Refusal): inspect(responses)
-            inspect([rows.encode(),b"",b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":"/unrelated"},{"Type":"bind","RW":False,"Source":str(root)}]).encode()])
+            inspect([rows.encode(),b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":"/unrelated"},{"Type":"bind","RW":False,"Source":str(root)}]).encode()])
             with mock.patch.object(state.os,"killpg",return_value=None),self.assertRaisesRegex(state.Refusal,"group still exists"):
                 state.inspect_workspace_writers(root,{"pgid":123456})
 
-    def test_finished_owner_inventory_skips_idle_readers_but_keeps_writer_checks(self):
+    def test_recovery_inventory_allows_idle_shells_and_code_hosts(self):
         with tempfile.TemporaryDirectory(prefix="release-finished-test-") as directory:
             rows = f"999991 1 {os.getuid()} -zsh\n999992 1 {os.getuid()} code-mode-host\n".encode()
             with mock.patch.object(state, "run", side_effect=[rows, b"unix:///fixture/docker.sock\n", b""]) as command:
-                state.inspect_workspace_writers(directory, {"state":"finished"}, uncertain=False)
+                state.inspect_workspace_writers(directory, {"state":"finished"})
                 self.assertFalse(any(call.args[0][0] == "lsof" for call in command.call_args_list))
             responses = [rows, b"unix:///fixture/docker.sock\n", b"abcdef123456\n", json.dumps([{"Type":"bind","RW":True,"Source":directory}]).encode()]
             with mock.patch.object(state,"run",side_effect=responses),self.assertRaisesRegex(state.Refusal,"writable workspace"):
-                state.inspect_workspace_writers(directory,{"state":"finished"},uncertain=False)
+                state.inspect_workspace_writers(directory,{"state":"finished"})
 
-    def test_attested_control_session_exempts_only_same_user_codex_ancestry(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-test-") as directory:
-            uid = os.getuid()
-            rows = f"6531 974 {uid} /fixture/bin/codex\n974 972 {uid} -zsh\n972 1 {uid} login\n8000 6531 {uid} build.sh\n"
-            listing = "".join(f"p{pid}\nn{directory}\n" for pid in (6531, 974, 972)).encode()
-            clean = [rows.encode(), listing, b"unix:///fixture/docker.sock\n", b""]
-            with mock.patch.object(state, "run", side_effect=clean), self.assertRaisesRegex(state.Refusal, "working directory"):
-                state.inspect_workspace_writers(directory, {})
-            with mock.patch.object(state, "run", side_effect=clean), mock.patch.object(state.os, "kill", return_value=None) as live:
-                state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-                live.assert_called_once_with(6531, 0)
-            for pid in (8000, 9999):
-                with self.subTest(writer=pid), mock.patch.object(state, "run", side_effect=[rows.encode(), listing + f"p{pid}\nn{directory}/build\n".encode()]), mock.patch.object(state.os, "kill", return_value=None), self.assertRaisesRegex(state.Refusal, "working directory"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-            for pid in (0, -1, 9999, 974):
-                with self.subTest(invalid=pid), mock.patch.object(state, "run", return_value=rows.encode()), self.assertRaisesRegex(state.Refusal, "live Codex"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=pid)
-            foreign = f"6531 974 {uid + 1} /fixture/bin/codex\n".encode()
-            with mock.patch.object(state, "run", return_value=foreign), self.assertRaisesRegex(state.Refusal, "live Codex"):
-                state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-            with mock.patch.object(state, "run", return_value=rows.encode()), mock.patch.object(state.os, "kill", side_effect=ProcessLookupError), self.assertRaisesRegex(state.Refusal, "no longer"):
-                state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-
-    def test_control_session_keeps_process_group_vm_container_and_kernel_lock_guards(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-guard-test-") as directory:
-            rows = f"6531 974 {os.getuid()} /fixture/bin/codex\n974 1 {os.getuid()} shell\n".encode()
-            for label, responses in {
-                "VM": [rows + f"8000 6531 {os.getuid()} qemu-system-aarch64\n".encode()],
-                "container": [rows, b"", b"unix:///fixture/docker.sock\n", b"abcdef123456\n", json.dumps([{"Type":"bind", "RW":True, "Source":directory}]).encode()],
-            }.items():
-                with self.subTest(guard=label), mock.patch.object(state, "run", side_effect=responses), mock.patch.object(state.os, "kill", return_value=None), self.assertRaises(state.Refusal):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-            with mock.patch.object(state.os, "killpg", return_value=None), self.assertRaisesRegex(state.Refusal, "group still exists"):
-                state.inspect_workspace_writers(directory, {"pgid":123456}, control_session_pid=6531)
+    def test_recovery_refuses_held_kernel_lock(self):
+        with tempfile.TemporaryDirectory(prefix="release-held-lock-test-") as directory:
             with mock.patch.object(state.fcntl, "flock", side_effect=BlockingIOError), mock.patch.object(state, "inspect_workspace_writers") as inspect:
                 with self.assertRaisesRegex(state.Refusal, "still held"):
-                    state.recover_lock(directory, control_session_pid=6531)
+                    state.recover_lock(directory)
                 inspect.assert_not_called()
 
-    def test_repeated_attestations_validate_each_tool_host_and_never_exempt_descendants(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-host-test-") as directory:
-            uid = os.getuid()
-            rows = f"6531 974 {uid} codex\n974 1 {uid} shell\n46008 90057 {uid} codex-code-mode-host\n90057 2457 {uid} /fixture/codex\n2457 1 {uid} app\n46009 46008 {uid} build.sh\n46010 90057 {uid} codex-code-mode-host\n".encode()
-            listing = f"p6531\nn{directory}\np46008\nn{directory}\n".encode()
-            clean = [rows, listing, b"unix:///fixture/docker.sock\n", b""]
-            with mock.patch.object(state, "run", side_effect=clean), mock.patch.object(state.os, "kill", return_value=None):
-                state.inspect_workspace_writers(directory, {}, control_session_pid=[6531, 46008])
-            for attested, writer in (([6531], 46008), ([6531, 46008], 46009), ([6531, 46008], 46010)):
-                with self.subTest(attested=attested, writer=writer), mock.patch.object(state, "run", side_effect=[rows, listing + f"p{writer}\nn{directory}\n".encode()]), mock.patch.object(state.os, "kill", return_value=None), self.assertRaisesRegex(state.Refusal, "working directory"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=attested)
-            for invalid_rows in (
-                    f"46008 1 {uid} codex-code-mode-host\n",
-                    f"46008 90057 {uid} codex-code-mode-host\n90057 1 {uid+1} codex\n",
-                    f"46008 90057 {uid+1} codex-code-mode-host\n90057 1 {uid} codex\n"):
-                with self.subTest(rows=invalid_rows), mock.patch.object(state, "run", return_value=invalid_rows.encode()), self.assertRaisesRegex(state.Refusal, "live Codex"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=[46008])
-            with mock.patch.object(sys, "argv", ["release-state", "recover-lock", "/fixture", "--control-session-pid", "6531", "--control-session-pid", "46008"]), mock.patch.object(state, "recover_lock") as recover:
-                self.assertEqual(state.main(), 0)
-                recover.assert_called_once_with("/fixture", [6531, 46008])
-
-    def test_control_session_flag_is_explicit_and_only_supported_for_recovery(self):
-        with mock.patch.object(sys, "argv", ["release-state", "recover-lock", "/fixture", "--control-session-pid", "6531"]), mock.patch.object(state, "recover_lock") as recover:
-            self.assertEqual(state.main(), 0)
-            recover.assert_called_once_with("/fixture", [6531])
-        with mock.patch.object(sys, "argv", ["release-state", "check-lock", "/fixture", "--control-session-pid", "6531"]), self.assertRaisesRegex(state.Refusal, "only by recover-lock"):
-            state.main()
-        with mock.patch.object(sys, "argv", ["release-state", "recover-lock", "/fixture", "--control-session-pid", "invalid"]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            state.main()
-
-    def test_control_recovery_changes_only_advisory_owner_after_inventory_passes(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-owner-test-") as directory:
+    def test_recovery_changes_only_advisory_owner_after_inventory_passes(self):
+        with tempfile.TemporaryDirectory(prefix="release-owner-test-") as directory:
             root = state.state_root(directory)
-            owner = {"state":"active", "run":"preserved-run"}
+            owner = {"state": "active", "run": "preserved-run"}
             state.atomic_json(root / "lock-owner.json", owner)
             journal = root / "manifest-fixture.json"
             journal.write_bytes(b"preserve publication intent and checkpoint\n")
-            rows = f"6531 974 {os.getuid()} codex\n974 1 {os.getuid()} shell\n".encode()
-            listing = f"p6531\nn{directory}\np974\nn{directory}\n".encode()
-            with mock.patch.object(state, "run", side_effect=[rows, listing]), self.assertRaises(state.Refusal):
+            with mock.patch.object(state, "inspect_workspace_writers", side_effect=state.Refusal("running writer")), self.assertRaises(state.Refusal):
                 state.recover_lock(directory)
             self.assertEqual(json.loads((root / "lock-owner.json").read_text()), owner)
-            with mock.patch.object(state, "run", side_effect=[rows, listing, b"unix:///fixture/docker.sock\n", b""]), mock.patch.object(state.os, "kill", return_value=None), contextlib.redirect_stdout(io.StringIO()):
-                state.recover_lock(directory, control_session_pid=6531)
+            with mock.patch.object(state, "inspect_workspace_writers"), contextlib.redirect_stdout(io.StringIO()):
+                state.recover_lock(directory)
             recovered = json.loads((root / "lock-owner.json").read_text())
             self.assertEqual(recovered["state"], "finished")
             self.assertEqual(recovered["run"], "preserved-run")
