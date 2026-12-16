@@ -83,14 +83,64 @@ func newTestRelease(t *testing.T) *testRelease {
 		"m6a.xlarge\t4\t%s\t%s\t%s\nm6a.large\t2\t%s\t%s\t%s\nc6a.large\t2\t%s\t%s\t%s\n",
 		testMeasurement(4), testFirmware, testTool, testMeasurement(2), testFirmware, testTool, testMeasurement(2), testFirmware, testTool))
 	release.template = filepath.Join(directory, "cloud_aws_stack.json")
-	writeTestFile(t, release.template, "{\"AWSTemplateFormatVersion\": \"2010-09-09\", \"Resources\": {}}\n")
+	writeTestFile(t, release.template, testTemplateSource)
 	return release
 }
+
+// A template source as sidecar's cloud_aws_stack.json holds it: an image mapping with one placeholder
+// row, read by the launch template per region, beside an inline array that the fill must keep as it is.
+const testTemplateSource = `{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Parameters": {
+    "Kind": {"Type": "String", "AllowedValues": ["indexer", "indexer_enclave", "agents_enclave"]}
+  },
+  "Mappings": {
+    "Images": {
+      "unpublished": {
+        "indexer": "unpublished",
+        "enclave": "unpublished"
+      }
+    }
+  },
+  "Resources": {
+    "Launch": {"Properties": {"ImageId": {"Fn::FindInMap": ["Images", {"Ref": "AWS::Region"}, "indexer"]}}}
+  }
+}
+`
+
+// testTemplateSource filled with newTestRelease's AMIs: a row per region, each naming both roles, and the
+// placeholder where the release has no AMI of a role. Nothing else changes.
+const testTemplateFilled = `{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Parameters": {
+    "Kind": {"Type": "String", "AllowedValues": ["indexer", "indexer_enclave", "agents_enclave"]}
+  },
+  "Mappings": {
+    "Images": {
+      "eu-west-1": {
+        "enclave": "ami-0123456789abcdef1",
+        "indexer": "ami-0123456789abcdef3"
+      },
+      "us-east-2": {
+        "enclave": "ami-0123456789abcdef0",
+        "indexer": "unpublished"
+      },
+      "us-west-2": {
+        "enclave": "unpublished",
+        "indexer": "ami-0123456789abcdef2"
+      }
+    }
+  },
+  "Resources": {
+    "Launch": {"Properties": {"ImageId": {"Fn::FindInMap": ["Images", {"Ref": "AWS::Region"}, "indexer"]}}}
+  }
+}
+`
 
 func (self *testRelease) arguments(output string) []string {
 	arguments := []string{"write", "-version", testVersion, "-sidecar-commit", testSidecarCommit, "-o", output,
 		"-gcp", self.gcp, "-aws", self.aws, "-measurements", self.measured, "-aws-enclave-shapes", self.shapes,
-		"-aws-indexer-regions", "us-west-2,eu-west-1", "-template", self.template,
+		"-aws-indexer-regions", "us-west-2,eu-west-1", "-template-source", self.template,
 		"-template-bucket", testBucket, "-template-region", "us-east-1"}
 	for _, key := range []string{"enclave/aws", "enclave/gcp", "indexer/aws", "indexer/gcp"} {
 		arguments = append(arguments, "-image", key+"="+self.images[key])
@@ -126,7 +176,7 @@ func TestCloudImageManifestWriteThenRows(t *testing.T) {
 		`"format": 1`, `"version": "` + testVersion + `"`, `"sidecar_commit": "` + testSidecarCommit + `"`,
 		`"os": "ubuntu-24.04"`, `"sha256": "` + release.digests["enclave/aws"] + `"`,
 		`"machine_type": "c6a.large"`, `"vcpus": 4`, `"vmm_type": "ec2"`, `"measurement": "` + testMeasurement(4) + `"`,
-		`"name": "ur-cloud-aws-` + testVersion + `.json"`, `"sha256": "` + testDigest("{\"AWSTemplateFormatVersion\": \"2010-09-09\", \"Resources\": {}}\n") + `"`,
+		`"name": "ur-cloud-aws-` + testVersion + `.json"`, `"sha256": "` + testDigest(testTemplateFilled) + `"`,
 		`"url": "https://` + testBucket + `.s3.us-east-1.amazonaws.com/ur/` + testVersion + `/ur-cloud-aws-` + testVersion + `.json"`,
 	} {
 		if !strings.Contains(string(data), field) {
@@ -166,6 +216,28 @@ func TestCloudImageManifestWriteThenRows(t *testing.T) {
 	againData, err := os.ReadFile(again)
 	if err != nil || !bytes.Equal(data, againData) {
 		t.Errorf("two writes of the same release differ: %v", err)
+	}
+}
+
+// write fills the template's image mapping with the release's AMIs and writes it beside the manifest,
+// which holds its digest; every other byte is the source's.
+func TestCloudImageManifestFillsTheTemplatesImages(t *testing.T) {
+	release := newTestRelease(t)
+	manifest := release.write(t)
+	filled, err := os.ReadFile(filepath.Join(filepath.Dir(manifest), "ur-cloud-aws-"+testVersion+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(filled) != testTemplateFilled {
+		t.Errorf("the release template is\n%s\nwant\n%s", filled, testTemplateFilled)
+	}
+	data, err := os.ReadFile(manifest)
+	if err != nil || !strings.Contains(string(data), `"sha256": "`+testDigest(testTemplateFilled)+`"`) {
+		t.Errorf("the manifest does not hold the filled template's digest: %v", err)
+	}
+	source, err := os.ReadFile(release.template)
+	if err != nil || string(source) != testTemplateSource {
+		t.Errorf("write changed the source template: %v", err)
 	}
 }
 
@@ -218,6 +290,21 @@ func TestCloudImageManifestRefusesInconsistentInputs(t *testing.T) {
 		{"a template that is not CloudFormation", func(release *testRelease) {
 			writeFile(release.template, "{\"Parameters\": {}}\n")
 		}, "no Resources"},
+		{"a template with no image mapping", func(release *testRelease) {
+			writeFile(release.template, "{\"Mappings\": {\"Other\": {}}, \"Resources\": {}}\n")
+		}, "no Mappings.Images mapping"},
+		{"a template already filled", func(release *testRelease) {
+			writeFile(release.template, testTemplateFilled)
+		}, "already names eu-west-1"},
+		{"a template naming its mappings twice", func(release *testRelease) {
+			rewrite(release.template, "\"Resources\": {", "\"Mappings\": {\"Images\": {\"us-east-2\": {}}},\n  \"Resources\": {")
+		}, "names \"Mappings\" twice"},
+		{"a template with data after it", func(release *testRelease) {
+			appendLine(release.template, "{}")
+		}, "not a JSON object"},
+		{"an image mapping that is not an object", func(release *testRelease) {
+			writeFile(release.template, "{\"Mappings\": {\"Images\": []}, \"Resources\": {}}\n")
+		}, "not an object"},
 		{"a raw disk that is empty", func(release *testRelease) {
 			writeFile(release.images["indexer/gcp"], "")
 		}, "not a nonempty file"},
@@ -229,15 +316,17 @@ func TestCloudImageManifestRefusesInconsistentInputs(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %v, want a refusal naming %q", test.name, err, test.want)
 		}
-		if _, statErr := os.Stat(filepath.Join(output, manifestName)); !os.IsNotExist(statErr) {
-			t.Errorf("%s: a refused write left a manifest", test.name)
+		for _, name := range []string{manifestName, templateName(testVersion)} {
+			if _, statErr := os.Stat(filepath.Join(output, name)); !os.IsNotExist(statErr) {
+				t.Errorf("%s: a refused write left %s", test.name, name)
+			}
 		}
 	}
 }
 
 func TestCloudImageManifestRefusesMissingArguments(t *testing.T) {
 	release := newTestRelease(t)
-	for _, drop := range []string{"-template-bucket", "-sidecar-commit", "-image"} {
+	for _, drop := range []string{"-template-bucket", "-sidecar-commit", "-image", "-template-source"} {
 		arguments := release.arguments(t.TempDir())
 		kept := []string{}
 		for index := 0; index < len(arguments); index++ {
@@ -285,14 +374,17 @@ func TestCloudImageManifestReadIsStrict(t *testing.T) {
 	}
 }
 
+// check binds the manifest to the release commit, the release template to the manifest's digest, and that
+// template to the commit's source filled with the manifest's AMIs.
 func TestCloudImageManifestCheckBindsCommitAndTemplate(t *testing.T) {
 	release := newTestRelease(t)
 	manifest := release.write(t)
+	filled := filepath.Join(filepath.Dir(manifest), templateName(testVersion))
 	settings := defaultManifestSettings()
 	check := func(arguments ...string) error {
 		return settings.run(append(append([]string{"check", "-version", testVersion}, arguments...), manifest), &bytes.Buffer{})
 	}
-	if err := check("-sidecar-commit", testSidecarCommit, "-template", release.template); err != nil {
+	if err := check("-sidecar-commit", testSidecarCommit, "-template", filled, "-template-source", release.template); err != nil {
 		t.Fatal(err)
 	}
 	if err := check("-sidecar-commit", strings.Repeat("f", 40)); err == nil || !strings.Contains(err.Error(), "release pins") {
@@ -302,6 +394,18 @@ func TestCloudImageManifestCheckBindsCommitAndTemplate(t *testing.T) {
 	writeFile(other, "{\"Resources\": {\"Changed\": {}}}\n")
 	if err := check("-template", other); err == nil || !strings.Contains(err.Error(), "manifest holds") {
 		t.Errorf("another template: %v", err)
+	}
+	if err := check("-template", release.template); err == nil || !strings.Contains(err.Error(), "manifest holds") {
+		t.Errorf("the unfilled source as the release template: %v", err)
+	}
+	if err := check("-template-source", release.template); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Errorf("a source with no release template to compare: %v", err)
+	}
+	// The release copy is the one the manifest holds, but another commit's source does not fill to it.
+	changed := filepath.Join(t.TempDir(), "cloud_aws_stack.json")
+	writeFile(changed, strings.Replace(testTemplateSource, `"2010-09-09"`, `"2010-09-10"`, 1))
+	if err := check("-template", filled, "-template-source", changed); err == nil || !strings.Contains(err.Error(), "not the source template filled") {
+		t.Errorf("another commit's source: %v", err)
 	}
 }
 

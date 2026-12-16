@@ -12,9 +12,10 @@
 //	manifest write -version <v> -sidecar-commit <c> -o <directory>
 //	    -image <role>/<cloud>=<raw disk>... -gcp <gcp.tsv> -aws <aws.tsv>
 //	    -measurements <measurements.tsv> -aws-enclave-shapes <aws-enclave-shapes.txt>
-//	    -aws-indexer-regions <region,...> -template <template.json>
+//	    -aws-indexer-regions <region,...> -template-source <cloud_aws_stack.json>
 //	    -template-bucket <bucket> -template-region <region>
-//	manifest check -version <v> [-sidecar-commit <c>] [-template <template.json>] <ur-cloud-images.json>
+//	manifest check -version <v> [-sidecar-commit <c>] [-template <ur-cloud-aws-<v>.json>
+//	    [-template-source <cloud_aws_stack.json>]] <ur-cloud-images.json>
 //	manifest rows -version <v> <ur-cloud-images.json> gcp|aws|template
 //
 // write takes the rows that gcp-publish.zsh and aws-publish.zsh print when they import an image privately.
@@ -24,6 +25,14 @@
 // shell script parses JSON: gcp prints role, digest, project and image name; aws prints role, digest, region
 // and AMI; template prints name, digest, bucket, region, key and URL. A manifest is all or nothing: every image, cloud id, measurement and the
 // template, or a refusal.
+//
+// The template. sidecar's cloud_aws_stack.json, which the apps embed, names no image: its Images mapping
+// holds one placeholder row and no region, so a stack made from it fails at its launch template. write
+// fills that mapping with the release's AMIs, one row per region naming the indexer and enclave AMI there,
+// and writes the result as ur-cloud-aws-<v>.json beside the manifest. Every other byte of the source is
+// kept, so the release copy differs from the commit's template in that mapping alone. The manifest holds
+// the release copy's digest. check -template-source fills the source again and requires the release copy's
+// exact bytes, so run.sh refuses a template that is not the release commit's with this manifest's AMIs.
 package main
 
 import (
@@ -84,6 +93,15 @@ type manifestSettings struct {
 	// The S3 key prefix of the template. Each release has its own object below it, and no object is
 	// overwritten.
 	TemplateKeyPrefix string
+	// The member path of the template's image mapping, which the launch template reads with
+	// Fn::FindInMap [Images, AWS::Region, <role>]: Mappings, then Images.
+	TemplateImagesPath []string
+	// The image a region's row names for a role the release publishes no AMI of there, the source
+	// template's own placeholder. The template's Rules keep an enclave stack out of a region without an
+	// enclave AMI, and a row naming both roles keeps every Fn::FindInMap defined.
+	TemplateUnpublishedImage string
+	// The largest template source and release copy that write and check read.
+	MaxTemplateByteCount int64
 	// The length of an SEV-SNP MEASUREMENT, in bytes. It is SEV-SNP's 48 bytes.
 	SnpMeasurementByteCount int
 	// The longest input line accepted.
@@ -104,6 +122,9 @@ func defaultManifestSettings() *manifestSettings {
 		GcpEnclaveGuestOsFeatures: []string{"GVNIC", "SEV_SNP_CAPABLE", "TDX_CAPABLE", "UEFI_COMPATIBLE", "VIRTIO_SCSI_MULTIQUEUE"},
 		GcpIndexerGuestOsFeatures: []string{"GVNIC", "UEFI_COMPATIBLE", "VIRTIO_SCSI_MULTIQUEUE"},
 		TemplateKeyPrefix:         "ur/",
+		TemplateImagesPath:        []string{"Mappings", "Images"},
+		TemplateUnpublishedImage:  "unpublished",
+		MaxTemplateByteCount:      1 << 20,
 		SnpMeasurementByteCount:   48,
 		MaxLineByteCount:          4096,
 		MaxManifestByteCount:      1 << 20,
@@ -421,6 +442,136 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// Reads a nonempty file of at most limit bytes.
+func readBounded(path string, limit int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit || len(data) == 0 {
+		return nil, fmt.Errorf("%s is empty or larger than %d bytes", path, limit)
+	}
+	return data, nil
+}
+
+// The byte span of the image mapping's value in the template source. Each object on the way is walked in
+// order, and a member named twice there is refused, so no reader takes another copy. Nothing may follow
+// the template.
+func (self *manifestSettings) templateImagesSpan(source []byte) (int, int, error) {
+	path := self.TemplateImagesPath
+	if len(path) == 0 {
+		return 0, 0, errors.New("no image mapping path")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(source))
+	start, end := -1, -1
+	var walk func(depth int) error
+	walk = func(depth int) error {
+		if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+			return fmt.Errorf("%s is not a JSON object", strings.Join(append([]string{"the template"}, path[:depth]...), "."))
+		}
+		seen := map[string]bool{}
+		for decoder.More() {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := token.(string)
+			if seen[key] {
+				return fmt.Errorf("the template names %q twice", key)
+			}
+			seen[key] = true
+			if key == path[depth] && depth < len(path)-1 {
+				if err := walk(depth + 1); err != nil {
+					return err
+				}
+				continue
+			}
+			var raw json.RawMessage
+			if err := decoder.Decode(&raw); err != nil {
+				return err
+			}
+			if key == path[depth] {
+				end = int(decoder.InputOffset())
+				start = end - len(raw)
+				if start < 0 || !bytes.Equal(source[start:end], raw) {
+					return errors.New("the image mapping's bytes could not be located")
+				}
+			}
+		}
+		if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
+			return errors.New("the template does not close")
+		}
+		return nil
+	}
+	if err := walk(0); err != nil {
+		return 0, 0, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return 0, 0, errors.New("the template has data after it")
+	}
+	if start < 0 {
+		return 0, 0, fmt.Errorf("the template has no %s mapping", strings.Join(path, "."))
+	}
+	return start, end, nil
+}
+
+// The release copy of the template: source with its image mapping replaced by one row per region the
+// release publishes an AWS image in, each naming the indexer and enclave AMI there, or the placeholder
+// for a role it has none of there. The rest of source is kept byte for byte. A source that is not a
+// CloudFormation template, or whose mapping already names a region, is refused, so the release copy is
+// never filled twice or from another copy.
+func (self *manifestSettings) fillTemplate(source []byte, images []*cloudImage) ([]byte, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(source, &object); err != nil {
+		return nil, fmt.Errorf("the template is not a JSON object: %w", err)
+	}
+	if _, found := object["Resources"]; !found {
+		return nil, errors.New("the template has no Resources, so it is not a CloudFormation template")
+	}
+	start, end, err := self.templateImagesSpan(source)
+	if err != nil {
+		return nil, err
+	}
+	var placeholder map[string]json.RawMessage
+	if err := json.Unmarshal(source[start:end], &placeholder); err != nil {
+		return nil, fmt.Errorf("the template's image mapping is not an object: %w", err)
+	}
+	for name := range placeholder {
+		if awsRegionPattern.MatchString(name) {
+			return nil, fmt.Errorf("the template's image mapping already names %s, so it is not the source", name)
+		}
+	}
+	rows := map[string]map[string]string{}
+	for _, image := range images {
+		for _, ami := range image.AwsAmis {
+			if rows[ami.Region] == nil {
+				rows[ami.Region] = map[string]string{roleEnclave: self.TemplateUnpublishedImage, roleIndexer: self.TemplateUnpublishedImage}
+			}
+			rows[ami.Region][image.Role] = ami.Ami
+		}
+	}
+	if len(rows) == 0 {
+		return nil, errors.New("no AMI to fill the template's image mapping with")
+	}
+	// The rows are indented to the mapping's own line, so the release copy reads as the source does.
+	line := source[bytes.LastIndexByte(source[:start], '\n')+1 : start]
+	indent := line[:len(line)-len(bytes.TrimLeft(line, " "))]
+	value, err := json.MarshalIndent(rows, string(indent), "  ")
+	if err != nil {
+		return nil, err
+	}
+	filled := slices.Concat(source[:start:start], value, source[end:])
+	if !json.Valid(filled) {
+		return nil, errors.New("the filled template is not JSON")
+	}
+	return filled, nil
+}
+
 // Reads a script's tab-separated rows, each with exactly fieldCount fields. A blank line is refused.
 func (self *manifestSettings) readRows(path string, fieldCount int) ([][]string, error) {
 	file, err := os.Open(path)
@@ -504,9 +655,10 @@ type writeArguments struct {
 	MeasurementRows   string
 	AwsEnclaveShapes  string
 	AwsIndexerRegions string
-	Template          string
-	TemplateBucket    string
-	TemplateRegion    string
+	// sidecar's cloud_aws_stack.json at the release commit, which write fills with the AMIs.
+	TemplateSource string
+	TemplateBucket string
+	TemplateRegion string
 }
 
 func (self *manifestSettings) write(arguments *writeArguments) error {
@@ -631,21 +783,24 @@ func (self *manifestSettings) write(arguments *writeArguments) error {
 		return strings.Compare(a.MachineType, b.MachineType)
 	})
 
-	templateDigest, err := hashFile(arguments.Template)
+	source, err := readBounded(arguments.TemplateSource, self.MaxTemplateByteCount)
 	if err != nil {
 		return fmt.Errorf("template: %w", err)
 	}
-	templateBytes, err := os.ReadFile(arguments.Template)
+	awsImages := []*cloudImage{}
+	for _, image := range images {
+		awsImages = append(awsImages, image)
+	}
+	slices.SortFunc(awsImages, compareImages)
+	filled, err := self.fillTemplate(source, awsImages)
 	if err != nil {
 		return err
 	}
-	var templateObject map[string]json.RawMessage
-	if err := json.Unmarshal(templateBytes, &templateObject); err != nil {
-		return fmt.Errorf("the template is not a JSON object: %w", err)
+	if int64(len(filled)) > self.MaxTemplateByteCount {
+		return fmt.Errorf("the filled template is larger than %d bytes", self.MaxTemplateByteCount)
 	}
-	if _, found := templateObject["Resources"]; !found {
-		return errors.New("the template has no Resources, so it is not a CloudFormation template")
-	}
+	filledSum := sha256.Sum256(filled)
+	templateDigest := hex.EncodeToString(filledSum[:])
 	name := templateName(arguments.Version)
 	key := self.TemplateKeyPrefix + arguments.Version + "/" + name
 	manifest := &cloudImages{
@@ -675,7 +830,16 @@ func (self *manifestSettings) write(arguments *writeArguments) error {
 	if err := os.MkdirAll(arguments.OutputDirectory, 0o755); err != nil {
 		return err
 	}
-	return writeAtomically(filepath.Join(arguments.OutputDirectory, manifestName), data)
+	// The template first and the manifest last, so a manifest is only ever beside its template.
+	templatePath := filepath.Join(arguments.OutputDirectory, name)
+	if err := writeAtomically(templatePath, filled); err != nil {
+		return err
+	}
+	if err := writeAtomically(filepath.Join(arguments.OutputDirectory, manifestName), data); err != nil {
+		os.Remove(templatePath)
+		return err
+	}
+	return nil
 }
 
 // Reads a manifest strictly: within its size bound, with no unknown field or trailing data, meeting every
@@ -756,7 +920,7 @@ func (self *manifestSettings) run(arguments []string, output io.Writer) error {
 		flags.StringVar(&write.MeasurementRows, "measurements", "", "measure.zsh's rows")
 		flags.StringVar(&write.AwsEnclaveShapes, "aws-enclave-shapes", "", "aws-enclave-shapes.txt")
 		flags.StringVar(&write.AwsIndexerRegions, "aws-indexer-regions", "", "the regions the wizard offers indexers in")
-		flags.StringVar(&write.Template, "template", "", "the CloudFormation template")
+		flags.StringVar(&write.TemplateSource, "template-source", "", "sidecar's cloud_aws_stack.json at the release commit")
 		flags.StringVar(&write.TemplateBucket, "template-bucket", "", "the template's public S3 bucket")
 		flags.StringVar(&write.TemplateRegion, "template-region", "", "the template bucket's region")
 		if err := flags.Parse(arguments[1:]); err != nil {
@@ -765,18 +929,19 @@ func (self *manifestSettings) run(arguments []string, output io.Writer) error {
 		write.Version = *version
 		if flags.NArg() != 0 || write.OutputDirectory == "" || write.GcpRows == "" || write.AwsRows == "" ||
 			write.MeasurementRows == "" || write.AwsEnclaveShapes == "" || write.AwsIndexerRegions == "" ||
-			write.Template == "" {
-			return errors.New("usage: manifest write -version <v> -sidecar-commit <c> -o <directory> -image <role>/<cloud>=<path>... -gcp <tsv> -aws <tsv> -measurements <tsv> -aws-enclave-shapes <file> -aws-indexer-regions <r,...> -template <path> -template-bucket <bucket> -template-region <region>")
+			write.TemplateSource == "" {
+			return errors.New("usage: manifest write -version <v> -sidecar-commit <c> -o <directory> -image <role>/<cloud>=<path>... -gcp <tsv> -aws <tsv> -measurements <tsv> -aws-enclave-shapes <file> -aws-indexer-regions <r,...> -template-source <path> -template-bucket <bucket> -template-region <region>")
 		}
 		return self.write(write)
 	case "check":
 		sidecarCommit := flags.String("sidecar-commit", "", "the sidecar commit the release pins")
-		template := flags.String("template", "", "the template file the sums list")
+		template := flags.String("template", "", "the release's template, which the sums list")
+		templateSource := flags.String("template-source", "", "sidecar's cloud_aws_stack.json at the release commit")
 		if err := flags.Parse(arguments[1:]); err != nil {
 			return err
 		}
-		if flags.NArg() != 1 {
-			return errors.New("usage: manifest check -version <v> [-sidecar-commit <c>] [-template <path>] <manifest>")
+		if flags.NArg() != 1 || (*templateSource != "" && *template == "") {
+			return errors.New("usage: manifest check -version <v> [-sidecar-commit <c>] [-template <path> [-template-source <path>]] <manifest>")
 		}
 		manifest, err := self.read(flags.Arg(0), *version)
 		if err != nil {
@@ -786,12 +951,26 @@ func (self *manifestSettings) run(arguments []string, output io.Writer) error {
 			return fmt.Errorf("the images were built from sidecar %s, but the release pins %s", manifest.SidecarCommit, *sidecarCommit)
 		}
 		if *template != "" {
-			digest, err := hashFile(*template)
+			filled, err := readBounded(*template, self.MaxTemplateByteCount)
 			if err != nil {
 				return fmt.Errorf("template: %w", err)
 			}
-			if digest != manifest.Template.Sha256 {
+			sum := sha256.Sum256(filled)
+			if digest := hex.EncodeToString(sum[:]); digest != manifest.Template.Sha256 {
 				return fmt.Errorf("the template is %s, but the manifest holds %s", digest, manifest.Template.Sha256)
+			}
+			if *templateSource != "" {
+				source, err := readBounded(*templateSource, self.MaxTemplateByteCount)
+				if err != nil {
+					return fmt.Errorf("template source: %w", err)
+				}
+				expected, err := self.fillTemplate(source, manifest.Images)
+				if err != nil {
+					return err
+				}
+				if !bytes.Equal(expected, filled) {
+					return errors.New("the template is not the source template filled with this manifest's AMIs")
+				}
 			}
 		}
 		return nil
