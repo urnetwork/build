@@ -24,9 +24,15 @@ In a GCP name the version's dots become hyphens. AWS lists no Debian release for
 - AWS's enclave image also holds `snp_measurements`, one for each offered shape in `aws-enclave-shapes.txt`, in machine type order. Each has the machine type, the vCPU count, `vmm_type` `ec2`, the 48-byte `measurement` in lowercase hex, the `firmware_sha256` of AWS's firmware, and the measuring `tool` with its digest.
   - On EC2 the launch measurement covers AWS's firmware and the VM's first state alone. The boot volume is not covered, so AWS's enclaves are labeled AP (DESIGN-COMPUTE.md §11.3).
   - GCP's firmware measurements come from Google's signed launch endorsement (QD-1538). The manifest therefore holds no GCP measurement.
-- `template` holds the template's release name `ur-cloud-aws-<version>.json`, its `sha256`, and its S3 `bucket`, `region`, `key` (`ur/<version>/<name>`) and virtual-hosted HTTPS `url`.
+- `template` holds the template's release name `ur-cloud-aws-<version>.json`, its `sha256`, and its S3 `bucket`, `region`, `key` (`ur/<version>/<name>`) and virtual-hosted HTTPS `url`. The `url` is what the apps' `CloudAwsSettings.TemplateUrl` names for the release.
 
 The file has one canonical form: two-space indented JSON and a final newline, as `manifest write` emits it. `manifest check` and `manifest rows` refuse any other bytes, any unknown field and any rule `write` would refuse. A device admits a cloud enclave's measurement only when the signed sums, through this file, and the signed policy both hold it (FS-145, FI-35).
+
+sidecar's `testdata/cloud/release/ur-cloud-images.json` is this tool's output for fixed inputs, and the device's tests (`cloud_images_release_test.go`) read it through `cloud_release.go`. `all/cloud_image_contract_test.go`'s `TestCloudImageManifestIsTheDevicesFixture` writes it again and requires the same bytes, so a format change here fails until that fixture is regenerated (its README says how).
+
+## The release template, `ur-cloud-aws-<version>.json`
+
+sidecar's `cloud_aws_stack.json`, which the apps embed, names no image: its `Images` mapping holds one placeholder row, `unpublished`, and no region, so a stack made from it fails at its launch template (cloud-aws). `manifest write -template-source` fills that mapping with the release's AMIs and writes the result beside the manifest. Each region the release publishes an AMI in gets a row naming the `indexer` and `enclave` AMI there, and `unpublished` for a role it has none of there. The template's rules keep enclave stacks to the two SEV-SNP regions, and a row naming both roles keeps every `Fn::FindInMap` defined. Every other byte of the source is kept, so the release copy differs from the commit's template in that mapping alone. `manifest check -template-source` fills the commit's source again and requires the release copy's exact bytes.
 
 ## The owner's run
 
@@ -55,8 +61,8 @@ The steps, for release `<version>`:
       - `gcp-publish.zsh import enclave|indexer <version> <raw disk>`;
       - `aws-publish.zsh import enclave <version> <raw disk> us-east-2 eu-west-1`;
       - `aws-publish.zsh import indexer <version> <raw disk> <home region> <offered regions...>`.
-   5. Write the manifest: `manifest write -version <version> -sidecar-commit <commit> -o $UR_CLOUD_IMAGES -image enclave/aws=… -image enclave/gcp=… -image indexer/aws=… -image indexer/gcp=… -gcp gcp.tsv -aws aws.tsv -measurements measurements.tsv -aws-enclave-shapes aws-enclave-shapes.txt -aws-indexer-regions <offered regions> -template <sidecar>/cloud_aws_stack.json -template-bucket <bucket> -template-region <region>`.
-3. Resume `run.sh`. It checks the manifest against the version, the sidecar commit and `cloud_aws_stack.json` at that commit. It then adds the manifest and `ur-cloud-aws-<version>.json` to SHA256SUMS with ursums' `-also` and uploads both.
+   5. Write the manifest and the release template: `manifest write -version <version> -sidecar-commit <commit> -o $UR_CLOUD_IMAGES -image enclave/aws=… -image enclave/gcp=… -image indexer/aws=… -image indexer/gcp=… -gcp gcp.tsv -aws aws.tsv -measurements measurements.tsv -aws-enclave-shapes aws-enclave-shapes.txt -aws-indexer-regions <offered regions> -template-source <sidecar>/cloud_aws_stack.json -template-bucket <bucket> -template-region <region>`. The offered regions are those sidecar's `DefaultCloudSettings` runs the indexer kind in on AWS (US East (Ohio) and Europe (Ireland) today).
+3. Resume `run.sh`. It checks the manifest against the version and the sidecar commit, and `ur-cloud-aws-<version>.json` against the manifest and against `cloud_aws_stack.json` at that commit filled again. It then adds the manifest and the template to SHA256SUMS with ursums' `-also` and uploads both.
 4. The two holders sign the sums as for every release (`all/ur-sign-release.zsh`).
 5. Run `all/ur-promote.zsh <version> <SHA256SUMS.sig>` with the manifest and template beside the sums, signed in to both clouds.
    1. It checks that both files are the signed ones.
@@ -67,10 +73,15 @@ The steps, for release `<version>`:
    A failure leaves mmm unchanged, and promoting again resumes. Every act is idempotent.
 6. The two compute-policy holders take the manifest's SEV-SNP measurements into the signed policy as `reproduced` profiles (DESIGN-COMPUTE.md §5.4).
 
+## Checks against sidecar
+
+Three tests hold this pipeline to the sidecar commit beside build. Each reads that sibling checkout and skips without it.
+
+- `all/cloud_image_contract_test.go`'s `TestCloudImageReleaseTemplateIsSidecarsWithItsAmis` fills cloud-aws's real `cloud_aws_stack.json`. It requires that only the image mapping changed, that the template's rules allow enclave stacks exactly where the enclave AMI is, that its launch template reads only the two roles, and that every machine type it allows is one `aws-enclave-shapes.txt` measures.
+- `TestCloudImageManifestIsTheDevicesFixture` holds sidecar's device fixture to this tool's output (above).
+- sidecar's `cli/cloud_boot_indexer_unit_test.go` parses `indexer/ur-daemon@.service`'s ExecStart under ur daemon's own usage and runs cloud-boot's checks on it for both clouds.
+
 ## Not built yet
 
 - **Enclave pipeline inputs (ENC-M14-17, track enc-m14-08).** Preparing the enclave images' inputs is not built: the enclave-tagged `ur`, PiG, the Rust toolchain, the kernel package and the package locks. Neither is the enclave measurement manifest `enclave-measurements.json`, with GCP's image-dependent registers and the payload root hash. That work belongs to enc-m14-08.
-- **The template file.** `cloud_aws_stack.json` itself is cloud-aws's. Until it lands, run.sh refuses a release with `UR_CLOUD_IMAGES` set.
-- **The indexer's ExecStart.** The indexer's `ur daemon --cloud-boot=<cloud>` is cloud-boot's flag.
-- **The manifest reader.** cloud-attest builds the reader in `cloud_release.go`.
 - **The AWS price table.** The table each promoted release publishes for the wizard's estimate (QD-1541) is cloud-aws's and not part of this pipeline yet.

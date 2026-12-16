@@ -3492,25 +3492,28 @@ done
 # STORAGE-814's T72). The image pipeline in build/cloud/README.md runs on a Linux builder with mkosi. It
 # builds the indexer and enclave images twice each from the sidecar commit this release tagged, then imports
 # them privately into GCP and AWS. It measures AWS's enclave shapes and writes ur-cloud-images.json into
-# UR_CLOUD_IMAGES. This step checks that manifest against this release's version and sidecar commit and
-# against sidecar's cloud_aws_stack.json at that commit, the template the apps embed. It then adds both to
-# the sums with -also, so the two holders sign the images' digests, cloud ids, measurements and the
-# template's hash. Nothing here is public: ur-promote.zsh shares the images and uploads the template only on
-# promotion. Without UR_CLOUD_IMAGES the release carries no cloud image, and the apps' cloud wizard refuses it.
+# UR_CLOUD_IMAGES, beside ur-cloud-aws-<version>.json: sidecar's cloud_aws_stack.json at that commit, the
+# template the apps embed, with its image mapping filled with the release's AMIs. This step checks that
+# manifest against this release's version and sidecar commit, and that template against the manifest and
+# against cloud_aws_stack.json at that commit filled again. It then adds both to the sums with -also, so
+# the two holders sign the images' digests, cloud ids, measurements and the template's hash. Nothing here
+# is public: ur-promote.zsh shares the images and uploads the template only on promotion. Without
+# UR_CLOUD_IMAGES the release carries no cloud image, and the apps' cloud wizard refuses it.
 ur_cloud_sums=()
 if [[ -n "${UR_CLOUD_IMAGES:-}" ]]; then
     ur_cloud_manifest="$UR_CLOUD_IMAGES/ur-cloud-images.json"
-    ur_cloud_template="$BUILD_HOME/sidecar/cloud_aws_stack.json"
+    ur_cloud_template="$UR_CLOUD_IMAGES/ur-cloud-aws-$EXTERNAL_WARP_VERSION.json"
+    ur_cloud_source="$BUILD_HOME/sidecar/cloud_aws_stack.json"
     ur_cloud_commit=$(git -C "$BUILD_HOME/sidecar" rev-parse --verify 'HEAD^{commit}')
     error_trap 'ur cloud images: the sidecar release commit'
-    [[ -s "$ur_cloud_manifest" && -s "$ur_cloud_template" ]] || {
-        builder_message "error: UR_CLOUD_IMAGES has no ur-cloud-images.json, or sidecar $ur_cloud_commit has no cloud_aws_stack.json; run the image pipeline from that commit (build/cloud/README.md), then resume"
+    [[ -s "$ur_cloud_manifest" && -s "$ur_cloud_template" && -s "$ur_cloud_source" ]] || {
+        builder_message "error: UR_CLOUD_IMAGES has no ur-cloud-images.json or ur-cloud-aws-$EXTERNAL_WARP_VERSION.json, or sidecar $ur_cloud_commit has no cloud_aws_stack.json; run the image pipeline from that commit (build/cloud/README.md), then resume"
         exit 1
     }
     (cd "$BUILD_HOME/cloud/manifest" &&
         GOWORK=off GOFLAGS= go run . check -version "$EXTERNAL_WARP_VERSION" -sidecar-commit "$ur_cloud_commit" \
-            -template "$ur_cloud_template" "$ur_cloud_manifest")
-    error_trap 'ur cloud images: the manifest does not match this release'
+            -template "$ur_cloud_template" -template-source "$ur_cloud_source" "$ur_cloud_manifest")
+    error_trap 'ur cloud images: the manifest or template does not match this release'
     ur_cloud_sums=(-also "ur-cloud-images.json=$ur_cloud_manifest" -also "ur-cloud-aws-$EXTERNAL_WARP_VERSION.json=$ur_cloud_template")
 else
     builder_message "warning: UR_CLOUD_IMAGES is unset, so \`${EXTERNAL_WARP_VERSION}\` carries no cloud images and the apps' cloud wizard cannot create from it"

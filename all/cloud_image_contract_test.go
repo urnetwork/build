@@ -18,11 +18,14 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -172,7 +175,7 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 	cloud.manifest = filepath.Join(t.TempDir(), "manifest")
 	build := exec.Command("go", "build", "-o", cloud.manifest, ".")
 	build.Dir = filepath.Join(rolloutRoot(t), "..", "cloud", "manifest")
-	build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=", "CGO_ENABLED=0")
+	build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", cloudTestGoFlags(), "CGO_ENABLED=0")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the manifest tool: %v\n%s", err, output)
 	}
@@ -273,20 +276,35 @@ func fakeMeasurement(firmware []byte, vcpus string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// A release's cloud pipeline run against the stand-ins, up to its manifest.
+// A release's cloud pipeline run against the stand-ins, up to its manifest and the template it fills.
 type cloudPipeline struct {
 	cloud    *fakeCloud
 	version  string
 	manifest string
+	// The release's template, ur-cloud-aws-<version>.json beside the manifest, and its source.
 	template string
+	source   string
 	firmware []byte
 }
 
-const cloudTestTemplate = "{\"AWSTemplateFormatVersion\": \"2010-09-09\", \"Resources\": {\"Vpc\": {\"Type\": \"AWS::EC2::VPC\"}}}\n"
+// A stand-in for sidecar's cloud_aws_stack.json: its image mapping holds the placeholder row alone.
+const cloudTestTemplate = "{\"AWSTemplateFormatVersion\": \"2010-09-09\", \"Mappings\": {\"Images\": {\"unpublished\": {\"indexer\": \"unpublished\", \"enclave\": \"unpublished\"}}}, \"Resources\": {\"Vpc\": {\"Type\": \"AWS::EC2::VPC\"}}}\n"
 
-// Imports four images privately, measures AWS's shapes and writes the manifest, as build/cloud/README.md's
-// steps do. template is the template file the manifest binds.
-func runCloudPipeline(t *testing.T, version string, sidecarCommit string, template string) *cloudPipeline {
+// The GOFLAGS a test's own go build runs with: only the -toolexec of the run's compile gate, when the
+// test runs under one, so a nested build still waits for a compile slot.
+func cloudTestGoFlags() string {
+	kept := []string{}
+	for _, flag := range strings.Fields(os.Getenv("GOFLAGS")) {
+		if strings.HasPrefix(flag, "-toolexec=") {
+			kept = append(kept, flag)
+		}
+	}
+	return "GOFLAGS=" + strings.Join(kept, " ")
+}
+
+// Imports four images privately, measures AWS's shapes and writes the manifest and the release's template,
+// as build/cloud/README.md's steps do. source is the template source write fills.
+func runCloudPipeline(t *testing.T, version string, sidecarCommit string, source string) *cloudPipeline {
 	t.Helper()
 	cloud := newFakeCloud(t)
 	directory := t.TempDir()
@@ -329,7 +347,7 @@ func runCloudPipeline(t *testing.T, version string, sidecarCommit string, templa
 	arguments := []string{"write", "-version", version, "-sidecar-commit", sidecarCommit, "-o", output,
 		"-gcp", filepath.Join(directory, "gcp.tsv"), "-aws", filepath.Join(directory, "aws.tsv"),
 		"-measurements", filepath.Join(directory, "measurements.tsv"), "-aws-enclave-shapes", shapes,
-		"-aws-indexer-regions", "us-west-2,eu-west-1", "-template", template,
+		"-aws-indexer-regions", "us-west-2,eu-west-1", "-template-source", source,
 		"-template-bucket", cloudTestTemplateBucket, "-template-region", cloudTestTemplateRegion}
 	for key, path := range images {
 		arguments = append(arguments, "-image", key+"="+path)
@@ -337,7 +355,8 @@ func runCloudPipeline(t *testing.T, version string, sidecarCommit string, templa
 	if output, err := exec.Command(cloud.manifest, arguments...).CombinedOutput(); err != nil {
 		t.Fatalf("manifest write: %v\n%s", err, output)
 	}
-	return &cloudPipeline{cloud: cloud, version: version, manifest: filepath.Join(output, "ur-cloud-images.json"), template: template, firmware: firmware}
+	return &cloudPipeline{cloud: cloud, version: version, manifest: filepath.Join(output, "ur-cloud-images.json"),
+		template: filepath.Join(output, "ur-cloud-aws-"+version+".json"), source: source, firmware: firmware}
 }
 
 // A signed release whose sums also list the manifest and template, both copied beside the sums as
@@ -355,7 +374,7 @@ func writeCloudSignedRelease(t *testing.T, key string, pipeline *cloudPipeline) 
 	ursums := filepath.Join(t.TempDir(), "ursums")
 	build := exec.Command("go", "build", "-o", ursums, "./ursums")
 	build.Dir = rolloutRoot(t)
-	build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=", "CGO_ENABLED=0")
+	build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", cloudTestGoFlags(), "CGO_ENABLED=0")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build ursums: %v\n%s", err, output)
 	}
@@ -490,7 +509,11 @@ func TestCloudImagePublishedOnlyByPromotion(t *testing.T) {
 	if state := mmmState(t, mmm); strings.Count(state, "\n") != 1 {
 		t.Errorf("promotion left mmm with changes outside its commit: %s", state)
 	}
-	templateSum := sha256.Sum256([]byte(cloudTestTemplate))
+	filled, err := os.ReadFile(pipeline.template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateSum := sha256.Sum256(filled)
 	stored, err := os.ReadFile(filepath.Join(pipeline.cloud.state, "s3", cloudTestTemplateBucket, "ur", urTestVersion, "ur-cloud-aws-"+urTestVersion+".json"))
 	if err != nil || strings.TrimSpace(string(stored)) != base64.StdEncoding.EncodeToString(templateSum[:]) {
 		t.Errorf("the template was not uploaded with its SHA-256: %q, %v", stored, err)
@@ -622,8 +645,8 @@ func TestCloudImageImportNeverReplacesAnImage(t *testing.T) {
 
 // The template upload never writes over another object and does nothing when its bytes are there.
 func TestCloudImageTemplateIsNeverOverwritten(t *testing.T) {
-	template := writeCloudTestTemplate(t)
-	pipeline := runCloudPipeline(t, urTestVersion, strings.Repeat("a", 40), template)
+	pipeline := runCloudPipeline(t, urTestVersion, strings.Repeat("a", 40), writeCloudTestTemplate(t))
+	template := pipeline.template
 	environment := pipeline.cloud.environment()
 	object := filepath.Join(pipeline.cloud.state, "s3", cloudTestTemplateBucket, "ur", urTestVersion, "ur-cloud-aws-"+urTestVersion+".json")
 	upload := func(arguments ...string) cloudScriptResult {
@@ -754,11 +777,11 @@ go() {
 	return runUrRegion(t, setup)
 }
 
-// A sidecar checkout whose one commit holds the template, and that commit.
-func newCloudTestSidecar(t *testing.T) (string, string) {
+// A sidecar checkout whose one commit holds template as cloud_aws_stack.json, and that commit.
+func newCloudTestSidecar(t *testing.T, template string) (string, string) {
 	t.Helper()
 	sidecar := t.TempDir()
-	copyTestContent(t, filepath.Join(sidecar, "cloud_aws_stack.json"), cloudTestTemplate)
+	copyTestContent(t, filepath.Join(sidecar, "cloud_aws_stack.json"), template)
 	for _, arguments := range [][]string{{"init", "-q", "-b", "sidecar"}, {"add", "-A"}, {"commit", "-q", "-m", "Release"}} {
 		command := exec.Command("git", append([]string{"-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}, arguments...)...)
 		command.Dir = sidecar
@@ -777,7 +800,7 @@ func newCloudTestSidecar(t *testing.T) (string, string) {
 // run.sh checks the pipeline's manifest against the release and adds it and the template to the sums,
 // then uploads both after the sums are made.
 func TestCloudImageRunAddsTheManifestAndTemplateToTheSums(t *testing.T) {
-	sidecar, commit := newCloudTestSidecar(t)
+	sidecar, commit := newCloudTestSidecar(t, cloudTestTemplate)
 	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
 	result := runCloudUrRegion(t, sidecar, filepath.Dir(pipeline.manifest), pipeline.cloud.manifest)
 	if result.exitCode != 0 {
@@ -799,23 +822,35 @@ func TestCloudImageRunAddsTheManifestAndTemplateToTheSums(t *testing.T) {
 	}
 }
 
-// A manifest of another sidecar commit, or a release commit without the template, stops the release
-// before its sums.
+// A manifest of another sidecar commit, a release template filled from another source than the commit's,
+// a missing release template, or a release commit without the template source stops the release before
+// its sums.
 func TestCloudImageRunRefusesAManifestNotOfThisRelease(t *testing.T) {
-	sidecar, commit := newCloudTestSidecar(t)
-	other := runCloudPipeline(t, "0.0.0-123", strings.Repeat("b", 40), filepath.Join(sidecar, "cloud_aws_stack.json"))
-	result := runCloudUrRegion(t, sidecar, filepath.Dir(other.manifest), other.cloud.manifest)
-	if result.exitCode == 0 || stepCount(result.events, "sums") != 0 {
-		t.Errorf("a manifest of another commit reached the sums: %+v", result)
+	sidecar, commit := newCloudTestSidecar(t, cloudTestTemplate)
+	refused := func(name string, pipeline *cloudPipeline) {
+		t.Helper()
+		result := runCloudUrRegion(t, sidecar, filepath.Dir(pipeline.manifest), pipeline.cloud.manifest)
+		if result.exitCode == 0 || stepCount(result.events, "sums") != 0 {
+			t.Errorf("%s reached the sums: %+v", name, result)
+		}
 	}
+	refused("a manifest of another commit", runCloudPipeline(t, "0.0.0-123", strings.Repeat("b", 40), filepath.Join(sidecar, "cloud_aws_stack.json")))
+
+	changed := filepath.Join(t.TempDir(), "cloud_aws_stack.json")
+	copyTestContent(t, changed, strings.Replace(cloudTestTemplate, "AWS::EC2::VPC", "AWS::EC2::Subnet", 1))
+	refused("a template filled from another source", runCloudPipeline(t, "0.0.0-123", commit, changed))
+
+	missing := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
+	if err := os.Remove(missing.template); err != nil {
+		t.Fatal(err)
+	}
+	refused("a release without its filled template", missing)
+
 	ours := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
 	if err := os.Remove(filepath.Join(sidecar, "cloud_aws_stack.json")); err != nil {
 		t.Fatal(err)
 	}
-	result = runCloudUrRegion(t, sidecar, filepath.Dir(ours.manifest), ours.cloud.manifest)
-	if result.exitCode == 0 || stepCount(result.events, "sums") != 0 {
-		t.Errorf("a release without its template reached the sums: %+v", result)
-	}
+	refused("a release commit without its template source", ours)
 }
 
 // The shapes measured are AWS's shared-tenancy SEV-SNP sizes that DESIGN-COMPUTE.md §11.3 lists, the
@@ -983,5 +1018,205 @@ func TestCloudImageEnclaveDoubleBuildTakesTheDistribution(t *testing.T) {
 	var exitError *exec.ExitError
 	if output, err := command.CombinedOutput(); !errors.As(err, &exitError) || exitError.ExitCode() != 2 || !strings.Contains(string(output), "debian or ubuntu") {
 		t.Errorf("an unknown distribution: %v\n%s", err, output)
+	}
+}
+
+// The release template from sidecar's own cloud_aws_stack.json, the one the apps embed (cloud-aws). write
+// fills its image mapping alone, a row for each region the release publishes AMIs in, naming each role's
+// AMI there, and the template fits the release: its rules keep enclave stacks to the regions with the
+// enclave AMI, its launch template reads only roles the mapping holds, and every machine type it allows is
+// one aws-enclave-shapes.txt measures. run.sh takes the release from a sidecar commit holding that template.
+func TestCloudImageReleaseTemplateIsSidecarsWithItsAmis(t *testing.T) {
+	sidecar := siblingSidecar(t)
+	if sidecar == "" {
+		t.Skip("no sidecar checkout beside build to read cloud_aws_stack.json from")
+	}
+	source, err := os.ReadFile(filepath.Join(sidecar, "cloud_aws_stack.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout, commit := newCloudTestSidecar(t, string(source))
+	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(checkout, "cloud_aws_stack.json"))
+	filled, err := os.ReadFile(pipeline.template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) map[string]any {
+		t.Helper()
+		var template map[string]any
+		if err := json.Unmarshal(data, &template); err != nil {
+			t.Fatal(err)
+		}
+		return template
+	}
+	sourceTemplate, filledTemplate := decode(source), decode(filled)
+	member := func(value any, names ...string) any {
+		for _, name := range names {
+			object, _ := value.(map[string]any)
+			value = object[name]
+		}
+		return value
+	}
+
+	// The mapping: what manifest rows aws lists, per region and role, and the placeholder elsewhere.
+	rows, err := exec.Command(pipeline.cloud.manifest, "rows", "-version", "0.0.0-123", pipeline.manifest, "aws").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{}
+	enclaveRegions := []string{}
+	for _, row := range strings.Split(strings.TrimSuffix(string(rows), "\n"), "\n") {
+		fields := strings.Split(row, "\t")
+		if len(fields) != 4 {
+			t.Fatalf("rows aws: %q", row)
+		}
+		if want[fields[2]] == nil {
+			want[fields[2]] = map[string]any{"enclave": "unpublished", "indexer": "unpublished"}
+		}
+		want[fields[2]].(map[string]any)[fields[0]] = fields[3]
+		if fields[0] == "enclave" {
+			enclaveRegions = append(enclaveRegions, fields[2])
+		}
+	}
+	if mapping := member(filledTemplate, "Mappings", "Images"); !reflect.DeepEqual(mapping, want) {
+		t.Errorf("the release template maps %v, want %v", mapping, want)
+	}
+	delete(member(sourceTemplate, "Mappings").(map[string]any), "Images")
+	delete(member(filledTemplate, "Mappings").(map[string]any), "Images")
+	if !reflect.DeepEqual(sourceTemplate, filledTemplate) {
+		t.Error("the release template differs from sidecar's beyond its image mapping")
+	}
+
+	// The template's rules: an enclave stack only where AWS offers SEV-SNP, which is where the enclave AMI is.
+	allowed := []string{}
+	for _, assertion := range member(sourceTemplate, "Rules", "Enclaves", "Assertions").([]any) {
+		if contains, found := member(assertion, "Assert", "Fn::Contains").([]any); found && len(contains) == 2 {
+			regions, _ := contains[0].([]any)
+			for _, region := range regions {
+				name, _ := region.(string)
+				allowed = append(allowed, name)
+			}
+		}
+	}
+	slices.Sort(allowed)
+	slices.Sort(enclaveRegions)
+	if len(allowed) == 0 || !slices.Equal(allowed, enclaveRegions) {
+		t.Errorf("the template allows enclave stacks in %v, the release's enclave AMIs are in %v", allowed, enclaveRegions)
+	}
+
+	// The launch template reads the mapping for the two roles alone.
+	roles := map[string]bool{}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if find, found := value["Fn::FindInMap"].([]any); found && len(find) == 3 && find[0] == "Images" {
+				role, _ := find[2].(string)
+				roles[role] = true
+			}
+			for _, each := range value {
+				walk(each)
+			}
+		case []any:
+			for _, each := range value {
+				walk(each)
+			}
+		}
+	}
+	walk(sourceTemplate["Resources"])
+	if !reflect.DeepEqual(roles, map[string]bool{"enclave": true, "indexer": true}) {
+		t.Errorf("the template reads image roles %v from the mapping, want enclave and indexer", roles)
+	}
+
+	// Every machine type a stack may be created as is measured for the enclave.
+	shapes, err := os.ReadFile(filepath.Join(rolloutRoot(t), "..", "cloud", "aws-enclave-shapes.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	instanceTypes, _ := member(sourceTemplate, "Parameters", "InstanceType", "AllowedValues").([]any)
+	if len(instanceTypes) == 0 {
+		t.Error("the template allows no machine type")
+	}
+	for _, instanceType := range instanceTypes {
+		name, _ := instanceType.(string)
+		if name == "" || !regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(name)+` [0-9]+$`).Match(shapes) {
+			t.Errorf("the template allows %v, which aws-enclave-shapes.txt does not measure", instanceType)
+		}
+	}
+
+	result := runCloudUrRegion(t, checkout, filepath.Dir(pipeline.manifest), pipeline.cloud.manifest)
+	if result.exitCode != 0 || stepCount(result.events, "also:ur-cloud-aws-0.0.0-123.json") != 1 {
+		t.Errorf("run.sh refused the release template of sidecar's own source: %+v", result)
+	}
+}
+
+// The release sidecar's device tests read, testdata/cloud/release/ur-cloud-images.json (cloud-attest's
+// reader, cloud_images_release_test.go), is this pipeline's own manifest for fixed inputs: the stand-in
+// template, AMIs in the two regions sidecar's AWS offer names, and a measurement for every shape
+// aws-enclave-shapes.txt lists. So the device's fixture is the format write produces. After a deliberate
+// change to the format or the shapes, UR_CLOUD_IMAGES_WRITE_FIXTURE=1 writes the fixture instead.
+func TestCloudImageManifestIsTheDevicesFixture(t *testing.T) {
+	sidecar := siblingSidecar(t)
+	if sidecar == "" {
+		t.Skip("no sidecar checkout beside build to compare the device's fixture with")
+	}
+	const version = "2026.12.16-1"
+	cloud := newFakeCloud(t)
+	directory := t.TempDir()
+	write := func(name string, content string) string {
+		path := filepath.Join(directory, name)
+		copyTestContent(t, path, content)
+		return path
+	}
+	arguments := []string{"write", "-version", version, "-sidecar-commit", strings.Repeat("c", 40), "-o", filepath.Join(directory, "out")}
+	digests := map[string]string{}
+	for _, key := range []string{"enclave/aws", "enclave/gcp", "indexer/aws", "indexer/gcp"} {
+		content := "raw disk of " + key + "\n"
+		sum := sha256.Sum256([]byte(content))
+		digests[key] = hex.EncodeToString(sum[:])
+		arguments = append(arguments, "-image", key+"="+write(strings.ReplaceAll(key, "/", "-")+".raw", content))
+	}
+	gcp := write("gcp.tsv", "enclave\t"+digests["enclave/gcp"]+"\tur-images-test\tur-enclave-2026-12-16-1\tur-enclave\tGVNIC,SEV_SNP_CAPABLE,TDX_CAPABLE,UEFI_COMPATIBLE,VIRTIO_SCSI_MULTIQUEUE\n"+
+		"indexer\t"+digests["indexer/gcp"]+"\tur-images-test\tur-indexer-2026-12-16-1\tur-indexer\tGVNIC,UEFI_COMPATIBLE,VIRTIO_SCSI_MULTIQUEUE\n")
+	aws := write("aws.tsv", "enclave\t"+digests["enclave/aws"]+"\tus-east-2\tami-0123456789abcdef0\tur-enclave-"+version+"\n"+
+		"enclave\t"+digests["enclave/aws"]+"\teu-west-1\tami-0123456789abcdef1\tur-enclave-"+version+"\n"+
+		"indexer\t"+digests["indexer/aws"]+"\tus-east-2\tami-0fedcba9876543210\tur-indexer-"+version+"\n"+
+		"indexer\t"+digests["indexer/aws"]+"\teu-west-1\tami-0fedcba9876543211\tur-indexer-"+version+"\n")
+	shapes := filepath.Join(rolloutRoot(t), "..", "cloud", "aws-enclave-shapes.txt")
+	shapeData, err := os.ReadFile(shapes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firmware := []byte("AWS firmware built from its reproducible source\n")
+	firmwareSum := sha256.Sum256(firmware)
+	measured := strings.Builder{}
+	for _, line := range strings.Split(string(shapeData), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || strings.HasPrefix(line, "#") {
+			continue
+		}
+		measured.WriteString(fields[0] + "\t" + fields[1] + "\t" + fakeMeasurement(firmware, fields[1]) + "\t" +
+			hex.EncodeToString(firmwareSum[:]) + "\tsev-snp-measure " + cloudTestToolVersion + " sha256:" + strings.Repeat("e", 64) + "\n")
+	}
+	arguments = append(arguments, "-gcp", gcp, "-aws", aws, "-measurements", write("measurements.tsv", measured.String()),
+		"-aws-enclave-shapes", shapes, "-aws-indexer-regions", "us-east-2,eu-west-1",
+		"-template-source", write("cloud_aws_stack.json", cloudTestTemplate),
+		"-template-bucket", cloudTestTemplateBucket, "-template-region", cloudTestTemplateRegion)
+	if output, err := exec.Command(cloud.manifest, arguments...).CombinedOutput(); err != nil {
+		t.Fatalf("manifest write: %v\n%s", err, output)
+	}
+	written, err := os.ReadFile(filepath.Join(directory, "out", "ur-cloud-images.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := filepath.Join(sidecar, "testdata", "cloud", "release", "ur-cloud-images.json")
+	if os.Getenv("UR_CLOUD_IMAGES_WRITE_FIXTURE") == "1" {
+		copyTestContent(t, fixture, string(written))
+		t.Logf("wrote %s", fixture)
+		return
+	}
+	held, err := os.ReadFile(fixture)
+	if err != nil || !bytes.Equal(held, written) {
+		t.Errorf("sidecar's %s is not what manifest write produces now (%v); after a deliberate format change, rerun with UR_CLOUD_IMAGES_WRITE_FIXTURE=1", fixture, err)
 	}
 }
