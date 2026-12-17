@@ -34,8 +34,9 @@ import (
 
 // What ur-release.json holds.
 type urRelease struct {
-	Version   string   `json:"version"`
-	Artifacts []string `json:"artifacts"`
+	Version   string           `json:"version"`
+	Artifacts []string         `json:"artifacts"`
+	Sizes     map[string]int64 `json:"sizes"`
 }
 
 // The release version's shape: run.sh's EXTERNAL_WARP_VERSION, yyyy.m.d-code.
@@ -75,24 +76,29 @@ func readTable(tablePath string, version string) ([]string, error) {
 	return names, scanner.Err()
 }
 
-func hashFile(path string) (string, error) {
+// The digest and size count the same bytes read from one open artifact.
+func hashFile(path string) (string, int64, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 {
-		return "", fmt.Errorf("%s is not a nonempty file", path)
+		return "", 0, fmt.Errorf("%s is not a nonempty file", path)
 	}
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
+	size, err := io.Copy(hash, file)
+	if err != nil {
+		return "", 0, err
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	if size != info.Size() {
+		return "", 0, fmt.Errorf("%s changed size while hashing", path)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), size, nil
 }
 
 // Writes path through a temporary file beside it, so a failure leaves no partial file under its name.
@@ -172,19 +178,21 @@ func run(arguments []string) error {
 			}
 		}
 	})
+	sizes := map[string]int64{}
 	sums := map[string]string{}
 	for _, name := range artifactNames {
 		if !namePattern.MatchString(name) {
 			return fmt.Errorf("%q is not a plain file name", name)
 		}
-		sum, err := hashFile(paths[name])
+		sum, size, err := hashFile(paths[name])
 		if err != nil {
 			return fmt.Errorf("artifact %s: %w", name, err)
 		}
+		sizes[name] = size
 		sums[name] = sum
 	}
 
-	release, err := json.MarshalIndent(urRelease{Version: *version, Artifacts: artifactNames}, "", "  ")
+	release, err := json.MarshalIndent(urRelease{Version: *version, Artifacts: artifactNames, Sizes: sizes}, "", "  ")
 	if err != nil {
 		return err
 	}

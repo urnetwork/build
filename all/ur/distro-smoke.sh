@@ -22,9 +22,12 @@ smoke() {
     -v "$out_dir/$package:/pkg/$package:ro" "$image" sh -euc "
       $install /pkg/$package
       ur --version
-      test \"\$(readlink -f \"\$(command -v git-remote-ur)\")\" = /usr/bin/ur
+      for cmd in ur git-remote-ur git-credential-ur; do
+        test \"\$(readlink -f \"\$(command -v \$cmd)\")\" = /usr/lib/ur/$version/ur
+      done
+      test -x /usr/lib/ur/$version/ur-engine
       $remove
-      for path in /usr/bin/ur /usr/bin/git-remote-ur /usr/share/doc/ur; do
+      for path in /usr/lib/ur/$version /usr/bin/ur /usr/bin/git-credential-ur /usr/bin/git-remote-ur /usr/share/doc/ur; do
         if [ -e \"\$path\" ] || [ -L \"\$path\" ]; then echo \"\$path is left after the removal\" >&2; exit 1; fi
       done
     "

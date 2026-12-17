@@ -36,17 +36,29 @@ contents:
       mode: 0755
       owner: root
       group: root
-  - src: "@BINARY@"
-    dst: /usr/bin/ur
+  - dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@
+    type: dir
     file_info:
       mode: 0755
       owner: root
       group: root
+  - src: "@BINARY@"
+    dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@/ur
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@/ur
+    dst: /usr/bin/ur
+    type: symlink
+  - src: /usr/bin/ur
+    dst: /usr/bin/git-credential-ur
+    type: symlink
   - src: /usr/bin/ur
     dst: /usr/bin/git-remote-ur
     type: symlink
   - src: "@ENGINE@"
-    dst: /usr/bin/ur-engine
+    dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@/ur-engine
     file_info:
       mode: 0755
       owner: root

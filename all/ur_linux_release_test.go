@@ -210,7 +210,8 @@ func TestPackageShipsNoUnitOrScript(t *testing.T) {
 			destinations = append(destinations, strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(trimmed, "- "), "dst: ")))
 		}
 	}
-	want := []string{"/usr/share/doc/ur", "/usr/bin/ur", "/usr/bin/git-remote-ur", "/usr/bin/ur-engine", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
+	base := "/usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@"
+	want := []string{"/usr/share/doc/ur", base, base + "/ur", "/usr/bin/ur", "/usr/bin/git-credential-ur", "/usr/bin/git-remote-ur", base + "/ur-engine", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
 	if !slices.Equal(destinations, want) {
 		t.Errorf("the packages install %v, want %v", destinations, want)
 	}
@@ -294,7 +295,12 @@ func TestLinuxPackagesShipTheEngine(t *testing.T) {
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		rendered := harness.rendered(arch)
-		if !strings.Contains(rendered, "  - src: \"/stage/ur-engine\"\n    dst: /usr/bin/ur-engine\n    file_info:\n      mode: 0755\n") {
+		for _, link := range []string{"/usr/lib/ur/" + urTestVersion + "/ur\n    dst: /usr/bin/ur", "/usr/bin/ur\n    dst: /usr/bin/git-credential-ur"} {
+			if !strings.Contains(rendered, "  - src: "+link+"\n    type: symlink") {
+				t.Errorf("%s package lacks stable link %s", arch, link)
+			}
+		}
+		if !strings.Contains(rendered, "  - src: \"/stage/ur-engine\"\n    dst: /usr/lib/ur/"+urTestVersion+"/ur-engine\n    file_info:\n      mode: 0755\n") {
 			t.Errorf("the %s template does not install ur-engine beside ur:\n%s", arch, rendered)
 		}
 	}
