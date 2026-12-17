@@ -58,6 +58,11 @@ record_event() {
 warpctl() {
     record_event warpctl "$@"
 
+    if [[ "$1" = ls && "$2" = versions && "$4" = connect && $# = 4 ]]; then
+        fake_connect_list
+        return $?
+    fi
+
     if [[ "$1" = ls ]]; then
         local sample_index=0
         if [[ -r "$sample_count_file" ]]; then
@@ -72,9 +77,167 @@ warpctl() {
         return 0
     fi
 
-    if [[ -n "${FAIL_SERVICE:-}" && "$3" = "$FAIL_SERVICE" && "$5" = "--percent=${FAIL_PERCENT}" ]]; then
+    if [[ -n "${FAIL_SERVICE:-}" && "$3" = "$FAIL_SERVICE" && "$5" = "${FAIL_BLOCK:---percent=${FAIL_PERCENT:-}}" ]]; then
         return "${FAIL_CODE:-37}"
     fi
+
+    if [[ "$1" = deploy && "$3" = connect ]]; then
+        fake_connect_deploy "$4" "$5"
+    fi
+}
+
+# The fake connect fleet. Blocks beta and g1-g4, with FAKE_CONNECT_CLIENTS
+# clients each, start on an older build; FAKE_CONNECT_ON_RELEASE blocks start
+# on the release and FAKE_CONNECT_NEWER blocks on a newer build, which
+# --only-older leaves alone. A promoted block's old process moves its clients
+# off over FAKE_DRAIN_SECONDS (FAKE_STUCK_DRAIN blocks never do), and its
+# clients' reconnects load Main for FAKE_WAVE_SECONDS: the share of all
+# clients reconnecting (the wave's pressure) sets the api's share over 5 s,
+# PgBouncer's waiting clients and the oldest debit, calibrated on the
+# 2026-12-15 (one block: about 3.5%, 340 waiting) and 2026-12-17 (every block
+# within 10 minutes: about 13%, 900-1700 waiting) rollouts. For the first
+# FAKE_DB_BUSY_FOR seconds Main is busy whatever connect does.
+fake_connect_blocks=(beta g1 g2 g3 g4)
+typeset -A fake_connect_clients
+for entry in ${=FAKE_CONNECT_CLIENTS:-beta:2700 g1:63000 g2:68000 g3:68500 g4:67000}; do
+    fake_connect_clients[${entry%%:*}]=${entry#*:}
+done
+connect_versions_file="$fake_home/connect-versions"
+connect_deploys_file="$fake_home/connect-deploys"
+: > "$connect_deploys_file"
+
+fake_connect_list() {
+    local block version
+    [[ -n "${FAIL_CONNECT_LIST:-}" ]] && return 47
+    print -r -- "[connect]"
+    while read block version; do
+        print -r -- "[connect][$block] $version"
+    done < "$connect_versions_file"
+}
+
+fake_connect_version_of() {
+    local block version
+    while read block version; do
+        [[ "$block" = "$1" ]] && print -r -- "$version"
+    done < "$connect_versions_file"
+}
+
+# REPLY: the blocks on the release, as the gate's Prometheus alternation.
+fake_connect_promoted() {
+    local block version
+    local -a promoted
+    while read block version; do
+        [[ "$version" = "$WARP_VERSION" ]] && promoted+=("$block")
+    done < "$connect_versions_file"
+    REPLY="${(j:|:)promoted}"
+}
+
+# Main's health at the fake now, with the blocks in the alternation $1 as the
+# promoted ones: sets sim_api, sim_pgbouncer, sim_debit, sim_clients, sim_old
+# and sim_pressure.
+fake_connect_model() {
+    local promoted="|$1|" block t n
+    local -i now age total=0 drain=${FAKE_DRAIN_SECONDS:-300}
+    local pressure=0.0 old=0.0
+    now=$(fake_now)
+    for block in $fake_connect_blocks; do
+        (( total += fake_connect_clients[$block] ))
+    done
+    while read block t; do
+        n=${fake_connect_clients[$block]}
+        age=$(( now - t ))
+        if [[ "$promoted" = *"|$block|"* ]]; then
+            if [[ " ${FAKE_STUCK_DRAIN:-} " = *" $block "* ]]; then
+                old=$(( old + n ))
+            elif (( age < drain )); then
+                old=$(( old + n * (1.0 - age * 1.0 / drain) ))
+            fi
+        fi
+        if (( age < ${FAKE_WAVE_SECONDS:-420} )); then
+            pressure=$(( pressure + n * 1.0 / total ))
+        fi
+    done < "$connect_deploys_file"
+    sim_api=$(( 0.01 + 15.0 * pressure ))
+    sim_pgbouncer=$(( 10.0 + 1300.0 * pressure ))
+    sim_debit=$(( 120.0 + 500.0 * pressure ))
+    if (( now < fake_start + ${FAKE_DB_BUSY_FOR:-0} )); then
+        (( sim_api < 3.0 )) && sim_api=3.0
+        (( sim_pgbouncer < 600.0 )) && sim_pgbouncer=600.0
+        (( sim_debit < 400.0 )) && sim_debit=400.0
+    fi
+    sim_clients=$total
+    sim_old=$old
+    sim_pressure=$pressure
+}
+
+# Promote connect blocks as warpctl deploy --only-older does: a block on the
+# release or a newer build stays. Each restart prints a SIM line: the block,
+# the seconds since the rollout began, Main's health and the share of clients
+# still on older processes of the promoted blocks when it restarts, and the
+# share of all clients reconnecting once it has.
+fake_connect_deploy() {
+    local version="$1" target="$2" block current before line
+    local -a targets
+    local -i count
+    if [[ "$target" = --percent=* ]]; then
+        count=$(( (${#fake_connect_blocks} * ${target#--percent=} + 99) / 100 ))
+        targets=("${(@)fake_connect_blocks[1,count]}")
+    else
+        targets=("$target")
+    fi
+    for block in $targets; do
+        current=$(fake_connect_version_of "$block")
+        [[ "$current" = "$version" || "$current" = 2099.* ]] && continue
+        fake_connect_promoted
+        fake_connect_model "$REPLY"
+        before=$(printf '%.3f\t%.1f\t%.1f\t%.3f' "$sim_api" "$sim_pgbouncer" "$sim_debit" $(( sim_old * 100.0 / sim_clients )))
+        {
+            while read line; do
+                if [[ "${line%% *}" = "$block" ]]; then
+                    print -r -- "$block $version"
+                else
+                    print -r -- "$line"
+                fi
+            done < "$connect_versions_file"
+        } > "$connect_versions_file.next"
+        mv "$connect_versions_file.next" "$connect_versions_file"
+        print -r -- "$block $(fake_now)" >> "$connect_deploys_file"
+        fake_connect_promoted
+        fake_connect_model "$REPLY"
+        printf 'SIM\twave\t%s\t%d\t%s\t%.4f\n' "$block" $(( $(fake_now) - fake_start )) "$before" "$sim_pressure"
+    done
+}
+
+# The connect waves' reading of Main's health. FAKE_HEALTH: ok, fail (every
+# read), nan (no usable api share) or partial (no debit series).
+fake_health() {
+    local query="$1" promoted
+    local -i now
+    if [[ ! "$query" =~ 'block=~"([^"]*)",version!="([^"]*)"' || "${match[2]}" != "$WARP_VERSION" || "$query" != *'pgbouncer_pool_clients_waiting{env="main"}'* ]]; then
+        record_event curl health bad-query
+        return 22
+    fi
+    promoted="${match[1]}"
+    record_event curl health
+    case "${FAKE_HEALTH:-ok}" in
+        fail) return 22 ;;
+    esac
+    now=$(fake_now)
+    fake_connect_model "$promoted"
+    # as Prometheus formats them
+    sim_api=$(printf '%.6g' "$sim_api")
+    sim_pgbouncer=$(printf '%.6g' "$sim_pgbouncer")
+    sim_debit=$(printf '%.6g' "$sim_debit")
+    sim_clients=$(printf '%.6g' "$sim_clients")
+    sim_old=$(printf '%.6g' "$sim_old")
+    [[ "${FAKE_HEALTH:-ok}" = nan ]] && sim_api=NaN
+    printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"check":"old_clients"},"value":[%d,"%s"]},{"metric":{"check":"connect_clients"},"value":[%d,"%s"]},' \
+        "$now" "$sim_old" "$now" "$sim_clients"
+    if [[ "${FAKE_HEALTH:-ok}" != partial ]]; then
+        printf '{"metric":{"check":"debit_oldest_seconds"},"value":[%d,"%s"]},' "$now" "$sim_debit"
+    fi
+    printf '{"metric":{"check":"pgbouncer_waiting"},"value":[%d,"%s"]},{"metric":{"check":"api_slow_percent"},"value":[%d,"%s"]}]}}\n' \
+        "$now" "$sim_pgbouncer" "$now" "$sim_api"
 }
 
 builder_message() {
@@ -297,6 +460,14 @@ curl() {
                 fake_report
                 return 0
             fi
+            if [[ "$*" = *'"check", "old_clients"'* ]]; then
+                for argument in "$@"; do
+                    if [[ "$argument" = query=* ]]; then
+                        fake_health "${argument#query=}"
+                        return $?
+                    fi
+                done
+            fi
             if [[ "$*" != *'query={__name__=~"urnetwork_sn_validator_(intent_status|intent_native_epoch|progress_ok|sample_timestamp_seconds)",env="main"}'* ]]; then
                 record_event curl grafana bad-query
                 return 22
@@ -327,9 +498,18 @@ curl() {
 
 BUILD_ENV=main
 BUILD_HOME="$build_home"
-WARP_VERSION=2026.9.3+1036806790
-EXTERNAL_WARP_VERSION=2026.9.3-1036806790
+WARP_VERSION=${FAKE_WARP_VERSION:-2026.9.3+1036806790}
+EXTERNAL_WARP_VERSION=${WARP_VERSION/+/-}
 STAGE_SECONDS=60
+for block in $fake_connect_blocks; do
+    if [[ " ${FAKE_CONNECT_ON_RELEASE:-} " = *" $block "* ]]; then
+        print -r -- "$block $WARP_VERSION"
+    elif [[ " ${FAKE_CONNECT_NEWER:-} " = *" $block "* ]]; then
+        print -r -- "$block 2099.1.1+1"
+    else
+        print -r -- "$block 2026.9.2+1036000000"
+    fi
+done > "$connect_versions_file"
 
 # Execute the exact source command used by run.sh. This catches entrypoint path
 # regressions while every external rollout boundary remains a local fake.
