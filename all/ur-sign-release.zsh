@@ -56,12 +56,12 @@ case "$command" in
         (( $# == 2 )) || ur_sign_usage
         directory="$2"
         mkdir -p "$directory" || exit 1
-        for name in SHA256SUMS ur-release.json; do
+        for name in SHA256SUMS ur-release.json uninstall.sh uninstall.ps1; do
             curl -s -S -L --fail-with-body -o "$directory/$name" \
                 "https://github.com/urnetwork/build/releases/download/v$version/$name" ||
                 ur_sign_die "cannot fetch $name of v$version"
         done
-        print -r -- "fetched v$version's SHA256SUMS and ur-release.json into $directory"
+        print -r -- "fetched v$version's sums, release statement and uninstall scripts into $directory"
         print -r -- "SHA-256 of SHA256SUMS: $(shasum -a 256 "$directory/SHA256SUMS" | awk '{ print $1 }')"
         exit 0
         ;;
@@ -94,6 +94,13 @@ listed=$(awk '$2 == "ur-release.json" { print $1 }' "$sums")
     ur_sign_die "SHA256SUMS does not list this ur-release.json"
 awk 'NF != 2 || length($1) != 64 || $2 !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ { bad = 1 } END { exit bad }' "$sums" ||
     ur_sign_die "SHA256SUMS holds a line that is not shasum -a 256's"
+# The public scripts are independent downloads. Bind the actual bytes to this release.
+for name in uninstall.sh uninstall.ps1; do
+    script="$directory/$name"
+    listed=$(awk -v name="$name" '$2 == name { print $1 }' "$sums")
+    [[ -s "$script" && ! -L "$script" && "$listed" == "$(shasum -a 256 "$script" | awk '{ print $1 }')" ]] ||
+        ur_sign_die "SHA256SUMS does not list this $name"
+done
 
 work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT

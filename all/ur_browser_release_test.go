@@ -84,7 +84,9 @@ github_release_upload() { cp "$2" "$PUBLISHED/$1"; }
 error_trap() { return $?; }
 builder_message() { :; }
 `+section)
-	publish.Env = environmentWith("BUILD_HOME="+filepath.Dir(rolloutRoot(t)), "BUILD_OUT="+t.TempDir(),
+	workspace := t.TempDir()
+	writeRemovalFixtures(t, filepath.Join(workspace, "mmm", "ur.io", "astro", "public", "app"))
+	publish.Env = environmentWith("WARP_HOME="+workspace, "BUILD_HOME="+filepath.Dir(rolloutRoot(t)), "BUILD_OUT="+t.TempDir(),
 		"EXTERNAL_WARP_VERSION="+urTestVersion, "UR_BROWSER_OUT="+candidate, "UR_OUT="+native, "PUBLISHED="+release)
 	if output, err := publish.CombinedOutput(); err != nil {
 		t.Fatalf("publish browser assets and signed manifest inputs: %v\n%s", err, output)
