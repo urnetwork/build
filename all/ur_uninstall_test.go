@@ -11,11 +11,12 @@ import (
 
 // The fixture PATH contains only the logging stand-ins and the few ordinary utilities the script uses.
 type uninstallFixture struct {
-	root   string
-	script string
-	state  string
-	prefix string
-	log    string
+	cacheRoot string
+	root      string
+	script    string
+	state     string
+	prefix    string
+	log       string
 }
 
 // Refuse to run if the production prefix or the terminal prompt escaped substitution.
@@ -113,6 +114,9 @@ func (self *uninstallFixture) run(t *testing.T, args ...string) (string, string)
 	cmd := exec.Command("/bin/sh", append([]string{self.script}, args...)...)
 	cmd.Dir = self.root
 	cmd.Env = []string{"ROOT=" + self.root, "EVENTS=" + self.log, "HOME=" + self.root, "PATH=" + filepath.Join(self.root, "other"), "XDG_STATE_HOME=" + filepath.Join(self.root, "state")}
+	if self.cacheRoot != "" {
+		cmd.Env = append(cmd.Env, "XDG_CACHE_HOME="+self.cacheRoot)
+	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("uninstall: %v\n%s\n%s", err, output, readTestFile(t, self.log))
@@ -242,5 +246,18 @@ func TestUninstallScriptRoot(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(f.prefix, "bin", "ur")); !os.IsNotExist(err) {
 		t.Fatal("left system command")
+	}
+}
+
+// A shared XDG base can put an instance literally named update at the download cache's usual path.
+func TestUninstallScriptSharedCache(t *testing.T) {
+	f := newUninstallFixture(t, "Linux")
+	f.install(t, true)
+	f.cacheRoot = filepath.Join(f.root, "state")
+	data := filepath.Join(f.cacheRoot, "ur", "update", "sidecar.json")
+	copyTestContent(t, data, "private")
+	output, _ := f.run(t, "--yes", "--purge")
+	if readTestFile(t, data) != "private" || !strings.Contains(output, "may contain instance data") {
+		t.Fatal(output)
 	}
 }
