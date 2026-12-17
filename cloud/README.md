@@ -83,5 +83,5 @@ Three tests hold this pipeline to the sidecar commit beside build. Each reads th
 
 ## Not built yet
 
-- **Enclave pipeline inputs (ENC-M14-17, track enc-m14-08).** Preparing the enclave images' inputs is not built: the enclave-tagged `ur`, PiG, the Rust toolchain, the kernel package and the package locks. Neither is the enclave measurement manifest `enclave-measurements.json`, with GCP's image-dependent registers and the payload root hash. That work belongs to enc-m14-08.
+- **Enclave pipeline inputs (ENC-M14-17, track enc-m14-08).** Preparing the enclave images' inputs is not built: the enclave-tagged `ur`, the Rust toolchain, the kernel package and the package locks. Neither is the enclave measurement manifest `enclave-measurements.json`, with GCP's image-dependent registers and the payload root hash. That work belongs to enc-m14-08.
 - **The AWS price table.** The table each promoted release publishes for the wizard's estimate (QD-1541) is cloud-aws's and not part of this pipeline yet.
