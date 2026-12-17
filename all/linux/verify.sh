@@ -338,9 +338,19 @@ else
   install -d /usr/lib/urnetwork
   [ -e /usr/lib/urnetwork/urnetworkd ] || { : > /usr/lib/urnetwork/urnetworkd; chmod +x /usr/lib/urnetwork/urnetworkd; }
   VERIFY_OUT="${WORK}/systemd-verify.txt"
-  systemd-analyze verify "${WORK}/urnetworkd.service" >"${VERIFY_OUT}" 2>&1
-  # Exit status is unreliable across systemd versions; assert on real output.
-  if grep -qiE 'unknown|invalid|failed|ignoring' "${VERIFY_OUT}"; then
+  verify_status=0
+  LC_ALL=C systemd-analyze verify "${WORK}/urnetworkd.service" >"${VERIFY_OUT}" 2>&1 || verify_status=$?
+  systemd_version="$(systemd-analyze --version | awk 'NR == 1 { print $2 }')"
+  diagnostics="${VERIFY_OUT}"
+  if [[ "${systemd_version}" =~ ^[0-9]+$ ]] && (( systemd_version < 254 )); then
+    # Ubuntu 22.04 parses the rest of the unit and uses RestartSec alone.
+    # These two directives are supported by systemd 254 and later.
+    diagnostics="${WORK}/systemd-diagnostics.txt"
+    sed -E "/^.*\/urnetworkd\.service:[0-9]+: Unknown key name '(RestartSteps|RestartMaxDelaySec)' in section 'Service', ignoring\.$/d" \
+      "${VERIFY_OUT}" >"${diagnostics}"
+  fi
+  # Older systemd can emit diagnostics even when it returns success.
+  if (( verify_status != 0 )) || grep -qiE 'unknown|invalid|failed|ignoring' "${diagnostics}"; then
     fail "systemd-analyze verify urnetworkd.service"
     sed 's/^/       /' "${VERIFY_OUT}" >&2
   else
