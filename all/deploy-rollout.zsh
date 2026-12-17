@@ -233,12 +233,13 @@ validator_idle_check() {
     fi
 }
 
-# Wait until the validator reads idle before deploying $1 at $2 percent.
+# Wait until the validator reads idle before deploying $1 at $2 percent ($3,
+# when given, names the step instead, as a connect wave names its block).
 # Returns nonzero only when a wait is interrupted.
 validator_idle_gate() {
     local service="$1"
     local percent="$2"
-    local label="${BUILD_ENV}[${percent}%] ${service}"
+    local label="${3:-${BUILD_ENV}[${percent}%] ${service}}"
     local -i started now waited announced=0
     started=$(validator_idle_now)
     while true; do
@@ -292,12 +293,13 @@ validator_idle_gate() {
 warp_rollout_gates() {
     local service="$1"
     local percent="$2"
+    local label="${3:-${BUILD_ENV}[${percent}%] ${service}}"
     local scope=""
     # the taskworker runs the settlement close
     [[ "$service" = taskworker ]] && scope=close
     while true; do
-        validator_idle_gate "$service" "$percent" || return $?
-        epoch_freeze_gate "${BUILD_ENV}[${percent}%] ${service}" "$scope" || return $?
+        validator_idle_gate "$service" "$percent" "$label" || return $?
+        epoch_freeze_gate "$label" "$scope" || return $?
         (( epoch_freeze_waited )) || return 0
     done
 }
@@ -385,13 +387,286 @@ warp_rollout_sample() {
     builder_message "${BUILD_ENV}[${percent}%] services: \`\`\`${sampled_versions}\`\`\`"
 }
 
+# Connect waves (2026-12-17).
+#
+# Every nightly rollout made Main's database queue. A connect block runs one
+# connect on every edge and holds about a quarter of the clients (beta about
+# 1%), and when it restarts its clients reconnect, which opens sessions and
+# contracts. The cumulative waves restarted connect's blocks about three
+# minutes apart, so their reconnects overlapped: on 2026-12-17 all of
+# connect restarted within 15 minutes, its clients fell from 270k to 199k,
+# and up to 15% of api requests took over 5 s for 16 minutes, until the last
+# old processes drained (on 2026-12-13, 16 minutes at up to 18%). One block
+# on its own (2026-12-15) cost about 4 minutes at up to 9%
+# (factury postmortem/2026-12-17-rollout-reconnect-waves.md).
+#
+# So connect leaves the cumulative waves and rolls after them, one block per
+# wave, in warpctl's block order (the order --percent takes). Before each
+# wave, the first one included:
+#   - at least CONNECT_WAVE_MIN_SECONDS since the previous wave (the first
+#     wave counts from the other services' last one);
+#   - the earlier waves have drained: clients still on an older connect in the
+#     blocks already on this release are at most CONNECT_WAVE_DRAINED_PERCENT
+#     of all connect clients (connect moves its clients off in about 5
+#     minutes; the emptied old process can linger for a while);
+#   - Main is healthy over the last 5 minutes: under
+#     CONNECT_WAVE_API_SLOW_PERCENT of api requests over 5 s, PgBouncer's
+#     waiting clients under CONNECT_WAVE_PGBOUNCER_WAITING on average, and the
+#     oldest pending debit under CONNECT_WAVE_DEBIT_OLDEST_SECONDS.
+# Then come the validator-idle gate and the epoch freeze, as for every
+# promotion. The reads come from Mimir through Grafana with the validator
+# gate's credential, and a reading that cannot be used waits like a bad one.
+# A wave that cannot open within CONNECT_WAVE_CAP_SECONDS, or any wave once the
+# connect rollout has run CONNECT_WAVE_BUDGET_SECONDS, holds the remaining
+# blocks on their current build and says so. The rollout then ends without
+# them: nothing is rolled back, and the next release's rollout promotes them
+# (--only-older), unless they are promoted by hand first.
+CONNECT_WAVE_MIN_SECONDS=600
+CONNECT_WAVE_POLL_SECONDS=60
+CONNECT_WAVE_CAP_SECONDS=3600
+CONNECT_WAVE_BUDGET_SECONDS=10800
+CONNECT_WAVE_DRAINED_PERCENT=1
+CONNECT_WAVE_API_SLOW_PERCENT=0.5
+CONNECT_WAVE_PGBOUNCER_WAITING=200
+CONNECT_WAVE_DEBIT_OLDEST_SECONDS=300
+# Releases before 2026.12.18 keep connect in the cumulative waves: the
+# 2026.12.17 release rolls on 2026-12-18, the morning of SN25 epoch 10's
+# close, with the rollout it was built with. Remove this after that rollout.
+CONNECT_WAVES_FROM=20261218
+# connect's blocks in warpctl's order, and the version each is promoted to
+typeset -ga connect_wave_blocks
+typeset -gA connect_wave_versions
+# when the connect rollout and its latest wave started
+CONNECT_WAVE_STARTED=0
+CONNECT_WAVE_LAST=0
+# set by connect_wave_gate to why the remaining blocks hold
+connect_wave_held=""
+
+# Whether this release rolls connect in waves (see CONNECT_WAVES_FROM). A
+# version whose date cannot be read does.
+connect_waves_apply() {
+    local base="${WARP_VERSION%%+*}"
+    local -a parts
+    parts=("${(@s:.:)base}")
+    if (( ${#parts} != 3 )) || [[ ! "${parts[1]}${parts[2]}${parts[3]}" =~ '^[0-9]+$' ]]; then
+        return 0
+    fi
+    (( parts[1] * 10000 + parts[2] * 100 + parts[3] >= CONNECT_WAVES_FROM ))
+}
+
+# Read connect's blocks, in warpctl's order, and the version each block's
+# deployment selector holds, into connect_wave_blocks and
+# connect_wave_versions.
+connect_wave_list() {
+    local listing line
+    local code
+    listing="$(warpctl ls versions "$BUILD_ENV" connect)"
+    code=$?
+    if (( code != 0 )); then
+        return "$code"
+    fi
+    connect_wave_blocks=()
+    connect_wave_versions=()
+    for line in "${(@f)listing}"; do
+        if [[ "$line" =~ '^\[connect\]\[([A-Za-z0-9_-]+)\] ([^ ]+)$' ]]; then
+            connect_wave_blocks+=("${match[1]}")
+            connect_wave_versions[${match[1]}]="${match[2]}"
+        fi
+    done
+    if (( ${#connect_wave_blocks} == 0 )); then
+        builder_message "error: ${BUILD_ENV} connect: warpctl lists no connect blocks"
+        return 65
+    fi
+}
+
+# REPLY: the blocks already on this release, as a Prometheus alternation.
+connect_wave_promoted() {
+    local block
+    local -a promoted
+    for block in "${connect_wave_blocks[@]}"; do
+        [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] && promoted+=("$block")
+    done
+    REPLY="${(j:|:)promoted}"
+}
+
+# The one query a reading makes: each check is a series labeled by its name.
+connect_wave_query() {
+    local promoted="$1"
+    local env="env=\"${BUILD_ENV}\""
+    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\")"
+}
+
+# One reading before a connect wave at unix time $1. Sets connect_wave_state
+# (open, wait), connect_wave_reason, and connect_wave_signal: window while
+# the previous wave's minimum time runs, health once Main was read.
+connect_wave_check() {
+    local -i now="$1"
+    local -i since=$(( now - CONNECT_WAVE_LAST ))
+    local answer lines line name value
+    local -a fields waits
+    local -A values
+    local -i code
+    local api pgbouncer debit clients old reading
+    connect_wave_state=wait
+    connect_wave_signal=window
+    if (( since < CONNECT_WAVE_MIN_SECONDS )); then
+        connect_wave_reason="$(( since / 60 )) min since the previous wave; each wave gets $(( CONNECT_WAVE_MIN_SECONDS / 60 )) min"
+        return 0
+    fi
+    connect_wave_signal=health
+    connect_wave_promoted
+    answer=$(validator_idle_prometheus "$(connect_wave_query "$REPLY")")
+    code=$?
+    if (( code == 64 )); then
+        connect_wave_reason="Main's health is unreadable: the Grafana admin credential is unreadable"
+        return 0
+    elif (( code != 0 )); then
+        connect_wave_reason="Main's health is unreadable (Grafana curl exit $code)"
+        return 0
+    fi
+    lines=$(print -r -- "$answer" | jq -r 'if .status == "success" then .data.result[] | [(.metric.check // ""), (.value[1] // "")] | @tsv else error("query failed") end' 2>/dev/null)
+    if (( $? != 0 )); then
+        connect_wave_reason="Main's health is unreadable (not a Prometheus answer)"
+        return 0
+    fi
+    for line in "${(@f)lines}"; do
+        [[ -n "$line" ]] || continue
+        fields=("${(@ps:\t:)line}")
+        [[ -n "${fields[1]:-}" ]] || continue
+        values[${fields[1]}]="${fields[2]:-}"
+    done
+    for name in api_slow_percent pgbouncer_waiting debit_oldest_seconds connect_clients old_clients; do
+        value="${values[$name]:-}"
+        if [[ ! "$value" =~ '^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' ]]; then
+            connect_wave_reason="Main's health is unreadable (no usable ${name})"
+            return 0
+        fi
+    done
+    api="${values[api_slow_percent]}"
+    pgbouncer="${values[pgbouncer_waiting]}"
+    debit="${values[debit_oldest_seconds]}"
+    clients="${values[connect_clients]}"
+    old="${values[old_clients]}"
+    if (( clients <= 0 )); then
+        connect_wave_reason="Main's health is unreadable (no connect clients reported)"
+        return 0
+    fi
+    reading="api over 5 s $(printf '%.2f' "$api")%, PgBouncer waiting $(printf '%.0f' "$pgbouncer"), oldest debit $(printf '%.0f' "$debit") s, $(printf '%.0f' "$old") of $(printf '%.0f' "$clients") connect clients ($(printf '%.1f' $(( old * 100.0 / clients )))%) still on older processes of the promoted blocks"
+    (( old * 100.0 <= CONNECT_WAVE_DRAINED_PERCENT * clients )) || waits+=("the previous wave has not drained")
+    (( api < CONNECT_WAVE_API_SLOW_PERCENT )) || waits+=("api requests over 5 s at or above ${CONNECT_WAVE_API_SLOW_PERCENT}%")
+    (( pgbouncer < CONNECT_WAVE_PGBOUNCER_WAITING )) || waits+=("PgBouncer waiting at or above ${CONNECT_WAVE_PGBOUNCER_WAITING}")
+    (( debit < CONNECT_WAVE_DEBIT_OLDEST_SECONDS )) || waits+=("oldest debit at or above ${CONNECT_WAVE_DEBIT_OLDEST_SECONDS} s")
+    if (( ${#waits} )); then
+        connect_wave_reason="${(j:; :)waits} (${reading})"
+        return 0
+    fi
+    connect_wave_state=open
+    connect_wave_reason="$reading"
+}
+
+# Wait for the next connect wave, labeled $1; $2 set when this reads again
+# after a validator or freeze wait. Sets connect_wave_held to why the
+# remaining blocks hold, or empty to go on. Returns nonzero only when a wait is
+# interrupted.
+connect_wave_gate() {
+    local label="$1"
+    local again="${2:-}"
+    local -i started now waited announced=0 remaining
+    connect_wave_held=""
+    started=$(validator_idle_now)
+    while true; do
+        now=$(validator_idle_now)
+        waited=$(( now - started ))
+        if (( now - CONNECT_WAVE_STARTED >= CONNECT_WAVE_BUDGET_SECONDS )); then
+            connect_wave_held="the connect rollout has run $(( (now - CONNECT_WAVE_STARTED) / 60 )) min, past its $(( CONNECT_WAVE_BUDGET_SECONDS / 60 )) min budget"
+            return 0
+        fi
+        connect_wave_check "$now"
+        if [[ "$connect_wave_state" = open ]]; then
+            if [[ -n "$again" ]]; then
+                print -r -- "${label}: Main still healthy: ${connect_wave_reason}"
+            else
+                builder_message "${label}: wave opens after $(( (waited + 59) / 60 )) min: ${connect_wave_reason}"
+            fi
+            return 0
+        fi
+        if (( waited >= CONNECT_WAVE_CAP_SECONDS )); then
+            connect_wave_held="the wave waited $(( waited / 60 )) min: ${connect_wave_reason}"
+            return 0
+        fi
+        if [[ "$connect_wave_signal" = window ]]; then
+            # nothing to read until the wave's minimum time has run
+            remaining=$(( CONNECT_WAVE_LAST + CONNECT_WAVE_MIN_SECONDS - now ))
+            print -r -- "${label}: waiting: ${connect_wave_reason}"
+            sleep "$remaining" || return $?
+            continue
+        fi
+        if (( ! announced )); then
+            announced=1
+            builder_message "${label}: waiting: ${connect_wave_reason}"
+        else
+            print -r -- "${label}: still waiting ($(( waited / 60 )) min): ${connect_wave_reason}"
+        fi
+        sleep "$CONNECT_WAVE_POLL_SECONDS" || return $?
+    done
+}
+
+# Roll connect one block per wave, after the other services (see above).
+warp_rollout_connect() {
+    local block label
+    local -a remaining
+    local -i index count waves=0 gate_started
+    CONNECT_WAVE_STARTED=$(validator_idle_now)
+    CONNECT_WAVE_LAST=$CONNECT_WAVE_STARTED
+    connect_wave_list || return $?
+    count=${#connect_wave_blocks}
+    for (( index = 1; index <= count; index++ )); do
+        block="${connect_wave_blocks[index]}"
+        if [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]]; then
+            print -r -- "${BUILD_ENV}[${block}] connect is already on ${WARP_VERSION}"
+            continue
+        fi
+        label="${BUILD_ENV}[${block}] connect"
+        connect_wave_gate "$label" || return $?
+        while [[ -z "$connect_wave_held" ]]; do
+            gate_started=$(validator_idle_now)
+            warp_rollout_gates connect "$block" "$label" || return $?
+            # the gates opened at once, or a validator or freeze wait may
+            # have outlasted the reading, so Main is read again
+            (( $(validator_idle_now) - gate_started < 2 * CONNECT_WAVE_POLL_SECONDS )) && break
+            connect_wave_gate "$label" again || return $?
+        done
+        if [[ -n "$connect_wave_held" ]]; then
+            remaining=()
+            for block in "${(@)connect_wave_blocks[index,-1]}"; do
+                [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || remaining+=("$block")
+            done
+            builder_message "warning: ${BUILD_ENV} connect holds ${(j:, :)remaining} on their current build: ${connect_wave_held}. Nothing is rolled back. The next release's rollout promotes them, or by hand: warpctl deploy ${BUILD_ENV} connect ${WARP_VERSION} ${(j: :)remaining} --only-older"
+            return 0
+        fi
+        warpctl deploy "$BUILD_ENV" connect "$WARP_VERSION" "$block" --timeout 0 --only-older || return $?
+        builder_message "${label} \`${EXTERNAL_WARP_VERSION}\` deployed (only older)"
+        connect_wave_list || return $?
+        if [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]]; then
+            CONNECT_WAVE_LAST=$(validator_idle_now)
+            (( waves += 1 ))
+        else
+            # --only-older left a block on a newer build: no wave to wait for
+            print -r -- "${label} stays on ${connect_wave_versions[$block]}"
+        fi
+    done
+    builder_message "${BUILD_ENV} connect: ${waves} of ${count} blocks restarted, one per wave, in $(( ($(validator_idle_now) - CONNECT_WAVE_STARTED + 59) / 60 )) min"
+}
+
 # Roll out services in cumulative waves, stopping at the first failed mutation,
-# status boundary, success message, or stage wait.
+# status boundary, success message, or stage wait; then connect, one block per
+# wave (above).
 warp_rollout() {
     local -a staged_services
     local -a single_pass_services
     local percent
     local service
+    local connect_waves=""
 
     # mmm goes first in every wave. The load balancer routes the mmm sites'
     # hostnames to mmm (vault services.yml v26), so each wave starts mmm's
@@ -405,6 +680,11 @@ warp_rollout() {
     # to the same version and retags them, and a block's worker restarts it
     # only when its selector's version changes, so each block restarts once.
     staged_services=(mmm lb taskworker api connect web app mcp proxy)
+    # Connect rolls after the waves, one block per wave (Connect waves above).
+    if connect_waves_apply; then
+        connect_waves=yes
+        staged_services=(mmm lb taskworker api web app mcp proxy)
+    fi
     # Gossip has no status route and stays a single pass at 100%.
     single_pass_services=(gossip)
 
@@ -434,4 +714,8 @@ warp_rollout() {
             sleep "$STAGE_SECONDS" || return $?
         fi
     done
+
+    if [[ -n "$connect_waves" ]]; then
+        warp_rollout_connect || return $?
+    fi
 }
