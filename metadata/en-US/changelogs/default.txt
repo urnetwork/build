@@ -1,1 +1,6 @@
-- Keep companion RPC internals out of mobile bindings
+- Steadier connections on slow and unstable mobile networks
+- “Poor signal” no longer shows for a slow but steady connection
+- With Post Quantum Encryption on, no fallback to a classical key exchange, and post-quantum DNS by default
+- Appearance setting: Dark, Light or Auto
+- Sign in with X
+- Fewer freezes on Android, and a crash on Mac fixed

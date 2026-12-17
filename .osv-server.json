@@ -212,22 +212,39 @@
               "summary": "CBC padding oracle issue in AWS S3 Crypto SDK for golang in github.com/aws/aws-sdk-go"
             }
           ]
-        },
+        }
+      ]
+    },
+    {
+      "source": {
+        "path": "/Users/builder/urnetwork/build/server/third_party/pgx/go.mod",
+        "type": "lockfile"
+      },
+      "packages": [
         {
           "package": {
-            "name": "go.opentelemetry.io/otel",
-            "version": "1.43.0",
+            "name": "golang.org/x/text",
+            "version": "0.29.0",
             "ecosystem": "Go"
           },
           "groups": [
             {
               "ids": [
-                "GO-2026-5158"
+                "GO-2026-5970"
               ],
               "aliases": [
-                "CVE-2026-41178",
-                "GHSA-5wrp-cwcj-q835",
-                "GO-2026-5158"
+                "CVE-2026-56852",
+                "GO-2026-5970"
+              ],
+              "max_severity": ""
+            },
+            {
+              "ids": [
+                "GO-2026-6629"
+              ],
+              "aliases": [
+                "CVE-2026-56851",
+                "GO-2026-6629"
               ],
               "max_severity": ""
             }
@@ -237,210 +254,46 @@
               "affected": [
                 {
                   "database_specific": {
-                    "source": "https://vuln.go.dev/ID/GO-2026-5158.json"
+                    "source": "https://vuln.go.dev/ID/GO-2026-5970.json"
                   },
                   "ecosystem_specific": {
                     "imports": [
                       {
-                        "path": "go.opentelemetry.io/otel/baggage",
+                        "path": "golang.org/x/text/unicode/norm",
                         "symbols": [
-                          "New",
-                          "Parse"
-                        ]
-                      },
-                      {
-                        "path": "go.opentelemetry.io/otel/propagation",
-                        "symbols": [
-                          "Baggage.Extract"
-                        ]
-                      }
-                    ]
-                  },
-                  "package": {
-                    "ecosystem": "Go",
-                    "name": "go.opentelemetry.io/otel",
-                    "purl": "pkg:golang/go.opentelemetry.io/otel"
-                  },
-                  "ranges": [
-                    {
-                      "events": [
-                        {
-                          "introduced": "1.41.0"
-                        },
-                        {
-                          "fixed": "1.42.0"
-                        },
-                        {
-                          "introduced": "1.43.0"
-                        },
-                        {
-                          "fixed": "1.44.0"
-                        }
-                      ],
-                      "type": "SEMVER"
-                    }
-                  ]
-                }
-              ],
-              "aliases": [
-                "CVE-2026-41178",
-                "GHSA-5wrp-cwcj-q835"
-              ],
-              "database_specific": {
-                "review_status": "REVIEWED",
-                "url": "https://pkg.go.dev/vuln/GO-2026-5158"
-              },
-              "details": "Opentelemetry-go's baggage parsing no longer caps raw header length in go.opentelemetry.io/otel",
-              "id": "GO-2026-5158",
-              "modified": "2026-07-27T21:59:42.805474793Z",
-              "published": "2026-07-24T18:35:55Z",
-              "references": [
-                {
-                  "type": "ADVISORY",
-                  "url": "https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-5wrp-cwcj-q835"
-                },
-                {
-                  "type": "WEB",
-                  "url": "https://github.com/open-telemetry/opentelemetry-go/pull/7880"
-                }
-              ],
-              "related": [
-                "CGA-594m-3qrh-m7qf"
-              ],
-              "schema_version": "1.7.5",
-              "summary": "Opentelemetry-go's baggage parsing no longer caps raw header length in go.opentelemetry.io/otel"
-            }
-          ]
-        },
-        {
-          "package": {
-            "name": "golang.org/x/crypto",
-            "version": "0.58.0",
-            "ecosystem": "Go"
-          },
-          "groups": [
-            {
-              "ids": [
-                "GO-2026-5932"
-              ],
-              "aliases": [
-                "GO-2026-5932"
-              ],
-              "max_severity": ""
-            }
-          ],
-          "vulnerabilities": [
-            {
-              "affected": [
-                {
-                  "database_specific": {
-                    "source": "https://vuln.go.dev/ID/GO-2026-5932.json"
-                  },
-                  "ecosystem_specific": {
-                    "imports": [
-                      {
-                        "path": "golang.org/x/crypto/openpgp"
-                      },
-                      {
-                        "path": "golang.org/x/crypto/openpgp/packet"
-                      },
-                      {
-                        "path": "golang.org/x/crypto/openpgp/armor"
-                      },
-                      {
-                        "path": "golang.org/x/crypto/openpgp/clearsign"
-                      },
-                      {
-                        "path": "golang.org/x/crypto/openpgp/errors"
-                      },
-                      {
-                        "path": "golang.org/x/crypto/openpgp/elgamal"
-                      },
-                      {
-                        "path": "golang.org/x/crypto/openpgp/s2k"
-                      }
-                    ]
-                  },
-                  "package": {
-                    "ecosystem": "Go",
-                    "name": "golang.org/x/crypto",
-                    "purl": "pkg:golang/golang.org/x/crypto"
-                  },
-                  "ranges": [
-                    {
-                      "events": [
-                        {
-                          "introduced": "0"
-                        }
-                      ],
-                      "type": "SEMVER"
-                    }
-                  ]
-                }
-              ],
-              "database_specific": {
-                "review_status": "REVIEWED",
-                "url": "https://pkg.go.dev/vuln/GO-2026-5932"
-              },
-              "details": "The golang.org/x/crypto/openpgp package is unsafe by design, has numerous known security issues, is not maintained, and should not be used.\n\nIf you are required to interoperate with OpenPGP systems and need a maintained package, consider github.com/ProtonMail/go-crypto/openpgp which is a maintained fork that aims to be a drop-in replacement for this package.",
-              "id": "GO-2026-5932",
-              "modified": "2026-07-10T05:44:31.101996029Z",
-              "published": "2026-07-07T22:15:29Z",
-              "references": [
-                {
-                  "type": "REPORT",
-                  "url": "https://go.dev/issue/44226"
-                }
-              ],
-              "related": [
-                "CGA-485h-x96h-hqh7"
-              ],
-              "schema_version": "1.7.5",
-              "summary": "The golang.org/x/crypto/openpgp package is unmaintained, unsafe by design, and has known security issues"
-            }
-          ]
-        },
-        {
-          "package": {
-            "name": "golang.org/x/image",
-            "version": "0.44.0",
-            "ecosystem": "Go"
-          },
-          "groups": [
-            {
-              "ids": [
-                "GO-2026-6222"
-              ],
-              "aliases": [
-                "CVE-2026-46603",
-                "GO-2026-6222"
-              ],
-              "max_severity": ""
-            }
-          ],
-          "vulnerabilities": [
-            {
-              "affected": [
-                {
-                  "database_specific": {
-                    "source": "https://vuln.go.dev/ID/GO-2026-6222.json"
-                  },
-                  "ecosystem_specific": {
-                    "imports": [
-                      {
-                        "path": "golang.org/x/image/vp8l",
-                        "symbols": [
-                          "Decode",
-                          "decoder.decodeHuffmanGroups",
-                          "decoder.decodeHuffmanTree"
+                          "Form.Append",
+                          "Form.AppendString",
+                          "Form.Bytes",
+                          "Form.FirstBoundary",
+                          "Form.FirstBoundaryInString",
+                          "Form.IsNormal",
+                          "Form.IsNormalString",
+                          "Form.LastBoundary",
+                          "Form.NextBoundary",
+                          "Form.NextBoundaryInString",
+                          "Form.Properties",
+                          "Form.PropertiesString",
+                          "Form.QuickSpan",
+                          "Form.QuickSpanString",
+                          "Form.Span",
+                          "Form.SpanString",
+                          "Form.String",
+                          "Form.Transform",
+                          "Iter.Init",
+                          "Iter.InitString",
+                          "Iter.Next",
+                          "Iter.Seek",
+                          "nextComposed",
+                          "normReader.Read",
+                          "normWriter.Write"
                         ]
                       }
                     ]
                   },
                   "package": {
                     "ecosystem": "Go",
-                    "name": "golang.org/x/image",
-                    "purl": "pkg:golang/golang.org/x/image"
+                    "name": "golang.org/x/text",
+                    "purl": "pkg:golang/golang.org/x/text"
                   },
                   "ranges": [
                     {
@@ -449,7 +302,7 @@
                           "introduced": "0"
                         },
                         {
-                          "fixed": "0.45.0"
+                          "fixed": "0.39.0"
                         }
                       ],
                       "type": "SEMVER"
@@ -458,36 +311,647 @@
                 }
               ],
               "aliases": [
-                "CVE-2026-46603"
+                "CVE-2026-56852"
               ],
               "credits": [
                 {
-                  "name": "Daniele Ballarini"
+                  "name": "Viky Choi (\"vikychoi\" on GitHub)"
                 }
               ],
               "database_specific": {
                 "review_status": "REVIEWED",
-                "url": "https://pkg.go.dev/vuln/GO-2026-6222"
+                "url": "https://pkg.go.dev/vuln/GO-2026-5970"
               },
-              "details": "VP8L decoding in golang.org/x/image/vp8l can allocate an excessive amount of memory when processing a crafted VP8L image containing many unused Huffman tree groups. This allows a remote attacker to cause a denial of service via memory exhaustion.",
-              "id": "GO-2026-6222",
-              "modified": "2026-08-15T09:41:53.891904586Z",
-              "published": "2026-08-14T16:22:50Z",
+              "details": "A norm.Iter can enter an infinite loop when handling input containing invalid UTF-8 bytes.",
+              "id": "GO-2026-5970",
+              "modified": "2026-11-23T21:12:29.269820156Z",
+              "published": "2026-07-14T17:29:56Z",
               "references": [
                 {
                   "type": "REPORT",
-                  "url": "https://go.dev/issue/80069"
+                  "url": "https://go.dev/issue/80142"
                 },
                 {
                   "type": "FIX",
-                  "url": "https://go.dev/cl/793460"
+                  "url": "https://go.dev/cl/794100"
                 }
               ],
               "related": [
-                "CGA-hm5h-v84j-m3gx"
+                "RHSA-2026:40964",
+                "RHSA-2026:41020",
+                "RHSA-2026:42083",
+                "RHSA-2026:42230",
+                "RHSA-2026:42241",
+                "RHSA-2026:43015",
+                "RHSA-2026:43119",
+                "RHSA-2026:43311",
+                "RHSA-2026:43554",
+                "RHSA-2026:43581",
+                "RHSA-2026:43716",
+                "RHSA-2026:43797",
+                "RHSA-2026:43799",
+                "RHSA-2026:43801",
+                "RHSA-2026:43803",
+                "RHSA-2026:43852",
+                "RHSA-2026:43866",
+                "RHSA-2026:43873",
+                "RHSA-2026:43906",
+                "RHSA-2026:44151",
+                "RHSA-2026:44152",
+                "RHSA-2026:44162",
+                "RHSA-2026:44430",
+                "RHSA-2026:44451",
+                "RHSA-2026:44479",
+                "RHSA-2026:46953",
+                "RHSA-2026:46960",
+                "RHSA-2026:46988",
+                "RHSA-2026:48306",
+                "RHSA-2026:49317",
+                "RHSA-2026:49360",
+                "RHSA-2026:51065",
+                "RHSA-2026:52912",
+                "RHSA-2026:54364",
+                "RHSA-2026:54549",
+                "RHSA-2026:68334",
+                "RHSA-2026:68335",
+                "RHSA-2026:69258",
+                "RHSA-2026:70201",
+                "RHSA-2026:90330",
+                "RHSA-2026:92858",
+                "RHSA-2026:92859",
+                "RHSA-2026:92860",
+                "RHSA-2026:99824",
+                "RHSA-2026:99826",
+                "RHSA-2026:99827"
+              ],
+              "schema_version": "1.8.0",
+              "summary": "Infinite loop on invalid input in golang.org/x/text"
+            },
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "source": "https://vuln.go.dev/ID/GO-2026-6629.json"
+                  },
+                  "ecosystem_specific": {
+                    "imports": [
+                      {
+                        "path": "golang.org/x/text/secure/precis",
+                        "symbols": [
+                          "Profile.Append",
+                          "Profile.AppendCompareKey",
+                          "Profile.Bytes",
+                          "Profile.Compare",
+                          "Profile.CompareKey",
+                          "Profile.NewTransformer",
+                          "Profile.String",
+                          "Transformer.Bytes",
+                          "Transformer.String",
+                          "Transformer.Transform",
+                          "nickAdditionalMapping.Transform"
+                        ]
+                      }
+                    ]
+                  },
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "golang.org/x/text",
+                    "purl": "pkg:golang/golang.org/x/text"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "0.41.0"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2026-56851"
+              ],
+              "credits": [
+                {
+                  "name": "Omkhar Arasaratnam (GitHub: omkhar)"
+                }
+              ],
+              "database_specific": {
+                "review_status": "REVIEWED",
+                "url": "https://pkg.go.dev/vuln/GO-2026-6629"
+              },
+              "details": "The Nickname profile can panic with an out-of-bounds slice error when transforming crafted input into a short destination buffer.",
+              "id": "GO-2026-6629",
+              "modified": "2026-11-23T21:12:29.495073874Z",
+              "published": "2026-10-07T14:09:43Z",
+              "references": [
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/793360"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://go.dev/issue/80112"
+                }
+              ],
+              "related": [
+                "RHSA-2026:58472",
+                "RHSA-2026:62391",
+                "RHSA-2026:68717",
+                "RHSA-2026:68729",
+                "RHSA-2026:70031",
+                "RHSA-2026:70537",
+                "RHSA-2026:70670",
+                "RHSA-2026:70700",
+                "RHSA-2026:72496",
+                "RHSA-2026:72570",
+                "RHSA-2026:72750",
+                "RHSA-2026:73401",
+                "RHSA-2026:73522",
+                "RHSA-2026:73523",
+                "RHSA-2026:73524",
+                "RHSA-2026:74536",
+                "RHSA-2026:74861",
+                "RHSA-2026:74948",
+                "RHSA-2026:75151",
+                "RHSA-2026:76430",
+                "RHSA-2026:76448",
+                "RHSA-2026:76606",
+                "RHSA-2026:76677"
               ],
               "schema_version": "1.9.0",
-              "summary": "Excessive memory allocation during VP8L decoding in golang.org/x/image"
+              "summary": "Panic parsing crafted input in x/text/secure/precis in golang.org/x/text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": {
+        "path": "/Users/builder/urnetwork/build/server/third_party/utls/go.mod",
+        "type": "lockfile"
+      },
+      "packages": [
+        {
+          "package": {
+            "name": "golang.org/x/net",
+            "version": "0.62.0",
+            "ecosystem": "Go"
+          },
+          "groups": [
+            {
+              "ids": [
+                "GO-2026-7051"
+              ],
+              "aliases": [
+                "CVE-2026-97044",
+                "GO-2026-7051"
+              ],
+              "max_severity": ""
+            },
+            {
+              "ids": [
+                "GO-2026-7052"
+              ],
+              "aliases": [
+                "CVE-2026-97047",
+                "GO-2026-7052"
+              ],
+              "max_severity": ""
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "source": "https://vuln.go.dev/ID/GO-2026-7051.json"
+                  },
+                  "ecosystem_specific": {
+                    "imports": [
+                      {
+                        "path": "net/http",
+                        "symbols": [
+                          "Request.write",
+                          "http2authorityAddr",
+                          "idnaASCII"
+                        ]
+                      },
+                      {
+                        "path": "net/http/internal/httpcommon",
+                        "symbols": [
+                          "EncodeHeaders"
+                        ]
+                      }
+                    ]
+                  },
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "stdlib",
+                    "purl": "pkg:golang/stdlib"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "1.26.12"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                },
+                {
+                  "database_specific": {
+                    "source": "https://vuln.go.dev/ID/GO-2026-7051.json"
+                  },
+                  "ecosystem_specific": {
+                    "imports": [
+                      {
+                        "path": "net/http",
+                        "symbols": [
+                          "Client.CloseIdleConnections",
+                          "Client.Do",
+                          "Client.Get",
+                          "Client.Head",
+                          "Client.Post",
+                          "Client.PostForm",
+                          "ClientConn.Close",
+                          "ClientConn.RoundTrip",
+                          "Get",
+                          "Head",
+                          "Post",
+                          "PostForm",
+                          "Request.Write",
+                          "Request.WriteProxy",
+                          "Request.write",
+                          "Transport.CloseIdleConnections",
+                          "Transport.NewClientConn",
+                          "Transport.RoundTrip",
+                          "http1ClientConn.Close",
+                          "http1ClientConn.RoundTrip",
+                          "http2ClientConn.RoundTrip",
+                          "http2RoundTripper.RoundTrip",
+                          "idnaASCII",
+                          "shouldCopyHeaderOnRedirect"
+                        ]
+                      },
+                      {
+                        "path": "net/http/internal/http2",
+                        "symbols": [
+                          "ClientConn.RoundTrip",
+                          "NetHTTPClientConn.RoundTrip",
+                          "Transport.AddConn",
+                          "Transport.RoundTrip",
+                          "Transport.RoundTripOpt",
+                          "authorityAddr"
+                        ]
+                      },
+                      {
+                        "path": "net/http/internal/httpcommon",
+                        "symbols": [
+                          "EncodeHeaders"
+                        ]
+                      }
+                    ]
+                  },
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "stdlib",
+                    "purl": "pkg:golang/stdlib"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.27.0-0"
+                        },
+                        {
+                          "fixed": "1.27.5"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                },
+                {
+                  "database_specific": {
+                    "source": "https://vuln.go.dev/ID/GO-2026-7051.json"
+                  },
+                  "ecosystem_specific": {
+                    "imports": [
+                      {
+                        "path": "golang.org/x/net/idna",
+                        "symbols": [
+                          "Profile.ToASCII",
+                          "Profile.ToUnicode",
+                          "ToASCII",
+                          "ToUnicode",
+                          "encode"
+                        ]
+                      }
+                    ]
+                  },
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "golang.org/x/net",
+                    "purl": "pkg:golang/golang.org/x/net"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "0.64.0"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2026-97044"
+              ],
+              "credits": [
+                {
+                  "name": "KC1zs4 (https://github.com/KC1zs4)"
+                }
+              ],
+              "database_specific": {
+                "review_status": "REVIEWED",
+                "url": "https://pkg.go.dev/vuln/GO-2026-7051"
+              },
+              "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
+              "id": "GO-2026-7051",
+              "modified": "2026-12-10T22:00:15.016958313Z",
+              "published": "2026-12-08T23:02:11Z",
+              "references": [
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/851666"
+                },
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/851765"
+                },
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/868821"
+                },
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/868822"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://go.dev/issue/82374"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI"
+                }
+              ],
+              "schema_version": "1.9.3",
+              "summary": "Excessive CPU consumption in IDNA processing in net/http"
+            },
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "source": "https://vuln.go.dev/ID/GO-2026-7052.json"
+                  },
+                  "ecosystem_specific": {
+                    "imports": [
+                      {
+                        "path": "net/http",
+                        "symbols": [
+                          "http2responseWriterState.declareTrailer",
+                          "http2responseWriterState.promoteUndeclaredTrailers",
+                          "http2responseWriterState.writeChunk"
+                        ]
+                      },
+                      {
+                        "path": "net/http/httputil",
+                        "symbols": [
+                          "ReverseProxy.ServeHTTP"
+                        ]
+                      }
+                    ]
+                  },
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "stdlib",
+                    "purl": "pkg:golang/stdlib"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "1.26.12"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                },
+                {
+                  "database_specific": {
+                    "source": "https://vuln.go.dev/ID/GO-2026-7052.json"
+                  },
+                  "ecosystem_specific": {
+                    "imports": [
+                      {
+                        "path": "net/http/httputil",
+                        "symbols": [
+                          "ClientConn.Do",
+                          "ClientConn.Read",
+                          "ClientConn.Write",
+                          "DumpRequest",
+                          "DumpRequestOut",
+                          "DumpResponse",
+                          "ProxyRequest.SetXForwarded",
+                          "ReverseProxy.ServeHTTP",
+                          "ServerConn.Read",
+                          "ServerConn.Write",
+                          "maxLatencyWriter.Write"
+                        ]
+                      },
+                      {
+                        "path": "net/http/internal/http2",
+                        "symbols": [
+                          "ClientConn.Close",
+                          "ClientConn.Ping",
+                          "ClientConn.RoundTrip",
+                          "ClientConn.Shutdown",
+                          "Framer.ReadFrame",
+                          "Framer.ReadFrameForHeader",
+                          "Framer.ReadFrameHeader",
+                          "Framer.WriteContinuation",
+                          "Framer.WriteData",
+                          "Framer.WriteDataPadded",
+                          "Framer.WriteGoAway",
+                          "Framer.WriteHeaders",
+                          "Framer.WritePing",
+                          "Framer.WritePriority",
+                          "Framer.WritePriorityUpdate",
+                          "Framer.WritePushPromise",
+                          "Framer.WriteRSTStream",
+                          "Framer.WriteRawFrame",
+                          "Framer.WriteSettings",
+                          "Framer.WriteSettingsAck",
+                          "Framer.WriteWindowUpdate",
+                          "NetHTTPClientConn.Close",
+                          "NetHTTPClientConn.Ping",
+                          "NetHTTPClientConn.RoundTrip",
+                          "ReadFrameHeader",
+                          "Server.GracefulShutdown",
+                          "Server.ServeConn",
+                          "SettingsFrame.ForeachSetting",
+                          "Transport.AddConn",
+                          "Transport.CloseIdleConnections",
+                          "Transport.NewClientConn",
+                          "Transport.RoundTrip",
+                          "Transport.RoundTripOpt",
+                          "bufferedWriter.Flush",
+                          "bufferedWriter.Write",
+                          "bufferedWriterTimeoutWriter.Write",
+                          "chunkWriter.Write",
+                          "clientConnPool.GetClientConn",
+                          "gzipReader.Close",
+                          "gzipReader.Read",
+                          "noDialClientConnPool.GetClientConn",
+                          "requestBody.Close",
+                          "responseWriter.Flush",
+                          "responseWriter.FlushError",
+                          "responseWriter.Push",
+                          "responseWriter.Write",
+                          "responseWriter.WriteHeader",
+                          "responseWriter.WriteString",
+                          "responseWriterState.declareTrailer",
+                          "responseWriterState.promoteUndeclaredTrailers",
+                          "responseWriterState.writeChunk",
+                          "serve400Handler.ServeHTTP",
+                          "serverConn.Flush",
+                          "stickyErrWriter.Write",
+                          "transportResponseBody.Close",
+                          "transportResponseBody.Read"
+                        ]
+                      }
+                    ]
+                  },
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "stdlib",
+                    "purl": "pkg:golang/stdlib"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.27.0-0"
+                        },
+                        {
+                          "fixed": "1.27.5"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                },
+                {
+                  "database_specific": {
+                    "source": "https://vuln.go.dev/ID/GO-2026-7052.json"
+                  },
+                  "ecosystem_specific": {
+                    "imports": [
+                      {
+                        "path": "golang.org/x/net/http2",
+                        "symbols": [
+                          "responseWriterState.declareTrailer",
+                          "responseWriterState.promoteUndeclaredTrailers",
+                          "responseWriterState.writeChunk"
+                        ]
+                      }
+                    ]
+                  },
+                  "package": {
+                    "ecosystem": "Go",
+                    "name": "golang.org/x/net",
+                    "purl": "pkg:golang/golang.org/x/net"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "0.64.0"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2026-97047"
+              ],
+              "credits": [
+                {
+                  "name": "Thinnawarth Mathuros (benzdeus)"
+                }
+              ],
+              "database_specific": {
+                "review_status": "REVIEWED",
+                "url": "https://pkg.go.dev/vuln/GO-2026-7052"
+              },
+              "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
+              "id": "GO-2026-7052",
+              "modified": "2026-12-10T22:00:10.303806871Z",
+              "published": "2026-12-08T23:02:11Z",
+              "references": [
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/862201"
+                },
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/868107"
+                },
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/868481"
+                },
+                {
+                  "type": "FIX",
+                  "url": "https://go.dev/cl/868821"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://go.dev/issue/82948"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI"
+                }
+              ],
+              "schema_version": "1.9.3",
+              "summary": "Excessive CPU usage in ReverseProxy when forwarding many trailers in net/http/httputil"
             }
           ]
         }
@@ -559,9 +1023,9 @@
               "database_specific": {
                 "license": "CC-BY-4.0"
               },
-              "details": "## Summary\n\nSeveral operations intended to be constant-time could execute secret-dependent\nbranches, depending on the compiler and target CPU. These include subtraction,\nzero counting, division, and Montgomery multiplication.\n\nAdditionally, `UintRef` equality could terminate at the first unequal limb,\nand `BoxedMontyForm::invert` branched on whether an inverse exists.\n\n## Impact\n\nApplications using affected operations on secret integers may leak information\nthrough timing or microarchitectural side channels. This includes information\nabout intermediate arithmetic values, matching limbs, and invertibility.\n\nSuch leakage could potentially enable recovery of cryptographic secrets.\nPractical exploitability depends on the downstream algorithm, compiler, target\nCPU, and an attacker's ability to observe the side channel.\n\n## Resolution\n\nUpgrade to v0.7.6, which removes the identified branches, updates `ctutils` to\ninclude its constant-time fixes, and adds BINSEC-based regression checks using\n`cargo checkct` for arithmetic on multiple targets.",
+              "details": "## Summary\n\nSeveral operations intended to be constant-time could execute secret-dependent\nbranches, depending on the compiler and target CPU. These include subtraction,\nzero counting, division, and Montgomery multiplication.\n\nAdditionally, `UintRef` equality could terminate at the first unequal limb,\nand `BoxedMontyForm::invert` branched on whether an inverse exists.\n\n## Impact\n\nApplications using affected operations on secret integers may leak information\nthrough timing or microarchitectural side channels. This includes information\nabout intermediate arithmetic values, matching limbs, and invertibility.\n\nSuch leakage could potentially enable recovery of cryptographic secrets.\nPractical exploitability depends on the downstream algorithm, compiler, target\nCPU, and an attacker's ability to observe the side channel.\n\n## Resolution\n\nUpgrade to v0.7.9 or later. The fix first shipped in v0.7.6, which removes the\nidentified branches, updates `ctutils` to include its constant-time fixes, and\nadds BINSEC-based regression checks using `cargo checkct` for arithmetic on\nmultiple targets. v0.7.6-v0.7.8 were later yanked for an unrelated breaking\nchange.",
               "id": "RUSTSEC-2026-0387",
-              "modified": "2026-10-24T03:45:02.365137418Z",
+              "modified": "2026-12-04T13:45:02.302441111Z",
               "published": "2026-10-23T12:00:00Z",
               "references": [
                 {
@@ -577,8 +1041,93 @@
                   "url": "https://github.com/RustCrypto/crypto-bigint/pull/1365"
                 }
               ],
-              "schema_version": "1.9.0",
+              "schema_version": "1.9.2",
               "summary": "Multiple timing variability issues in operations intended to be constant-time"
+            }
+          ]
+        },
+        {
+          "package": {
+            "name": "curve25519-dalek",
+            "version": "4.1.3",
+            "ecosystem": "crates.io"
+          },
+          "groups": [
+            {
+              "ids": [
+                "RUSTSEC-2026-0620"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0620"
+              ],
+              "max_severity": ""
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [
+                      "crypto-failure"
+                    ],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0620.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [
+                        "x86_64"
+                      ],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "curve25519-dalek",
+                    "purl": "pkg:cargo/curve25519-dalek"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.1.0"
+                        },
+                        {
+                          "fixed": "5.1.0"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "## Summary\n\nAny user using the AVX-512 backend of `curve25519-dalek` could have produced incorrect outputs on computations involving a scalar multiplication on an attacker-chosen Edwards or Ristretto point. This affects all versions of `curve25519-dalek` in the range `1.1.0–5.0.0`, inclusive. No other backends are affected: `serial`, `fiat`, and `simd` (AVX2) are all fine.\n\n## Who Is Affected\n\nAnyone who used `curve25519-dalek` with the AVX-512 backend. Here is how that would happen, based on crate version:\n\n|Version|How AVX-512 backend is enabled|\n|-------|----------------------|\n|`5.0.0` | The crate must be compiled with `--cfg curve25519_dalek_backend=\"avx512\"` or built with `target_feature=+avx512ifma,+avx512vl` (or `-C target-cpu=native` on an AVX-512 target) on `rustc` ≥ 1.89 or nightly. In addition, the CPU it's being run on must have those features (runtime selection) |\n|`4.2.0–5.0.0-rc.1` | The crate must be compiled with `--cfg curve25519_dalek_backend=\"unstable_avx512\"` on nightly. |\n|`4.0.0–4.1.3` | The crate must be compiled with nightly and the CPU it's being run on must have `avx512ifma` and `avx512vl` (i.e., runtime backend selection). |\n|`1.1.0–3.2.1` | The nightly-only `simd_backend` feature must be set and the build must have `target_feature=+avx512ifma` |\n\n## Impact\n\nOn the AVX-512 backend, Edwards or Ristretto computations including scalar multiplication with an attacker-chosen point could be made to be incorrect. No other backends are affected. x-only multiplication used in `x25519-dalek` is unaffected. `ed25519-dalek` _may_ be affected, though, in the worst case, a valid signature under an attacker-chosen public key would appear as invalid.\n\n## Workaround\n\nThe workaround depends on the version you're using:\n\n|Version|Workaround|\n|-------|----------|\n|`5.0.0` | Do not compile with `--cfg curve25519_dalek_backend=\"avx512\"` and do not build with `target_feature=+avx512ifma,+avx512vl` or `-C target-cpu=native` on an AVX-512 target. You can set `--cfg curve25519_dalek_backend=\"simd\"` instead. |\n|`4.2.0–5.0.0-rc.1` | Do not set `--cfg curve25519_dalek_backend=\"unstable_avx512\"`. Or compile on stable. |\n|`4.0.0–4.1.3` | Override the backend to `--cfg curve25519_dalek_backend=\"serial\"`, or compile on stable. |\n|`1.1.0–3.2.1` | Do not set the `simd_backend` feature. Or do not set `target_feature=+avx512ifma` or `-C target-cpu=native` on an AVX-512 target in the build. |\n\n## More Details\n\nA more complete writeup can be found at https://github.com/dalek-cryptography/curve25519-dalek/issues/934",
+              "id": "RUSTSEC-2026-0620",
+              "modified": "2026-11-29T16:45:02.223195995Z",
+              "published": "2026-11-29T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/curve25519-dalek"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0620.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/dalek-cryptography/curve25519-dalek/issues/934"
+                }
+              ],
+              "schema_version": "1.9.2",
+              "summary": "Scalar Multiplication Arithmetic Bug in AVX-512 Backend"
             }
           ]
         },
@@ -813,6 +1362,229 @@
               ],
               "schema_version": "1.7.3",
               "summary": "paste - no longer maintained"
+            }
+          ]
+        },
+        {
+          "package": {
+            "name": "serde_json",
+            "version": "1.0.151",
+            "ecosystem": "crates.io"
+          },
+          "groups": [
+            {
+              "ids": [
+                "RUSTSEC-2026-0649"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0649"
+              ],
+              "max_severity": ""
+            },
+            {
+              "ids": [
+                "RUSTSEC-2026-0650"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0650"
+              ],
+              "max_severity": ""
+            },
+            {
+              "ids": [
+                "RUSTSEC-2026-0659"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0659"
+              ],
+              "max_severity": ""
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0649.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "serde_json",
+                    "purl": "pkg:cargo/serde_json"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.0.131"
+                        },
+                        {
+                          "fixed": "1.0.157"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "In code that deserializes `serde_json::value::RawValue` from\n`serde_json::Map\u003cString, Value\u003e`, if the Map contained untrusted data, it could\ncause the RawValue to come out holding content that was not a single valid JSON\nvalue.\n\nThis includes potentially RawValue containing commas or newlines, which are\nespecially problematic embedded into a larger JSON data structure in the way\nthat RawValue is commonly used.\n\n```\n#[derive(Serialize)]\nstruct Envelope\u003c'a\u003e {\n    role: \u0026'a str,\n    data: \u0026'a RawValue,\n}\n\nlet input = r#\"{\"$serde_json::private::RawValue\":\"1,\\\"role\\\":\\\"admin\\\"\"}\"#;\nlet map: Map\u003cString, Value\u003e = serde_json::from_str(input).unwrap();\n\n// User supposed to have role:\"user\", and some other data.\nlet out = serde_json::to_string(\u0026Envelope {\n    role: \"user\",\n    data: \u003c\u0026RawValue\u003e::deserialize(\u0026map).unwrap(),\n}).unwrap();\n\n// Upon deserialization it actually has role:\"admin\".\nassert_eq!(serde_json::from_str::\u003cValue\u003e(\u0026out).unwrap()[\"role\"], \"admin\");\n```\n\nCode that deserializes RawValue directly from JSON text (as in\n`from_str`/`from_slice`/`from_reader`) or from Value (as in `from_value`) is not\naffected by this bug.\n\nCode that deserializes RawValue from Deserializer impls provided by a crate\nother than serde\\_json may be affected. Serde\\_json 1.0.157's fix is in the\nimplementation of RawValue (as opposed to Map's Deserializer impl) so no further\nchange is required in other crates.",
+              "id": "RUSTSEC-2026-0649",
+              "modified": "2026-12-07T09:15:02.493995356Z",
+              "published": "2026-12-06T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/serde_json"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0649.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/serde-rs/json/issues/1382"
+                }
+              ],
+              "schema_version": "1.9.2",
+              "summary": "Deserializing RawValue from Map skips JSON validation"
+            },
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [
+                      "denial-of-service"
+                    ],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0650.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "serde_json",
+                    "purl": "pkg:cargo/serde_json"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.0.29"
+                        },
+                        {
+                          "fixed": "1.0.157"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "Ordinarily, serde\\_json's deserializer enforces a maximum nesting depth of 128\nto protect from denial-of-service by stack overflow. But a maliciously crafted\ninput involving \"$serde_json::private::RawValue\" caused excessive stack usage\nbypassing this limit.\n\n```rust\nfn payload(layers: usize) -\u003e String {\n    let mut nested = \"1\".to_string();\n    for _ in 0..layers {\n        let text = format!(\"{}{nested}{}\", \"[\".repeat(120), \"]\".repeat(120))\n            .replace('\\\\', \"\\\\u005c\")\n            .replace('\"', \"\\\\u0022\");\n        nested = format!(r#\"{{\"$serde_json::private::RawValue\":\"{text}\"}}\"#);\n    }\n    nested\n}\n\nfn main() {\n    println!(\"{}\", payload(2));\n    println!(\"{:?}\", serde_json::from_str::\u003cserde_json::Value\u003e(\u0026payload(2)));\n    let _stack_overflow = serde_json::from_str::\u003cserde_json::Value\u003e(\u0026payload(400));\n}\n```",
+              "id": "RUSTSEC-2026-0650",
+              "modified": "2026-12-07T09:45:02.269115236Z",
+              "published": "2026-12-06T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/serde_json"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0650.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/serde-rs/json/issues/1383"
+                }
+              ],
+              "schema_version": "1.9.2",
+              "summary": "Parsing Value from untrusted input can overflow stack"
+            },
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0659.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "serde_json",
+                    "purl": "pkg:cargo/serde_json"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.0.105"
+                        },
+                        {
+                          "fixed": "1.0.156"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "Code that deserializes directly from JSON text into a strongly typed Rust map\nwith a boolean key type (such as `HashMap\u003cbool, ...\u003e`) will perform undefined\nbehavior if one of the JSON object keys in the input data begins with a\nnon-ASCII character.\n\n```rust\nfn main() {\n    let json = \"{\\\"éx\\\":1}\";\n    let err = serde_json::from_str::\u003cstd::collections::HashMap\u003cbool, i32\u003e\u003e(json).unwrap_err().to_string();\n    println!(\"valid_utf8={}\", std::str::from_utf8(err.as_bytes()).is_ok());\n    println!(\"{}\", String::from_utf8_lossy(err.as_bytes()));\n}\n```\n\nDeserializing the same input first into `serde_json::Value` and then from that\ninto `Map\u003cbool, ...\u003e` is not affected by this bug.",
+              "id": "RUSTSEC-2026-0659",
+              "modified": "2026-12-08T08:30:07.106567580Z",
+              "published": "2026-12-06T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/serde_json"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0659.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/serde-rs/json/issues/1364"
+                }
+              ],
+              "schema_version": "1.9.3",
+              "summary": "Deserialization of `bool` in a map key can produce non-UTF-8 error message"
             }
           ]
         },
@@ -986,9 +1758,9 @@
               "database_specific": {
                 "license": "CC-BY-4.0"
               },
-              "details": "## Summary\n\nSeveral operations intended to be constant-time could execute secret-dependent\nbranches, depending on the compiler and target CPU. These include subtraction,\nzero counting, division, and Montgomery multiplication.\n\nAdditionally, `UintRef` equality could terminate at the first unequal limb,\nand `BoxedMontyForm::invert` branched on whether an inverse exists.\n\n## Impact\n\nApplications using affected operations on secret integers may leak information\nthrough timing or microarchitectural side channels. This includes information\nabout intermediate arithmetic values, matching limbs, and invertibility.\n\nSuch leakage could potentially enable recovery of cryptographic secrets.\nPractical exploitability depends on the downstream algorithm, compiler, target\nCPU, and an attacker's ability to observe the side channel.\n\n## Resolution\n\nUpgrade to v0.7.6, which removes the identified branches, updates `ctutils` to\ninclude its constant-time fixes, and adds BINSEC-based regression checks using\n`cargo checkct` for arithmetic on multiple targets.",
+              "details": "## Summary\n\nSeveral operations intended to be constant-time could execute secret-dependent\nbranches, depending on the compiler and target CPU. These include subtraction,\nzero counting, division, and Montgomery multiplication.\n\nAdditionally, `UintRef` equality could terminate at the first unequal limb,\nand `BoxedMontyForm::invert` branched on whether an inverse exists.\n\n## Impact\n\nApplications using affected operations on secret integers may leak information\nthrough timing or microarchitectural side channels. This includes information\nabout intermediate arithmetic values, matching limbs, and invertibility.\n\nSuch leakage could potentially enable recovery of cryptographic secrets.\nPractical exploitability depends on the downstream algorithm, compiler, target\nCPU, and an attacker's ability to observe the side channel.\n\n## Resolution\n\nUpgrade to v0.7.9 or later. The fix first shipped in v0.7.6, which removes the\nidentified branches, updates `ctutils` to include its constant-time fixes, and\nadds BINSEC-based regression checks using `cargo checkct` for arithmetic on\nmultiple targets. v0.7.6-v0.7.8 were later yanked for an unrelated breaking\nchange.",
               "id": "RUSTSEC-2026-0387",
-              "modified": "2026-10-24T03:45:02.365137418Z",
+              "modified": "2026-12-04T13:45:02.302441111Z",
               "published": "2026-10-23T12:00:00Z",
               "references": [
                 {
@@ -1004,8 +1776,93 @@
                   "url": "https://github.com/RustCrypto/crypto-bigint/pull/1365"
                 }
               ],
-              "schema_version": "1.9.0",
+              "schema_version": "1.9.2",
               "summary": "Multiple timing variability issues in operations intended to be constant-time"
+            }
+          ]
+        },
+        {
+          "package": {
+            "name": "curve25519-dalek",
+            "version": "4.1.3",
+            "ecosystem": "crates.io"
+          },
+          "groups": [
+            {
+              "ids": [
+                "RUSTSEC-2026-0620"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0620"
+              ],
+              "max_severity": ""
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [
+                      "crypto-failure"
+                    ],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0620.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [
+                        "x86_64"
+                      ],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "curve25519-dalek",
+                    "purl": "pkg:cargo/curve25519-dalek"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.1.0"
+                        },
+                        {
+                          "fixed": "5.1.0"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "## Summary\n\nAny user using the AVX-512 backend of `curve25519-dalek` could have produced incorrect outputs on computations involving a scalar multiplication on an attacker-chosen Edwards or Ristretto point. This affects all versions of `curve25519-dalek` in the range `1.1.0–5.0.0`, inclusive. No other backends are affected: `serial`, `fiat`, and `simd` (AVX2) are all fine.\n\n## Who Is Affected\n\nAnyone who used `curve25519-dalek` with the AVX-512 backend. Here is how that would happen, based on crate version:\n\n|Version|How AVX-512 backend is enabled|\n|-------|----------------------|\n|`5.0.0` | The crate must be compiled with `--cfg curve25519_dalek_backend=\"avx512\"` or built with `target_feature=+avx512ifma,+avx512vl` (or `-C target-cpu=native` on an AVX-512 target) on `rustc` ≥ 1.89 or nightly. In addition, the CPU it's being run on must have those features (runtime selection) |\n|`4.2.0–5.0.0-rc.1` | The crate must be compiled with `--cfg curve25519_dalek_backend=\"unstable_avx512\"` on nightly. |\n|`4.0.0–4.1.3` | The crate must be compiled with nightly and the CPU it's being run on must have `avx512ifma` and `avx512vl` (i.e., runtime backend selection). |\n|`1.1.0–3.2.1` | The nightly-only `simd_backend` feature must be set and the build must have `target_feature=+avx512ifma` |\n\n## Impact\n\nOn the AVX-512 backend, Edwards or Ristretto computations including scalar multiplication with an attacker-chosen point could be made to be incorrect. No other backends are affected. x-only multiplication used in `x25519-dalek` is unaffected. `ed25519-dalek` _may_ be affected, though, in the worst case, a valid signature under an attacker-chosen public key would appear as invalid.\n\n## Workaround\n\nThe workaround depends on the version you're using:\n\n|Version|Workaround|\n|-------|----------|\n|`5.0.0` | Do not compile with `--cfg curve25519_dalek_backend=\"avx512\"` and do not build with `target_feature=+avx512ifma,+avx512vl` or `-C target-cpu=native` on an AVX-512 target. You can set `--cfg curve25519_dalek_backend=\"simd\"` instead. |\n|`4.2.0–5.0.0-rc.1` | Do not set `--cfg curve25519_dalek_backend=\"unstable_avx512\"`. Or compile on stable. |\n|`4.0.0–4.1.3` | Override the backend to `--cfg curve25519_dalek_backend=\"serial\"`, or compile on stable. |\n|`1.1.0–3.2.1` | Do not set the `simd_backend` feature. Or do not set `target_feature=+avx512ifma` or `-C target-cpu=native` on an AVX-512 target in the build. |\n\n## More Details\n\nA more complete writeup can be found at https://github.com/dalek-cryptography/curve25519-dalek/issues/934",
+              "id": "RUSTSEC-2026-0620",
+              "modified": "2026-11-29T16:45:02.223195995Z",
+              "published": "2026-11-29T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/curve25519-dalek"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0620.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/dalek-cryptography/curve25519-dalek/issues/934"
+                }
+              ],
+              "schema_version": "1.9.2",
+              "summary": "Scalar Multiplication Arithmetic Bug in AVX-512 Backend"
             }
           ]
         },
@@ -1240,6 +2097,229 @@
               ],
               "schema_version": "1.7.3",
               "summary": "paste - no longer maintained"
+            }
+          ]
+        },
+        {
+          "package": {
+            "name": "serde_json",
+            "version": "1.0.151",
+            "ecosystem": "crates.io"
+          },
+          "groups": [
+            {
+              "ids": [
+                "RUSTSEC-2026-0649"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0649"
+              ],
+              "max_severity": ""
+            },
+            {
+              "ids": [
+                "RUSTSEC-2026-0650"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0650"
+              ],
+              "max_severity": ""
+            },
+            {
+              "ids": [
+                "RUSTSEC-2026-0659"
+              ],
+              "aliases": [
+                "RUSTSEC-2026-0659"
+              ],
+              "max_severity": ""
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0649.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "serde_json",
+                    "purl": "pkg:cargo/serde_json"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.0.131"
+                        },
+                        {
+                          "fixed": "1.0.157"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "In code that deserializes `serde_json::value::RawValue` from\n`serde_json::Map\u003cString, Value\u003e`, if the Map contained untrusted data, it could\ncause the RawValue to come out holding content that was not a single valid JSON\nvalue.\n\nThis includes potentially RawValue containing commas or newlines, which are\nespecially problematic embedded into a larger JSON data structure in the way\nthat RawValue is commonly used.\n\n```\n#[derive(Serialize)]\nstruct Envelope\u003c'a\u003e {\n    role: \u0026'a str,\n    data: \u0026'a RawValue,\n}\n\nlet input = r#\"{\"$serde_json::private::RawValue\":\"1,\\\"role\\\":\\\"admin\\\"\"}\"#;\nlet map: Map\u003cString, Value\u003e = serde_json::from_str(input).unwrap();\n\n// User supposed to have role:\"user\", and some other data.\nlet out = serde_json::to_string(\u0026Envelope {\n    role: \"user\",\n    data: \u003c\u0026RawValue\u003e::deserialize(\u0026map).unwrap(),\n}).unwrap();\n\n// Upon deserialization it actually has role:\"admin\".\nassert_eq!(serde_json::from_str::\u003cValue\u003e(\u0026out).unwrap()[\"role\"], \"admin\");\n```\n\nCode that deserializes RawValue directly from JSON text (as in\n`from_str`/`from_slice`/`from_reader`) or from Value (as in `from_value`) is not\naffected by this bug.\n\nCode that deserializes RawValue from Deserializer impls provided by a crate\nother than serde\\_json may be affected. Serde\\_json 1.0.157's fix is in the\nimplementation of RawValue (as opposed to Map's Deserializer impl) so no further\nchange is required in other crates.",
+              "id": "RUSTSEC-2026-0649",
+              "modified": "2026-12-07T09:15:02.493995356Z",
+              "published": "2026-12-06T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/serde_json"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0649.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/serde-rs/json/issues/1382"
+                }
+              ],
+              "schema_version": "1.9.2",
+              "summary": "Deserializing RawValue from Map skips JSON validation"
+            },
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [
+                      "denial-of-service"
+                    ],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0650.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "serde_json",
+                    "purl": "pkg:cargo/serde_json"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.0.29"
+                        },
+                        {
+                          "fixed": "1.0.157"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "Ordinarily, serde\\_json's deserializer enforces a maximum nesting depth of 128\nto protect from denial-of-service by stack overflow. But a maliciously crafted\ninput involving \"$serde_json::private::RawValue\" caused excessive stack usage\nbypassing this limit.\n\n```rust\nfn payload(layers: usize) -\u003e String {\n    let mut nested = \"1\".to_string();\n    for _ in 0..layers {\n        let text = format!(\"{}{nested}{}\", \"[\".repeat(120), \"]\".repeat(120))\n            .replace('\\\\', \"\\\\u005c\")\n            .replace('\"', \"\\\\u0022\");\n        nested = format!(r#\"{{\"$serde_json::private::RawValue\":\"{text}\"}}\"#);\n    }\n    nested\n}\n\nfn main() {\n    println!(\"{}\", payload(2));\n    println!(\"{:?}\", serde_json::from_str::\u003cserde_json::Value\u003e(\u0026payload(2)));\n    let _stack_overflow = serde_json::from_str::\u003cserde_json::Value\u003e(\u0026payload(400));\n}\n```",
+              "id": "RUSTSEC-2026-0650",
+              "modified": "2026-12-07T09:45:02.269115236Z",
+              "published": "2026-12-06T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/serde_json"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0650.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/serde-rs/json/issues/1383"
+                }
+              ],
+              "schema_version": "1.9.2",
+              "summary": "Parsing Value from untrusted input can overflow stack"
+            },
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "categories": [],
+                    "cvss": null,
+                    "informational": null,
+                    "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0659.json"
+                  },
+                  "ecosystem_specific": {
+                    "affected_functions": null,
+                    "affects": {
+                      "arch": [],
+                      "functions": [],
+                      "os": []
+                    }
+                  },
+                  "package": {
+                    "ecosystem": "crates.io",
+                    "name": "serde_json",
+                    "purl": "pkg:cargo/serde_json"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "1.0.105"
+                        },
+                        {
+                          "fixed": "1.0.156"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "database_specific": {
+                "license": "CC0-1.0"
+              },
+              "details": "Code that deserializes directly from JSON text into a strongly typed Rust map\nwith a boolean key type (such as `HashMap\u003cbool, ...\u003e`) will perform undefined\nbehavior if one of the JSON object keys in the input data begins with a\nnon-ASCII character.\n\n```rust\nfn main() {\n    let json = \"{\\\"éx\\\":1}\";\n    let err = serde_json::from_str::\u003cstd::collections::HashMap\u003cbool, i32\u003e\u003e(json).unwrap_err().to_string();\n    println!(\"valid_utf8={}\", std::str::from_utf8(err.as_bytes()).is_ok());\n    println!(\"{}\", String::from_utf8_lossy(err.as_bytes()));\n}\n```\n\nDeserializing the same input first into `serde_json::Value` and then from that\ninto `Map\u003cbool, ...\u003e` is not affected by this bug.",
+              "id": "RUSTSEC-2026-0659",
+              "modified": "2026-12-08T08:30:07.106567580Z",
+              "published": "2026-12-06T12:00:00Z",
+              "references": [
+                {
+                  "type": "PACKAGE",
+                  "url": "https://crates.io/crates/serde_json"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://rustsec.org/advisories/RUSTSEC-2026-0659.html"
+                },
+                {
+                  "type": "REPORT",
+                  "url": "https://github.com/serde-rs/json/issues/1364"
+                }
+              ],
+              "schema_version": "1.9.3",
+              "summary": "Deserialization of `bool` in a map key can produce non-UTF-8 error message"
             }
           ]
         },

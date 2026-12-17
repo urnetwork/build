@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 SERVICES = ("config-updater", "grafana", "mmm", "lb", "taskworker", "api", "connect",
             "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge",
-            "mxedge-platform", "gossip", "alt", "proxy", "smtpedge")
+            "mxedge-platform", "gossip", "proxy", "smtpedge")
 # the fixture's services.yml signers, as warpctl ls config-services lists them, and the order the release checks them
 CONFIG_SERVICES = ("api", "connect", "dnssigner-edge-b", "dns", "dnssigner-edge-a")
 SIGNERS = ("dnssigner-edge-a", "dnssigner-edge-b")
@@ -98,7 +98,8 @@ class CanonicalPreflight(unittest.TestCase):
         self.bin.mkdir()
         self.server = self.root / "server"
         self.server.mkdir()
-        for name in ("release-preflight.zsh", "release-preflight.py", "deploy-rollout.zsh"):
+        # deploy-rollout.zsh sources epoch-freeze.zsh from beside itself
+        for name in ("release-preflight.zsh", "release-preflight.py", "deploy-rollout.zsh", "epoch-freeze.zsh"):
             shutil.copyfile(HERE / name, self.all / name)
         self.write(self.bin / "warpctl", f"#!{sys.executable}\n" + FAKE_PROVIDER, 0o755)
         self.native = self.bin / "bringyourctl"

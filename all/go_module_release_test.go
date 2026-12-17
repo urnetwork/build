@@ -3,6 +3,7 @@
 package allbuild
 
 import (
+	"archive/zip"
 	"errors"
 	"os"
 	"os/exec"
@@ -12,14 +13,19 @@ import (
 	"testing"
 )
 
+// A function of the release entrypoint: run.sh, or ip-databases.zsh, which
+// run.sh sources. Each name is defined exactly once across both.
 func runFunction(t *testing.T, name string) string {
 	t.Helper()
-	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	pattern := regexp.MustCompile(`(?ms)^` + regexp.QuoteMeta(name) + ` \(\) \{\n.*?^\}\n`)
-	matches := pattern.FindAllString(string(runData), -1)
+	matches := []string{}
+	for _, file := range []string{"run.sh", "ip-databases.zsh"} {
+		data, err := os.ReadFile(filepath.Join(rolloutRoot(t), file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches = append(matches, pattern.FindAllString(string(data), -1)...)
+	}
 	if len(matches) != 1 {
 		t.Fatalf("run.sh %s function count = %d, want 1", name, len(matches))
 	}
@@ -268,6 +274,182 @@ eval "$6"
 	}
 	if strings.Contains(string(goMod), "example.invalid/server") {
 		t.Fatalf("published SN module retained the server edge:\n%s", goMod)
+	}
+}
+
+// SN replaces modules with the server checkout's third_party copies (pgx,
+// go-redis) so that it compiles against server main. The release drops
+// SN's server edge, and the server's own fork, which runs after SN's, moves
+// third_party into server/vNNNN, so a replacement kept into ../server names a
+// directory that is gone when the SN commands are built. Run the production SN
+// drops and fork, then the production server fork, and build an SN command as
+// sn_cli_release does: the module SN took from the server checkout must come
+// from its upstream release, and replacements into other siblings must stay.
+func TestSNReleaseDropsReplacementsIntoServerCheckout(t *testing.T) {
+	outer := t.TempDir()
+	const upstreamModule = "example.invalid/upstreamfork"
+	const upstreamVersion = "v1.0.0"
+	upstreamGoMod := "module " + upstreamModule + "\n\ngo 1.26.7\n"
+
+	// A file proxy stands in for the module's upstream release.
+	proxyDir := filepath.Join(outer, "goproxy", upstreamModule, "@v")
+	files := map[string]string{
+		filepath.Join(proxyDir, "list"):                                  upstreamVersion + "\n",
+		filepath.Join(proxyDir, upstreamVersion+".info"):                 `{"Version":"` + upstreamVersion + `","Time":"2026-01-01T00:00:00Z"}` + "\n",
+		filepath.Join(proxyDir, upstreamVersion+".mod"):                  upstreamGoMod,
+		filepath.Join(outer, "server", "go.mod"):                         "module github.com/urnetwork/server\n\ngo 1.26.7\n",
+		filepath.Join(outer, "server", "server.go"):                      "package server\n",
+		filepath.Join(outer, "server", "third_party", "fork", "go.mod"):  upstreamGoMod,
+		filepath.Join(outer, "server", "third_party", "fork", "fork.go"): "package upstreamfork\n\nconst Source = \"server copy\"\n",
+		filepath.Join(outer, "connect", "sctp", "go.mod"):                "module example.invalid/sctp\n\ngo 1.26.7\n",
+		filepath.Join(outer, "connect", "sctp", "sctp.go"):               "package sctp\n\nconst Source = \"connect sibling\"\n",
+		filepath.Join(outer, "server-other", "go.mod"):                   "module example.invalid/serverother\n\ngo 1.26.7\n",
+		filepath.Join(outer, "server-other", "other.go"):                 "package serverother\n\nconst Source = \"other sibling\"\n",
+		filepath.Join(outer, "sn", "go.mod"): `module github.com/urfoundation/sn
+
+go 1.26.7
+
+require (
+	example.invalid/sctp v0.0.0
+	example.invalid/serverother v0.0.0
+	example.invalid/upstreamfork v1.0.0
+	github.com/urnetwork/server v0.0.0
+)
+
+replace example.invalid/sctp => ../connect/sctp
+
+replace github.com/urnetwork/server => ../server
+
+replace example.invalid/upstreamfork => ../server/third_party/fork
+
+replace example.invalid/serverother => ../server-other
+`,
+		filepath.Join(outer, "sn", "cli", "miner", "main.go"): `package main
+
+import (
+	"fmt"
+
+	"example.invalid/sctp"
+	"example.invalid/serverother"
+	"example.invalid/upstreamfork"
+)
+
+func main() {
+	fmt.Println(upstreamfork.Source + " | " + sctp.Source + " | " + serverother.Source)
+}
+`,
+	}
+	for name, contents := range files {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zipFile, err := os.Create(filepath.Join(proxyDir, upstreamVersion+".zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := zip.NewWriter(zipFile)
+	for _, entry := range []struct{ name, contents string }{
+		{"go.mod", upstreamGoMod},
+		{"fork.go", "package upstreamfork\n\nconst Source = \"upstream\"\n"},
+	} {
+		writer, err := archive.Create(upstreamModule + "@" + upstreamVersion + "/" + entry.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte(entry.contents)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	snEdit := componentRegion(t, "(cd $BUILD_HOME/sn &&\n    go_mod_edit_module", "error_trap 'sn edit'")
+	var drops []string
+	for _, match := range regexp.MustCompile(`(?m)^    (go_mod_drop_[a-z_]+ [^\n&]+) &&$`).FindAllStringSubmatch(snEdit, -1) {
+		drops = append(drops, match[1])
+	}
+	if len(drops) == 0 || drops[0] != "go_mod_drop_require github.com/urnetwork/server" {
+		t.Fatalf("SN release drops = %q, want the server edge first", drops)
+	}
+	snFork := regexp.MustCompile(`(?m)^    (go_mod_fork [^\n]+)\)$`).FindStringSubmatch(snEdit)
+	serverEdit := componentRegion(t, "(cd $BUILD_HOME/server &&\n    go_mod_edit_module", "error_trap 'server edit'")
+	serverFork := regexp.MustCompile(`(?m)^    (go_mod_fork [^\n]+)\)$`).FindStringSubmatch(serverEdit)
+	if len(snFork) != 2 || len(serverFork) != 2 {
+		t.Fatal("SN or server release module fork command is missing")
+	}
+
+	harness := `
+set -eu
+GO_MOD_VERSION=2026
+BUILD_SED=true
+eval "$1"
+cd "$2/sn"
+eval "$3"
+eval "$4"
+cd "$2/server"
+eval "$5"
+cd "$2/sn/v2026/cli/miner"
+go build -trimpath -o "$2/provider" .
+"$2/provider"
+`
+	command := exec.Command(
+		"zsh", "-c", harness, "sn-release-server-replace-test",
+		componentFunctions(t,
+			"go_mod_drop_require",
+			"go_mod_drop_replaces_into",
+			"go_mod_fork_rebase_local_replaces",
+			"go_mod_fork_prepare",
+			"go_mod_fork_tidy",
+			"go_mod_fork",
+		),
+		outer,
+		strings.Join(drops, "\n"),
+		snFork[1],
+		serverFork[1],
+	)
+	command.Env = append(os.Environ(),
+		"GOPROXY=file://"+filepath.ToSlash(filepath.Join(outer, "goproxy")),
+		"GOSUMDB=off",
+		"GOPRIVATE=",
+		"GONOPROXY=",
+		"GONOSUMDB=",
+		"GOWORK=off",
+		"GOTOOLCHAIN=local",
+		"GOFLAGS=-modcacherw",
+		"GOMODCACHE="+filepath.Join(outer, "modcache"),
+	)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("SN command does not build after the server's release fork: %v\n%s", err, output)
+	}
+	if got, want := strings.TrimSpace(string(output)), "upstream | connect sibling | other sibling"; !strings.HasSuffix(got, want) {
+		t.Fatalf("SN command output = %q, want it to end with %q", got, want)
+	}
+
+	goMod, err := os.ReadFile(filepath.Join(outer, "sn", "v2026", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, directive := range []string{
+		"replace example.invalid/sctp => ../../connect/sctp",
+		"replace example.invalid/serverother => ../../server-other",
+	} {
+		if !strings.Contains(string(goMod), directive) {
+			t.Errorf("published SN go.mod lacks %q:\n%s", directive, goMod)
+		}
+	}
+	for _, retired := range []string{"=> ../../server/", "=> ../../server\n", "github.com/urnetwork/server"} {
+		if strings.Contains(string(goMod), retired) {
+			t.Errorf("published SN go.mod keeps %q:\n%s", retired, goMod)
+		}
 	}
 }
 
@@ -524,6 +706,73 @@ func TestRunPublishesImmutableAcyclicGoModuleTags(t *testing.T) {
 	}
 }
 
+// The release versions URnetwork's Go modules in dependency order,
+// breadth-first from the leaves. A leaf is a module whose release edit
+// requires no URnetwork module: glog, quic-go, userwireguard and goidenticons.
+// Each is edited and tagged before connect, the first module edit that
+// requires another module, so the leaf layer is versioned before any module
+// above it.
+func TestRunTagsLeafModulesBeforeConnect(t *testing.T) {
+	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(runData)
+
+	type moduleEdit struct {
+		name       string
+		start, end int
+		leaf       bool
+	}
+	edits := []moduleEdit{}
+	for _, match := range regexp.MustCompile(`(?m)^\(cd \$BUILD_HOME/([a-z-]+) &&\n    go_mod_edit_module `).FindAllStringSubmatchIndex(source, -1) {
+		name := source[match[2]:match[3]]
+		terminal := "\nerror_trap '" + name + " edit'\n"
+		length := strings.Index(source[match[0]:], terminal)
+		if length < 0 {
+			t.Fatalf("%s release edit has no checked terminal stage", name)
+		}
+		edits = append(edits, moduleEdit{
+			name:  name,
+			start: match[0],
+			end:   match[0] + length + len(terminal),
+			leaf:  !strings.Contains(source[match[0]:match[0]+length], "go_mod_edit_require "),
+		})
+	}
+
+	leaves := []string{}
+	var firstRequiring *moduleEdit
+	for i := range edits {
+		if edits[i].leaf {
+			leaves = append(leaves, edits[i].name)
+		} else if firstRequiring == nil {
+			firstRequiring = &edits[i]
+		}
+	}
+	wantLeaves := []string{"glog", "quic-go", "userwireguard", "goidenticons"}
+	if strings.Join(leaves, " ") != strings.Join(wantLeaves, " ") {
+		t.Fatalf("leaf module edits = %v, want %v", leaves, wantLeaves)
+	}
+	if firstRequiring == nil || firstRequiring.name != "connect" {
+		t.Fatalf("connect must be the first module edit that requires another module: %+v", edits)
+	}
+	for _, edit := range edits {
+		if !edit.leaf {
+			continue
+		}
+		name := regexp.QuoteMeta(edit.name)
+		tag := regexp.MustCompile(`(?m)^\(cd \$BUILD_HOME/` + name + ` && ?\n    git_commit &&\n    git_tag\)\nerror_trap '` + name + ` push branch'$`)
+		tags := tag.FindAllStringIndex(source, -1)
+		if len(tags) != 1 {
+			t.Errorf("%s tag publication count = %d, want 1", edit.name, len(tags))
+			continue
+		}
+		if !(edit.end <= tags[0][0] && tags[0][1] < firstRequiring.start) {
+			t.Errorf("leaf module %s must be edited and tagged before connect's edit: edit=%d-%d tag=%d connect-edit=%d", edit.name, edit.start, edit.end, tags[0][0], firstRequiring.start)
+		}
+	}
+}
+
 // SDK commits its nested build-module locks after its root module tag has been
 // published. The release branch and tag deliberately have the same name, so
 // the production commit helper must push an explicit heads ref instead of an
@@ -615,5 +864,239 @@ git_tag
 	after := runGit(t, repository, "ls-remote", "--tags", "origin", tagRef, tagRef+"^{}")
 	if after != before {
 		t.Fatalf("published tag moved:\nbefore: %s\nafter:  %s", before, after)
+	}
+}
+
+// URnetwork's quic-go is a module of its own (github.com/urnetwork/quic-go)
+// that connect and the server import, so a release publishes it the way it
+// publishes glog: pulled, branched, renamed to its versioned path and tagged
+// before connect's edit resolves it, and required at that version, with no
+// replace, by every published module that requires glog. The build repository
+// carries it as a submodule beside glog.
+func TestRunReleasesQuicGoLikeGlog(t *testing.T) {
+	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(runData)
+	for _, want := range []string{
+		"(cd $BUILD_HOME && rm -rf quic-go)",
+		"(cd $BUILD_HOME/quic-go && git_main)",
+		"(cd $BUILD_HOME/quic-go && git checkout -b v${EXTERNAL_WARP_VERSION})",
+	} {
+		if strings.Count(source, want) != 1 {
+			t.Errorf("run.sh must run %q once", want)
+		}
+	}
+	edit := strings.Index(source, "(cd $BUILD_HOME/quic-go &&\n    go_mod_edit_module github.com/urnetwork/quic-go &&\n    go_edit_require_subpackages github.com/urnetwork/quic-go)\nerror_trap 'quic-go edit'")
+	tag := strings.Index(source, "(cd $BUILD_HOME/quic-go && \n    git_commit &&\n    git_tag)\nerror_trap 'quic-go push branch'")
+	glogTag := strings.Index(source, "error_trap 'glog push branch'")
+	connectEdit := strings.Index(source, "error_trap 'connect edit'")
+	if edit < 0 || tag < 0 || glogTag < 0 || connectEdit < 0 || !(glogTag < edit && edit < tag && tag < connectEdit) {
+		t.Fatalf("quic-go must be edited and tagged after glog and before connect's edit: glog-tag=%d edit=%d tag=%d connect-edit=%d", glogTag, edit, tag, connectEdit)
+	}
+
+	blocks := regexp.MustCompile(`(?ms)^\(cd \$BUILD_HOME/([a-z/-]+) &&\n(.*?)\nerror_trap '`).FindAllStringSubmatch(source, -1)
+	published := []string{}
+	for _, block := range blocks {
+		if !strings.Contains(block[2], "go_mod_edit_require github.com/urnetwork/glog &&") {
+			continue
+		}
+		published = append(published, block[1])
+		if !strings.Contains(block[2], "go_mod_edit_require github.com/urnetwork/quic-go &&") {
+			t.Errorf("%s requires the released glog but not the released quic-go", block[1])
+		}
+	}
+	wantPublished := []string{"connect", "proxy", "sdk/build", "sdk/cgo", "sdk/js", "sdk", "sn", "server", "openwrt"}
+	if strings.Join(published, " ") != strings.Join(wantPublished, " ") {
+		t.Errorf("published module edits = %v, want %v", published, wantPublished)
+	}
+
+	gitmodules, err := os.ReadFile(filepath.Join(rolloutRoot(t), "..", ".gitmodules"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gitmodules), "[submodule \"quic-go\"]\n\tpath = quic-go\n\turl = git@github.com:urnetwork/quic-go.git\n") {
+		t.Errorf("the build repository does not carry quic-go as a submodule:\n%s", gitmodules)
+	}
+}
+
+// The release's dependency vulnerability gate runs osv-scanner over each
+// checkout it names, reading every go.mod and lockfile under it. URnetwork's
+// quic-go is a checkout of its own, so the gate names it with warp, sdk and
+// server, and scans it after the release pulls it.
+func TestRunScansQuicGoForVulnerabilities(t *testing.T) {
+	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(runData)
+	loops := regexp.MustCompile(`(?m)^    for scan_dir in ([a-z -]+); do\n        scan_vulnerabilities "\$scan_dir"\n    done$`).FindAllStringSubmatchIndex(source, -1)
+	if len(loops) != 1 {
+		t.Fatalf("run.sh must run scan_vulnerabilities over one list of checkouts, found %d", len(loops))
+	}
+	list := source[loops[0][2]:loops[0][3]]
+	scanned := map[string]bool{}
+	for _, dir := range strings.Fields(list) {
+		scanned[dir] = true
+	}
+	for _, want := range []string{"warp", "sdk", "server", "quic-go"} {
+		if !scanned[want] {
+			t.Errorf("the vulnerability scan does not cover %s: it scans %q", want, list)
+		}
+	}
+	pull := strings.Index(source, "(cd $BUILD_HOME/quic-go && git_main)")
+	if pull < 0 || loops[0][0] < pull {
+		t.Errorf("the vulnerability scan must run after the release pulls quic-go: pull=%d scan=%d", pull, loops[0][0])
+	}
+}
+
+// buildSed is the GNU sed run.sh exports as BUILD_SED (gsed on macOS).
+func buildSed(t *testing.T) string {
+	t.Helper()
+	for _, name := range []string{"gsed", "sed"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		output, err := exec.Command(path, "--version").CombinedOutput()
+		if err == nil && strings.Contains(string(output), "GNU") {
+			return path
+		}
+	}
+	t.Skip("GNU sed (gsed) is not installed")
+	return ""
+}
+
+// Exercise the production quic-go edit on a toy of its layout: the release
+// renames the module in place to its versioned path and rewrites the root
+// and subpackage imports, and the tagged tree builds under that path.
+func TestQuicGoReleaseEditRenamesTheModuleInPlace(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":                        "module github.com/urnetwork/quic-go\n\ngo 1.26.7\n",
+		"quic.go":                       "package quic\n\nimport \"github.com/urnetwork/quic-go/internal/protocol\"\n\nconst Value = protocol.Value\n\n// Path is the module path debug.BuildInfo reports.\nconst Path = \"github.com/urnetwork/quic-go\"\n",
+		"internal/protocol/protocol.go": "package protocol\n\nconst Value = 1\n",
+		"http3/http3.go":                "package http3\n\nimport (\n\tquic \"github.com/urnetwork/quic-go\"\n\t\"github.com/urnetwork/quic-go/internal/protocol\"\n)\n\nconst Value = quic.Value + protocol.Value\n",
+	}
+	for name, contents := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quicEdit := componentRegion(t, "(cd $BUILD_HOME/quic-go &&\n    go_mod_edit_module", "error_trap 'quic-go edit'")
+	editCommand := regexp.MustCompile(`(?s)\(cd \$BUILD_HOME/quic-go &&\n(.*)\)\n$`).FindStringSubmatch(quicEdit)
+	if len(editCommand) != 2 {
+		t.Fatalf("quic-go release edit is missing:\n%s", quicEdit)
+	}
+	harness := `
+set -eu
+GO_MOD_SUFFIX=/v2026
+BUILD_SED="$1"
+eval "$2"
+eval "$3"
+eval "$4"
+eval "$5"
+eval "$6"
+`
+	command := exec.Command(
+		"zsh", "-c", harness, "quic-go-release-edit-test",
+		buildSed(t),
+		runFunction(t, "go_edit_require"),
+		runFunction(t, "go_edit_require_subpackages"),
+		runFunction(t, "go_mod_edit_module"),
+		"true",
+		editCommand[1],
+	)
+	command.Dir = root
+	command.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("quic-go release edit failed: %v\n%s", err, output)
+	}
+	for name, want := range map[string]string{
+		"go.mod":         "module github.com/urnetwork/quic-go/v2026\n",
+		"quic.go":        "import \"github.com/urnetwork/quic-go/v2026/internal/protocol\"",
+		"http3/http3.go": "quic \"github.com/urnetwork/quic-go/v2026\"\n\t\"github.com/urnetwork/quic-go/v2026/internal/protocol\"",
+	} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%s lacks %q after the release edit:\n%s", name, want, data)
+		}
+	}
+	quic, err := os.ReadFile(filepath.Join(root, "quic.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(quic), "const Path = \"github.com/urnetwork/quic-go/v2026\"") {
+		t.Errorf("the module path string was not versioned:\n%s", quic)
+	}
+	build := exec.Command("go", "vet", "./...")
+	build.Dir = root
+	build.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("the released quic-go tree does not build: %v\n%s", err, output)
+	}
+}
+
+// A published module that builds connect requires the released quic-go and
+// keeps no replace for it, so its consumers resolve the fork from the tag with
+// no replace of their own. Exercise the production require edit on a toy
+// connect that imports the fork and one of its subpackages.
+func TestReleaseRequireEditLeavesNoQuicGoReplace(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":     "module github.com/urnetwork/connect\n\ngo 1.26.7\n\nrequire github.com/urnetwork/quic-go v0.0.0\n\nreplace github.com/urnetwork/quic-go => ../quic-go\n",
+		"connect.go": "package connect\n\nimport (\n\tquic \"github.com/urnetwork/quic-go\"\n\t\"github.com/urnetwork/quic-go/http3\"\n)\n\nvar _ = quic.Value + http3.Value\n",
+	}
+	for name, contents := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	harness := `
+set -eu
+GO_MOD_SUFFIX=/v2026
+EXTERNAL_WARP_VERSION=2026.11.21-1104000000
+BUILD_SED="$1"
+eval "$2"
+eval "$3"
+eval "$4"
+eval "$5"
+go_mod_edit_require github.com/urnetwork/quic-go
+go_edit_require_subpackages github.com/urnetwork/quic-go
+`
+	command := exec.Command(
+		"zsh", "-c", harness, "quic-go-require-edit-test",
+		buildSed(t),
+		runFunction(t, "go_edit_require"),
+		runFunction(t, "go_edit_require_subpackages"),
+		runFunction(t, "go_mod_drop_require"),
+		runFunction(t, "go_mod_edit_require"),
+	)
+	command.Dir = root
+	command.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOFLAGS=")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("release require edit failed: %v\n%s", err, output)
+	}
+	goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(goMod), "replace") || strings.Contains(string(goMod), "github.com/urnetwork/quic-go v0.0.0") ||
+		!strings.Contains(string(goMod), "require github.com/urnetwork/quic-go/v2026 v2026.11.21-1104000000") {
+		t.Fatalf("released go.mod must require the tagged quic-go with no replace:\n%s", goMod)
+	}
+	connect, err := os.ReadFile(filepath.Join(root, "connect.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(connect), "quic \"github.com/urnetwork/quic-go/v2026\"\n\t\"github.com/urnetwork/quic-go/v2026/http3\"") {
+		t.Fatalf("released connect still imports the unversioned quic-go:\n%s", connect)
 	}
 }

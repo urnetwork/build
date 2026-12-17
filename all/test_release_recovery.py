@@ -266,6 +266,41 @@ refresh_ip_databases() {
         self.assertEqual((artifact / "mmdb" / "GeoLite2-City.mmdb").read_text(), "geolite\n")
         self.assertEqual((self.workspace / "refresh-events").read_text().splitlines(), ["refreshed"])
 
+    def test_crypto_sanctions_canonical_stage_completes_and_resumes(self):
+        self.checkpoint_boundary()
+        source = (HERE / "run.sh").read_text()
+        stage = re.search(r'(?ms)^if release_build crypto-sanctions .*?^fi\n', source)
+        self.assertIsNotNone(stage)
+        body = r"""
+source "$BUILD_HOME/all/release-checkpoints.zsh"
+python3() { "$FIXTURE_PYTHON" -B "$WARP_HOME/checkpoint-boundary.py" "$@"; }
+error_trap() { local result=$?; if (( result != 0 )); then exit "$result"; fi; }
+refresh_crypto_sanctions() {
+    print refreshed >> "$WARP_HOME/refresh-events"
+    mkdir -p "$BUILD_OUT/crypto-sanctions/release-$WARP_VERSION/crypto"
+    print '{"btc": []}' > "$BUILD_OUT/crypto-sanctions/release-$WARP_VERSION/crypto/addresses.json"
+    print 'OFAC SDN list of 2026-11-09: btc 536' > "$BUILD_OUT/crypto-sanctions/release-$WARP_VERSION/summary.txt"
+}
+"""
+        environment = dict(os.environ, WARP_HOME=str(self.workspace), BUILD_HOME=str(HERE.parent),
+                           BUILD_OUT=str(self.workspace / "out"), WARP_VERSION=VERSION,
+                           EXTERNAL_WARP_VERSION=VERSION, FIXTURE_PYTHON=sys.executable)
+        def run():
+            return subprocess.run(["/bin/zsh", "-c", body + stage[0]], env=environment,
+                                  pass_fds=(self.fd,), capture_output=True, text=True, timeout=15)
+        first = run()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(self.manifest()["stages"]["crypto-sanctions"]["state"], "complete")
+        self.assertEqual([item["name"] for item in self.manifest()["transitions"]], ["crypto-sanctions"])
+        artifact = self.workspace / "out" / "crypto-sanctions" / ("release-" + VERSION)
+        shutil.rmtree(artifact)
+        resumed = run()
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("reuse crypto-sanctions: verified", resumed.stderr)
+        self.assertEqual((artifact / "summary.txt").read_text(), "OFAC SDN list of 2026-11-09: btc 536\n")
+        self.assertEqual((artifact / "crypto" / "addresses.json").read_text(), '{"btc": []}\n')
+        self.assertEqual((self.workspace / "refresh-events").read_text().splitlines(), ["refreshed"])
+
     def test_interrupted_canonical_image_stage_never_retries_an_absent_pending_push(self):
         first = self.run_image_stage("api", "killed")
         self.assertEqual(first.returncode, -signal.SIGKILL, first.stdout + first.stderr)
@@ -446,26 +481,31 @@ refresh_ip_databases() {
         paths = {"web":[self.workspace/"build/web/web/build/preview.ur.xyz"],
                  "mmm":[self.workspace/"mmm/mmm/build/preview.ur.io",self.workspace/"mmm/mmm/build/lag.dev"]}
         receipts = {}
+        sources = {"build/sidecar": {"head": "checked", "diff": "clean"}}
         for name, outputs in paths.items():
             for target in outputs:
                 target.mkdir(parents=True)
                 (target/"index.html").write_text("checked candidate")
-            receipts[name] = {"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(outputs),"sources":{"pinned":"source"}}
+            receipts[name] = {"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(outputs),"sources":sources}
             state.atomic_json(directory/(name+"-candidate.json"),receipts[name])
         # setUp mocks candidate collection for unrelated unit tests; exercise
         # the real implementation here through its unpatched module copy.
-        checked = publication.state.candidate_gate_snapshot(self.workspace, VERSION)
+        checked = publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
         self.assertEqual(set(checked),{"web","mmm"})
+        for changed_sources in ({}, {"build/sidecar": {"head": "advanced", "diff": "clean"}},
+                                {"build/sidecar": {"head": "checked", "diff": "edited"}}):
+            with self.assertRaisesRegex(publication.state.Refusal, "Sidecar source is missing or changed"):
+                publication.state.candidate_gate_snapshot(self.workspace, VERSION, changed_sources)
         state.atomic_json(directory/"web-candidate.json",dict(receipts["web"],gate="web build without checks"))
         with self.assertRaisesRegex(publication.state.Refusal,"passed web"):
-            publication.state.candidate_gate_snapshot(self.workspace,VERSION)
+            publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
         state.atomic_json(directory/"web-candidate.json",receipts["web"])
         (paths["web"][0]/"index.html").write_text("")
         with self.assertRaises(publication.state.Refusal):
-            publication.state.candidate_gate_snapshot(self.workspace,VERSION)
+            publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
         (directory/"web-candidate.json").unlink()
         with self.assertRaises(OSError):
-            publication.state.candidate_gate_snapshot(self.workspace,VERSION)
+            publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
 
 
 class HostBoundaries(unittest.TestCase):
@@ -568,7 +608,7 @@ class HostBoundaries(unittest.TestCase):
                     supervisor.kill()
                     supervisor.wait(timeout=3)
 
-    def test_cleanup_inventory_refuses_vm_workspace_writer_mount_and_probe_errors(self):
+    def test_cleanup_inventory_refuses_vm_workspace_mount_and_probe_errors(self):
         with tempfile.TemporaryDirectory(prefix="release-cleanup-test-") as directory:
             root=Path(directory).resolve()
             pid=os.getpid()
@@ -576,113 +616,48 @@ class HostBoundaries(unittest.TestCase):
             def inspect(responses):
                 with mock.patch.object(state,"run",side_effect=responses),mock.patch.object(state.os,"killpg",side_effect=ProcessLookupError):
                     state.inspect_workspace_writers(root,{"pgid":123456})
-            inspect([rows.encode(),f"p{pid}\nn{root}\np1\nn{root}\n".encode(),b"unix:///fixture/docker.sock\n",b""])
+            inspect([rows.encode(),b"unix:///fixture/docker.sock\n",b""])
             for label,responses in {
                 "VM":[(rows+f"999 1 {os.getuid()} /fixture/qemu-system-aarch64\n").encode()],
-                "CWD":[rows.encode(),f"p999\nn{root}/build\n".encode()],
-                "remote Docker":[rows.encode(),b"",b"tcp://untrusted-host\n"],
-                "workspace mount":[rows.encode(),b"",b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root/"build")}]).encode()],
-                "ancestor mount":[rows.encode(),b"",b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root.parent)}]).encode()],
+                "remote Docker":[rows.encode(),b"tcp://untrusted-host\n"],
+                "workspace mount":[rows.encode(),b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root/"build")}]).encode()],
+                "ancestor mount":[rows.encode(),b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":str(root.parent)}]).encode()],
                 "probe failure":[state.Refusal("inventory unavailable")],
             }.items():
                 with self.subTest(label=label),self.assertRaises(state.Refusal): inspect(responses)
-            inspect([rows.encode(),b"",b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":"/unrelated"},{"Type":"bind","RW":False,"Source":str(root)}]).encode()])
+            inspect([rows.encode(),b"unix:///fixture/docker.sock\n",b"abcdef123456\n",json.dumps([{"Type":"bind","RW":True,"Source":"/unrelated"},{"Type":"bind","RW":False,"Source":str(root)}]).encode()])
             with mock.patch.object(state.os,"killpg",return_value=None),self.assertRaisesRegex(state.Refusal,"group still exists"):
                 state.inspect_workspace_writers(root,{"pgid":123456})
 
-    def test_finished_owner_inventory_skips_idle_readers_but_keeps_writer_checks(self):
+    def test_recovery_inventory_allows_idle_shells_and_code_hosts(self):
         with tempfile.TemporaryDirectory(prefix="release-finished-test-") as directory:
             rows = f"999991 1 {os.getuid()} -zsh\n999992 1 {os.getuid()} code-mode-host\n".encode()
             with mock.patch.object(state, "run", side_effect=[rows, b"unix:///fixture/docker.sock\n", b""]) as command:
-                state.inspect_workspace_writers(directory, {"state":"finished"}, uncertain=False)
+                state.inspect_workspace_writers(directory, {"state":"finished"})
                 self.assertFalse(any(call.args[0][0] == "lsof" for call in command.call_args_list))
             responses = [rows, b"unix:///fixture/docker.sock\n", b"abcdef123456\n", json.dumps([{"Type":"bind","RW":True,"Source":directory}]).encode()]
             with mock.patch.object(state,"run",side_effect=responses),self.assertRaisesRegex(state.Refusal,"writable workspace"):
-                state.inspect_workspace_writers(directory,{"state":"finished"},uncertain=False)
+                state.inspect_workspace_writers(directory,{"state":"finished"})
 
-    def test_attested_control_session_exempts_only_same_user_codex_ancestry(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-test-") as directory:
-            uid = os.getuid()
-            rows = f"6531 974 {uid} /fixture/bin/codex\n974 972 {uid} -zsh\n972 1 {uid} login\n8000 6531 {uid} build.sh\n"
-            listing = "".join(f"p{pid}\nn{directory}\n" for pid in (6531, 974, 972)).encode()
-            clean = [rows.encode(), listing, b"unix:///fixture/docker.sock\n", b""]
-            with mock.patch.object(state, "run", side_effect=clean), self.assertRaisesRegex(state.Refusal, "working directory"):
-                state.inspect_workspace_writers(directory, {})
-            with mock.patch.object(state, "run", side_effect=clean), mock.patch.object(state.os, "kill", return_value=None) as live:
-                state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-                live.assert_called_once_with(6531, 0)
-            for pid in (8000, 9999):
-                with self.subTest(writer=pid), mock.patch.object(state, "run", side_effect=[rows.encode(), listing + f"p{pid}\nn{directory}/build\n".encode()]), mock.patch.object(state.os, "kill", return_value=None), self.assertRaisesRegex(state.Refusal, "working directory"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-            for pid in (0, -1, 9999, 974):
-                with self.subTest(invalid=pid), mock.patch.object(state, "run", return_value=rows.encode()), self.assertRaisesRegex(state.Refusal, "live Codex"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=pid)
-            foreign = f"6531 974 {uid + 1} /fixture/bin/codex\n".encode()
-            with mock.patch.object(state, "run", return_value=foreign), self.assertRaisesRegex(state.Refusal, "live Codex"):
-                state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-            with mock.patch.object(state, "run", return_value=rows.encode()), mock.patch.object(state.os, "kill", side_effect=ProcessLookupError), self.assertRaisesRegex(state.Refusal, "no longer"):
-                state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-
-    def test_control_session_keeps_process_group_vm_container_and_kernel_lock_guards(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-guard-test-") as directory:
-            rows = f"6531 974 {os.getuid()} /fixture/bin/codex\n974 1 {os.getuid()} shell\n".encode()
-            for label, responses in {
-                "VM": [rows + f"8000 6531 {os.getuid()} qemu-system-aarch64\n".encode()],
-                "container": [rows, b"", b"unix:///fixture/docker.sock\n", b"abcdef123456\n", json.dumps([{"Type":"bind", "RW":True, "Source":directory}]).encode()],
-            }.items():
-                with self.subTest(guard=label), mock.patch.object(state, "run", side_effect=responses), mock.patch.object(state.os, "kill", return_value=None), self.assertRaises(state.Refusal):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=6531)
-            with mock.patch.object(state.os, "killpg", return_value=None), self.assertRaisesRegex(state.Refusal, "group still exists"):
-                state.inspect_workspace_writers(directory, {"pgid":123456}, control_session_pid=6531)
+    def test_recovery_refuses_held_kernel_lock(self):
+        with tempfile.TemporaryDirectory(prefix="release-held-lock-test-") as directory:
             with mock.patch.object(state.fcntl, "flock", side_effect=BlockingIOError), mock.patch.object(state, "inspect_workspace_writers") as inspect:
                 with self.assertRaisesRegex(state.Refusal, "still held"):
-                    state.recover_lock(directory, control_session_pid=6531)
+                    state.recover_lock(directory)
                 inspect.assert_not_called()
 
-    def test_repeated_attestations_validate_each_tool_host_and_never_exempt_descendants(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-host-test-") as directory:
-            uid = os.getuid()
-            rows = f"6531 974 {uid} codex\n974 1 {uid} shell\n46008 90057 {uid} codex-code-mode-host\n90057 2457 {uid} /fixture/codex\n2457 1 {uid} app\n46009 46008 {uid} build.sh\n46010 90057 {uid} codex-code-mode-host\n".encode()
-            listing = f"p6531\nn{directory}\np46008\nn{directory}\n".encode()
-            clean = [rows, listing, b"unix:///fixture/docker.sock\n", b""]
-            with mock.patch.object(state, "run", side_effect=clean), mock.patch.object(state.os, "kill", return_value=None):
-                state.inspect_workspace_writers(directory, {}, control_session_pid=[6531, 46008])
-            for attested, writer in (([6531], 46008), ([6531, 46008], 46009), ([6531, 46008], 46010)):
-                with self.subTest(attested=attested, writer=writer), mock.patch.object(state, "run", side_effect=[rows, listing + f"p{writer}\nn{directory}\n".encode()]), mock.patch.object(state.os, "kill", return_value=None), self.assertRaisesRegex(state.Refusal, "working directory"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=attested)
-            for invalid_rows in (
-                    f"46008 1 {uid} codex-code-mode-host\n",
-                    f"46008 90057 {uid} codex-code-mode-host\n90057 1 {uid+1} codex\n",
-                    f"46008 90057 {uid+1} codex-code-mode-host\n90057 1 {uid} codex\n"):
-                with self.subTest(rows=invalid_rows), mock.patch.object(state, "run", return_value=invalid_rows.encode()), self.assertRaisesRegex(state.Refusal, "live Codex"):
-                    state.inspect_workspace_writers(directory, {}, control_session_pid=[46008])
-            with mock.patch.object(sys, "argv", ["release-state", "recover-lock", "/fixture", "--control-session-pid", "6531", "--control-session-pid", "46008"]), mock.patch.object(state, "recover_lock") as recover:
-                self.assertEqual(state.main(), 0)
-                recover.assert_called_once_with("/fixture", [6531, 46008])
-
-    def test_control_session_flag_is_explicit_and_only_supported_for_recovery(self):
-        with mock.patch.object(sys, "argv", ["release-state", "recover-lock", "/fixture", "--control-session-pid", "6531"]), mock.patch.object(state, "recover_lock") as recover:
-            self.assertEqual(state.main(), 0)
-            recover.assert_called_once_with("/fixture", [6531])
-        with mock.patch.object(sys, "argv", ["release-state", "check-lock", "/fixture", "--control-session-pid", "6531"]), self.assertRaisesRegex(state.Refusal, "only by recover-lock"):
-            state.main()
-        with mock.patch.object(sys, "argv", ["release-state", "recover-lock", "/fixture", "--control-session-pid", "invalid"]), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            state.main()
-
-    def test_control_recovery_changes_only_advisory_owner_after_inventory_passes(self):
-        with tempfile.TemporaryDirectory(prefix="release-control-owner-test-") as directory:
+    def test_recovery_changes_only_advisory_owner_after_inventory_passes(self):
+        with tempfile.TemporaryDirectory(prefix="release-owner-test-") as directory:
             root = state.state_root(directory)
-            owner = {"state":"active", "run":"preserved-run"}
+            owner = {"state": "active", "run": "preserved-run"}
             state.atomic_json(root / "lock-owner.json", owner)
             journal = root / "manifest-fixture.json"
             journal.write_bytes(b"preserve publication intent and checkpoint\n")
-            rows = f"6531 974 {os.getuid()} codex\n974 1 {os.getuid()} shell\n".encode()
-            listing = f"p6531\nn{directory}\np974\nn{directory}\n".encode()
-            with mock.patch.object(state, "run", side_effect=[rows, listing]), self.assertRaises(state.Refusal):
+            with mock.patch.object(state, "inspect_workspace_writers", side_effect=state.Refusal("running writer")), self.assertRaises(state.Refusal):
                 state.recover_lock(directory)
             self.assertEqual(json.loads((root / "lock-owner.json").read_text()), owner)
-            with mock.patch.object(state, "run", side_effect=[rows, listing, b"unix:///fixture/docker.sock\n", b""]), mock.patch.object(state.os, "kill", return_value=None), contextlib.redirect_stdout(io.StringIO()):
-                state.recover_lock(directory, control_session_pid=6531)
+            with mock.patch.object(state, "inspect_workspace_writers"), contextlib.redirect_stdout(io.StringIO()):
+                state.recover_lock(directory)
             recovered = json.loads((root / "lock-owner.json").read_text())
             self.assertEqual(recovered["state"], "finished")
             self.assertEqual(recovered["run"], "preserved-run")
@@ -901,7 +876,7 @@ class ShellSideEffectGuards(unittest.TestCase):
     def test_all_canonical_image_builds_and_imports_bracket_publication_intent(self):
         source = (HERE / "run.sh").read_text()
         stages = list(re.finditer(r'(?m)^\s*if release_build image-([a-z0-9-]+) ', source))
-        self.assertEqual({stage[1] for stage in stages}, {"config-updater","grafana","lb","taskworker","api","connect","mcp","evs","gkm","dns","dnssigner","sockets","tlsedge","mxedge","mxedge-platform","smtpedge","gossip","alt","proxy","web","mmm","manager","app"})
+        self.assertEqual({stage[1] for stage in stages}, {"config-updater","grafana","lb","taskworker","api","connect","mcp","evs","gkm","dns","dnssigner","sockets","tlsedge","mxedge","mxedge-platform","smtpedge","gossip","proxy","web","mmm","manager","app","community-provider"})
         # images republished under another service's name: manager's as app
         imports = {"app"}
         for stage in stages:

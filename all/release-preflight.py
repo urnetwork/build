@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 SERVICES = (
     "config-updater", "grafana", "mmm", "lb", "taskworker", "api", "connect",
     "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge",
-    "mxedge-platform", "gossip", "alt", "proxy", "smtpedge",
+    "mxedge-platform", "gossip", "proxy", "smtpedge",
 )
 # Each edge host's dns signer, dnssigner-<host>, whose names only the env's
 # services.yml holds: one worker lists them through deploy-rollout.zsh's

@@ -11,6 +11,8 @@ import (
 	"testing"
 )
 
+const urioTestReleaseVersion = "2026.10.13-1071358670"
+
 // Representative outputs of ur.io/astro's required preflight generators. The
 // release must record these alongside the dates, including the docs/API mirrors,
 // examples and stats that were left unstaged in the failed 2026-10-13 release.
@@ -37,7 +39,8 @@ func urioGeneratedFiles() []string {
 		for _, name := range []string{
 			"docs-assets/diagram.svg", "docs-md/api.md", "docs-md/guide.md",
 			"blog-md/article.md", "fonts/subsets/Geist-Regular.base.woff2",
-			"about.md", "agents.md", "changelog.md", "install.md", "products.md",
+			"outages-md/example.md", "about.md", "agents.md", "buy-data.md",
+			"changelog.md", "index.md", "install.md", "outages.md", "products.md",
 			"llms.txt", "llms-full.txt", "openapi.yml",
 			"blog/rss.xml", "ar/blog/rss.xml", "de/blog/rss.xml",
 			"es/blog/rss.xml", "ru/blog/rss.xml", "zh/blog/rss.xml",
@@ -104,10 +107,11 @@ builder_message() { print -r -- "$1"; }
 eval "$1" || exit $?
 eval "$2" || exit $?
 print -r -- push-region-continued
-`, "urio-push-test", componentFunctions(t, "error_trap")+pushRetryFunction(t), region)
+`, "urio-push-test", componentFunctions(t, "error_trap"), region)
 	command.Env = environmentWith(
 		"WARP_HOME="+buildHome,
-		"EXTERNAL_WARP_VERSION=2026.10.13-1071358670",
+		"MMM_CANDIDATE_HEAD="+runGit(t, filepath.Join(buildHome, "mmm"), "rev-parse", "HEAD"),
+		"EXTERNAL_WARP_VERSION="+urioTestReleaseVersion,
 		"GIT_AUTHOR_NAME=Build Harness Test",
 		"GIT_AUTHOR_EMAIL=build-harness-test@example.invalid",
 		"GIT_COMMITTER_NAME=Build Harness Test",
@@ -142,12 +146,16 @@ func TestRunUrioGeneratedPushPreservesUnrelatedChanges(t *testing.T) {
 			beforeIndex := runGit(t, repository, "diff", "--cached", "--binary")
 			beforeWorktree := runGit(t, repository, "diff", "--binary")
 			output, err := runUrioPush(t, buildHome)
-			if mode == "unstaged" {
+			if mode != "staged" {
 				if err != nil || !strings.Contains(string(output), "push-region-continued") {
 					t.Fatalf("scoped push failed: %v\n%s", err, output)
 				}
-				if changed := runGit(t, remote, "diff", "--name-only", beforeRemote, "main"); changed != generated {
-					t.Fatalf("pushed paths = %q, want only %s", changed, generated)
+				if mode == "unstaged" {
+					if changed := runGit(t, remote, "diff", "--name-only", beforeRemote, "main"); changed != generated {
+						t.Fatalf("pushed paths = %q, want only %s", changed, generated)
+					}
+				} else if head := runGit(t, remote, "rev-parse", "main"); head != beforeRemote {
+					t.Fatalf("concurrent push was overwritten: %s -> %s", beforeRemote, head)
 				}
 			} else {
 				if err == nil || strings.Contains(string(output), "push-region-continued") || !strings.Contains(string(output), "ur.io content and page dates update push") {
@@ -156,15 +164,11 @@ func TestRunUrioGeneratedPushPreservesUnrelatedChanges(t *testing.T) {
 				if head := runGit(t, remote, "rev-parse", "main"); head != beforeRemote {
 					t.Fatalf("failed push changed remote main: %s -> %s", beforeRemote, head)
 				}
-				if mode == "staged" {
-					if head := runGit(t, repository, "rev-parse", "HEAD"); head != beforeHead {
-						t.Fatal("preexisting staged edit was committed")
-					}
-					if diff := runGit(t, repository, "diff", "--binary"); diff != beforeWorktree {
-						t.Fatal("preexisting staged edit changed worktree staging")
-					}
-				} else if !strings.Contains(string(output), "[rejected]") || !strings.Contains(string(output), "unstaged changes") {
-					t.Fatalf("dirty rebase did not remain fatal: %s", output)
+				if head := runGit(t, repository, "rev-parse", "HEAD"); head != beforeHead {
+					t.Fatal("preexisting staged edit was committed")
+				}
+				if diff := runGit(t, repository, "diff", "--binary"); diff != beforeWorktree {
+					t.Fatal("preexisting staged edit changed worktree staging")
 				}
 			}
 			if index := runGit(t, repository, "diff", "--cached", "--binary"); index != beforeIndex {
@@ -214,24 +218,89 @@ func TestRunUrioGeneratedPushHandlesNoopAndMirrorAdditionsAndRemovals(t *testing
 	if status := runGit(t, repository, "status", "--porcelain"); status != "" {
 		t.Fatalf("mirror changes were left behind: %s", status)
 	}
+	if branch := runGit(t, repository, "symbolic-ref", "--short", "HEAD"); branch != "main" {
+		t.Fatalf("successful publication left checkout on %s", branch)
+	}
+	if head := runGit(t, repository, "rev-parse", "HEAD"); head != runGit(t, remote, "rev-parse", "main") {
+		t.Fatal("successful publication did not keep local and remote main aligned")
+	}
 }
 
-func TestRunUrioGeneratedPushStopsOnRebaseConflict(t *testing.T) {
+func TestRunUrioGeneratedPushKeepsCandidateSourceOnConcurrentMainAdvance(t *testing.T) {
+	const generated = "ur.io/react/src/data/content-dates.js"
+	for _, remotePath := range []string{"ur.io/react/src/components/Footer.jsx", generated} {
+		t.Run(remotePath, func(t *testing.T) {
+			buildHome, repository, remote := urioPushFixture(t)
+			candidateHead := runGit(t, repository, "rev-parse", "HEAD")
+			writeUrioTestFile(t, repository, generated, "local generated dates\n")
+			concurrent := filepath.Join(t.TempDir(), "concurrent")
+			runGit(t, buildHome, "clone", "-b", "main", remote, concurrent)
+			remoteCommit := commitTestFile(t, concurrent, remotePath, "concurrent change\n", "concurrent MMM update")
+			runGit(t, concurrent, "push")
+			output, err := runUrioPush(t, buildHome)
+			if err != nil || !strings.Contains(string(output), "push-region-continued") || !strings.Contains(string(output), "mmm main advanced") {
+				t.Fatalf("concurrent MMM update prevented preparation: %v\n%s", err, output)
+			}
+			if head := runGit(t, remote, "rev-parse", "main"); head != remoteCommit {
+				t.Fatal("candidate overwrote remote main")
+			}
+			releaseBranch := "v" + urioTestReleaseVersion
+			if branch := runGit(t, repository, "symbolic-ref", "--short", "HEAD"); branch != releaseBranch {
+				t.Fatalf("candidate checkout is on %s, want %s", branch, releaseBranch)
+			}
+			releaseHead := runGit(t, repository, "rev-parse", "HEAD")
+			if parent := runGit(t, repository, "rev-parse", "HEAD^"); parent != candidateHead {
+				t.Fatalf("release parent is %s, want checked source %s", parent, candidateHead)
+			}
+			if changed := runGit(t, repository, "diff", "--name-only", candidateHead, releaseHead); changed != generated {
+				t.Fatalf("release changed paths = %q, want only %s", changed, generated)
+			}
+			if contents := runGit(t, repository, "show", releaseHead+":"+generated); contents != "local generated dates" {
+				t.Fatalf("candidate generated dates = %q", contents)
+			}
+			if status := runGit(t, repository, "status", "--porcelain"); status != "" {
+				t.Fatalf("generated outputs were left uncommitted: %s", status)
+			}
+			if head := runGit(t, repository, "rev-parse", "main"); head != candidateHead {
+				t.Fatal("local main diverged from its original commit")
+			}
+			runGit(t, repository, "checkout", "main")
+			runGit(t, repository, "pull", "--ff-only")
+			if head := runGit(t, repository, "rev-parse", "HEAD"); head != remoteCommit {
+				t.Fatal("next full release did not acquire the advanced main")
+			}
+			if head := runGit(t, repository, "rev-parse", releaseBranch); head != releaseHead {
+				t.Fatal("pulling main lost the checked release commit")
+			}
+		})
+	}
+}
+
+func TestRunUrioGeneratedPushRejectsOtherPushFailures(t *testing.T) {
+	const generated = "ur.io/react/src/data/content-dates.js"
 	buildHome, repository, remote := urioPushFixture(t)
-	generated := "ur.io/react/src/data/content-dates.js"
+	candidateHead := runGit(t, repository, "rev-parse", "HEAD")
 	writeUrioTestFile(t, repository, generated, "local generated dates\n")
-	concurrent := filepath.Join(t.TempDir(), "concurrent")
-	runGit(t, buildHome, "clone", "-b", "main", remote, concurrent)
-	remoteCommit := commitTestFile(t, concurrent, generated, "remote generated dates\n", "overlapping update")
-	runGit(t, concurrent, "push")
+	if err := os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	output, err := runUrioPush(t, buildHome)
-	if err == nil || strings.Contains(string(output), "push-region-continued") || !strings.Contains(string(output), "CONFLICT") {
-		t.Fatalf("overlapping generated changes did not stop the release: %v\n%s", err, output)
+	if err == nil || strings.Contains(string(output), "push-region-continued") || !strings.Contains(string(output), "A verified main advance is required") {
+		t.Fatalf("unrelated push rejection did not stop preparation: %v\n%s", err, output)
 	}
-	if head := runGit(t, remote, "rev-parse", "main"); head != remoteCommit {
-		t.Fatal("conflicted push overwrote remote main")
+	if branch := runGit(t, repository, "symbolic-ref", "--short", "HEAD"); branch != "main" {
+		t.Fatalf("failed preparation left checkout on %s", branch)
 	}
-	if unmerged := runGit(t, repository, "diff", "--name-only", "--diff-filter=U"); unmerged != generated {
-		t.Fatalf("expected preserved conflict in %s, got %q", generated, unmerged)
+	if head := runGit(t, repository, "rev-parse", "HEAD"); head != candidateHead {
+		t.Fatal("failed preparation changed local main")
+	}
+	if head := runGit(t, remote, "rev-parse", "main"); head != candidateHead {
+		t.Fatal("failed preparation changed remote main")
+	}
+	if status := runGit(t, repository, "status", "--porcelain"); status != "M "+generated {
+		t.Fatalf("generated output was not kept as an unstaged edit: %s", status)
+	}
+	if contents, err := os.ReadFile(filepath.Join(repository, generated)); err != nil || string(contents) != "local generated dates\n" {
+		t.Fatalf("generated output changed: %v, %q", err, contents)
 	}
 }

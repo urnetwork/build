@@ -27,8 +27,12 @@ umask 022
 #            subscriber operators). The refresh requires this readable catalog,
 #            pins fresh routing, RPKI, registry, cloud, VPN and label evidence,
 #            and publishes the augmented database.
-# (optional) ARIN_RELAY_GEOFEEDS=1 also pins the Apple Private Relay and
-#            Cloudflare egress geofeeds as reviewed VPN address lists
+# The all-release OFAC crypto-address refresh (refresh_crypto_sanctions) reads
+#            OFAC's public SDN list and needs no credentials. A failed download
+#            keeps the last committed list, and the release message says so.
+# (optional) BUILD_IP_DATABASES_ONLY=1 runs only the GeoLite2 and ARIN refresh
+#            after the source pulls, under its own version, and stops
+#            (ip-databases.zsh; the builder's daily network.ur.ipdb job).
 # (optional) ARIN_PREVIOUS_DATABASE_FILE names the arin.mmdb the ARIN canary
 #            compares the new build against, instead of the database the
 #            $BUILD_ENV config selects now. Set it to the last good database
@@ -43,10 +47,21 @@ umask 022
 #            pauses the ARIN refresh for this release while GeoLite2 still
 #            refreshes; the release message says so. Unset, the copy is not
 #            gated and the release message says so.
+# The supply gate (ip-databases.zsh, arin_supply_gate) holds a new ARIN
+#            database, publishing nothing and failing the build, when it adds
+#            more than 5% to the risky address space in force or takes more
+#            than 5% from the quality-verified space (arindbctl
+#            supply-change). (optional, one rerun) ARIN_SUPPLY_GATE_ACCEPT=
+#            <build epoch>:<percent>, as the held message suggests, ships it
+#            anyway while the database in force is the one built at <build
+#            epoch> and the change is at most <percent>; the release message
+#            records it.
 # (optional) SLACK_WEBHOOK
 # (optional) WARP_SKIP_DEPLOY set to skip deployment
-# (optional) BUILD_URIO_CHANGELOG=0 skips the local-Git release-body
-#            and store notes; unset or 1 generates them
+# (optional) BUILD_URIO_CHANGELOG=0 turns off the changelog generated from
+#            local Git: the release body and store notes are then the static
+#            changelog (the localizations release note) alone. Unset or 1
+#            generates it, below the static changelog
 # The ur.io changelog and desktop release metadata are committed inputs.
 # Refresh them separately from this build; no GitHub metadata API walk runs here.
 # (optional) SDK registry credentials: NPM_TOKEN (or existing npm login),
@@ -209,8 +224,8 @@ if (( ${#missing_build_tools[@]} )); then
     exit 1
 fi
 
-if [[ "$(go version)" != "go version go1.27.3 "* ]]; then
-    echo 'go 1.27.3 required' >&2
+if [[ "$(go version)" != "go version go1.27.5 "* ]]; then
+    echo 'go 1.27.5 required' >&2
     exit 1
 fi
 if [ "$NUGET_API_KEY" ] || [ "$BUILD_TEST" ]; then
@@ -271,6 +286,19 @@ require_build_artifacts () {
             return 1
         fi
     done
+}
+
+# Refuse the given artifacts when one Go program in them links a URnetwork
+# module at two major version paths, such as github.com/urnetwork/glog beside
+# github.com/urnetwork/glog/v2026. Each copy runs its package init, and the
+# second glog's flag registration panics as the library loads (2026.12.6
+# Android). Arguments are files or directories, and zips are read entry by
+# entry. all/golinkcheck reads the module info of executables, shared
+# libraries, c-archives and wasm, and fails an argument holding no Go program.
+# Each Go artifact is checked right after its stage, built or retained, before
+# anything uploads, publishes or packages it.
+go_link_check () {
+    GOWORK=off GOFLAGS= go -C "$BUILD_HOME/all" run ./golinkcheck "${@:a}"
 }
 
 # The "Developer ID Application" identity that signs the macOS direct-download
@@ -445,6 +473,111 @@ require_windows_artifacts () {
     done
 }
 
+# The Authenticode signature on the Windows installers, made with osslsigncode
+# on this host after the VM build and before release_complete, so the MSIs that
+# BUILDER-SHA256SUMS lists and the release carries are the signed ones. The
+# program files inside an MSI stay as the VM built them: signing those needs
+# the key inside the VM (windows/app/build.ps1 -SignThumbprint).
+#
+# Until a certificate is configured this says so and skips: the MSIs then ship
+# without an Authenticode signature, as before. Configured is one of
+#   PKCS#11 (a hardware token, or a signing service's PKCS#11 module):
+#     WINDOWS_CODESIGN_PKCS11_MODULE  the module's path
+#     WINDOWS_CODESIGN_PKCS11_KEY     the key's pkcs11: URI
+#     WINDOWS_CODESIGN_CERT           the certificate chain, PEM, leaf first
+#     WINDOWS_CODESIGN_PASSWORD_FILE  a file with the PIN, if the module wants one
+#   PKCS#12 (a key file; public CAs no longer issue these, so for tests):
+#     WINDOWS_CODESIGN_PKCS12         the .p12 or .pfx
+#     WINDOWS_CODESIGN_PASSWORD_FILE  a file with its password
+# and, for either, both of
+#     WINDOWS_CODESIGN_LEAF_SHA256    the signing certificate's SHA-256 (of its
+#                                     DER, 64 lowercase hex): every signature
+#                                     must verify as this certificate's
+#     WINDOWS_CODESIGN_TIMESTAMP_URL  the CA's RFC 3161 timestamp server(s),
+#                                     space-separated, tried in order
+# Optional: WINDOWS_CODESIGN_CA_FILE and WINDOWS_CODESIGN_TSA_CA_FILE, the roots
+# the signature and its timestamp verify with (default: osslsigncode's), and
+# OSSLSIGNCODE, the program (default: osslsigncode on PATH; brew install
+# osslsigncode). Once configured, a signature that cannot be made or verified
+# stops the build before anything is published.
+windows_codesign () {
+    local output_directory="$1" tool="${OSSLSIGNCODE:-osslsigncode}" msi signed url
+    local -a key_args timestamp_args verify_args msis
+    if [[ -z "${WINDOWS_CODESIGN_PKCS11_MODULE:-}${WINDOWS_CODESIGN_PKCS11_KEY:-}${WINDOWS_CODESIGN_PKCS12:-}" ]]; then
+        builder_message "windows code signing skipped: no certificate is configured (WINDOWS_CODESIGN_PKCS11_MODULE or WINDOWS_CODESIGN_PKCS12, see windows_codesign in all/run.sh); the MSIs ship without an Authenticode signature"
+        return 0
+    fi
+    if [[ -n "${WINDOWS_CODESIGN_PKCS12:-}" ]]; then
+        if [[ -n "${WINDOWS_CODESIGN_PKCS11_MODULE:-}${WINDOWS_CODESIGN_PKCS11_KEY:-}" ]]; then
+            builder_message "error: windows code signing: configure PKCS#11 or PKCS#12, not both"
+            return 2
+        fi
+        if [[ ! -r "$WINDOWS_CODESIGN_PKCS12" || ! -r "${WINDOWS_CODESIGN_PASSWORD_FILE:-}" ]]; then
+            builder_message "error: windows code signing: WINDOWS_CODESIGN_PKCS12 and WINDOWS_CODESIGN_PASSWORD_FILE must be readable files"
+            return 2
+        fi
+        key_args=(-pkcs12 "$WINDOWS_CODESIGN_PKCS12" -readpass "$WINDOWS_CODESIGN_PASSWORD_FILE")
+    else
+        if [[ ! -r "${WINDOWS_CODESIGN_PKCS11_MODULE:-}" || "${WINDOWS_CODESIGN_PKCS11_KEY:-}" != pkcs11:* || ! -r "${WINDOWS_CODESIGN_CERT:-}" ]]; then
+            builder_message "error: windows code signing: PKCS#11 needs WINDOWS_CODESIGN_PKCS11_MODULE (a readable module), WINDOWS_CODESIGN_PKCS11_KEY (a pkcs11: URI) and WINDOWS_CODESIGN_CERT (a readable PEM chain)"
+            return 2
+        fi
+        key_args=(-pkcs11module "$WINDOWS_CODESIGN_PKCS11_MODULE" -key "$WINDOWS_CODESIGN_PKCS11_KEY" -certs "$WINDOWS_CODESIGN_CERT")
+        if [[ -n "${WINDOWS_CODESIGN_PASSWORD_FILE:-}" ]]; then
+            key_args+=(-readpass "$WINDOWS_CODESIGN_PASSWORD_FILE")
+        fi
+    fi
+    if [[ ! "${WINDOWS_CODESIGN_LEAF_SHA256:-}" =~ '^[0-9a-f]{64}$' ]]; then
+        builder_message "error: windows code signing: WINDOWS_CODESIGN_LEAF_SHA256 must be the certificate's SHA-256, 64 lowercase hex"
+        return 2
+    fi
+    for url in ${=WINDOWS_CODESIGN_TIMESTAMP_URL:-}; do
+        if [[ "$url" != http://* && "$url" != https://* ]]; then
+            builder_message "error: windows code signing: $url is not an http(s) timestamp server"
+            return 2
+        fi
+        timestamp_args+=(-ts "$url")
+    done
+    if (( ${#timestamp_args} == 0 )); then
+        builder_message "error: windows code signing: WINDOWS_CODESIGN_TIMESTAMP_URL must name the CA's RFC 3161 timestamp server"
+        return 2
+    fi
+    if ! command -v "$tool" > /dev/null; then
+        builder_message "error: windows code signing: $tool is not installed (brew install osslsigncode)"
+        return 2
+    fi
+    verify_args=(-require-leaf-hash "sha256:$WINDOWS_CODESIGN_LEAF_SHA256" -ignore-cdp)
+    if [[ -n "${WINDOWS_CODESIGN_CA_FILE:-}" ]]; then verify_args+=(-CAfile "$WINDOWS_CODESIGN_CA_FILE"); fi
+    if [[ -n "${WINDOWS_CODESIGN_TSA_CA_FILE:-}" ]]; then verify_args+=(-TSA-CAfile "$WINDOWS_CODESIGN_TSA_CA_FILE"); fi
+    msis=("$output_directory"/*.msi(N))
+    if (( ${#msis} == 0 )); then
+        builder_message "error: windows code signing: no MSI in $output_directory"
+        return 2
+    fi
+    for msi in "${msis[@]}"; do
+        # signed beside it, then moved over it only once it verifies
+        signed="$msi.signing"
+        rm -f "$signed" "$signed.log"
+        if ! "$tool" sign "${key_args[@]}" -h sha256 -add-msi-dse -n URnetwork -i https://ur.io \
+                "${timestamp_args[@]}" -in "$msi" -out "$signed" > "$signed.log" 2>&1; then
+            builder_message "error: windows code signing: signing ${msi:t} failed: $(tail -n 3 "$signed.log")"
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        if ! "$tool" verify "${verify_args[@]}" -in "$signed" >> "$signed.log" 2>&1; then
+            builder_message "error: windows code signing: the signature on ${msi:t} does not verify as WINDOWS_CODESIGN_LEAF_SHA256's certificate: $(tail -n 3 "$signed.log")"
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        if ! mv -f "$signed" "$msi"; then
+            rm -f "$signed" "$signed.log"
+            return 1
+        fi
+        rm -f "$signed.log"
+        builder_message "windows code signing: signed and verified ${msi:t}"
+    done
+}
+
 # Every selected Linux role/architecture and the existing single Flatpak are required.
 require_linux_artifacts () {
     local output_directory="$1" version="$2" architecture package_arch role flatpak_arch
@@ -559,6 +692,7 @@ if [ ! "$STAGE_SECONDS" ]; then
     export STAGE_SECONDS=60
 fi
 source "$BUILD_HOME/all/release-checkpoints.zsh"
+source "$BUILD_HOME/all/ip-databases.zsh"
 error_trap 'load release checkpoints'
 source "$BUILD_HOME/all/release-preflight.zsh"
 error_trap 'load read-only deployment preflight'
@@ -639,6 +773,8 @@ if [[ -n "${BUILD_RESUME:-}" ]]; then
     export SDK_PACKAGE_VERSION="$EXTERNAL_WARP_VERSION"
     release_state validate
     error_trap 'validate immutable release before resume'
+    python3 -B "$BUILD_HOME/all/check-node-versions.py" "$BUILD_HOME" "$WARP_HOME/mmm"
+    error_trap 'component Node versions before resume'
     windows_stage_state=$(release_state stage-state windows)
     error_trap 'read verified Windows checkpoint state'
     if [[ "$windows_stage_state" != complete ]]; then
@@ -759,8 +895,8 @@ git_push_with_rebase_retry () {
 
 # Publish one generated config commit without incorporating remote changes into
 # the sealed checkout. A temporary index combines disjoint paths on the remote;
-# the two-parent commit retains both histories. Never merge a competing version
-# directory, rewrite main, or retry more than once.
+# the two-parent commit retains both histories. Fail on concurrent changes to
+# generated paths and never rewrite main or retry more than once.
 git_push_generated_paths () (
     local generated_head generated_base remote_head integration_tree integration_head
     local temporary_index_dir='' generated_path
@@ -786,12 +922,15 @@ git_push_generated_paths () (
         print -u2 -- 'Generated config paths changed remotely; publication requires manual reconciliation'
         return 1
     fi
-    temporary_index_dir=$(mktemp -d "${TMPDIR:-/tmp}/ip-config-index.XXXXXXXX") || return $?
+    temporary_index_dir=$(mktemp -d "${TMPDIR:-/tmp}/release-config-index.XXXXXXXX") || return $?
     trap 'rm -rf -- "$temporary_index_dir"' EXIT
-    GIT_INDEX_FILE="$temporary_index_dir/index" git read-tree -m "$generated_base" "$remote_head" "$generated_head" || return $?
+    # read-tree's default trivial merge leaves one-sided deletions unmerged,
+    # even when the other tree equals the base. Resolve those unchanged-side
+    # deletions; competing generated paths were rejected above.
+    GIT_INDEX_FILE="$temporary_index_dir/index" git read-tree -m --aggressive "$generated_base" "$remote_head" "$generated_head" || return $?
     integration_tree=$(GIT_INDEX_FILE="$temporary_index_dir/index" git write-tree) || return $?
     integration_head=$(git commit-tree "$integration_tree" -p "$remote_head" -p "$generated_head" \
-        -m 'Merge generated IP databases with concurrent config updates') || return $?
+        -m 'Merge generated release config with concurrent updates') || return $?
     git push origin "${integration_head}:refs/heads/main"
 )
 
@@ -855,11 +994,13 @@ if [ "$BUILD_RESET" ]; then
     (cd $BUILD_HOME && rm -rf web)
     (cd $BUILD_HOME && rm -rf warp)
     (cd $BUILD_HOME && rm -rf glog)
+    (cd $BUILD_HOME && rm -rf quic-go)
     (cd $BUILD_HOME && rm -rf proxy)
     (cd $BUILD_HOME && rm -rf userwireguard)
     (cd $BUILD_HOME && rm -rf goidenticons)
     (cd $BUILD_HOME && rm -rf extension)
     (cd $BUILD_HOME && rm -rf localizations)
+    (cd $BUILD_HOME && rm -rf openwrt)
     (cd $BUILD_HOME && 
         git stash -u && 
         git reset --hard && 
@@ -933,6 +1074,8 @@ error_trap 'pull apple'
 error_trap 'pull windows'
 (cd $BUILD_HOME/linux && git_main)
 error_trap 'pull linux'
+(cd $BUILD_HOME/openwrt && git_main)
+error_trap 'pull openwrt'
 (cd $BUILD_HOME/sn && git_main)
 error_trap 'pull sn'
 (cd $BUILD_HOME/server && git_main)
@@ -943,6 +1086,8 @@ error_trap 'pull web'
 error_trap 'pull warp'
 (cd $BUILD_HOME/glog && git_main master)
 error_trap 'pull glog'
+(cd $BUILD_HOME/quic-go && git_main)
+error_trap 'pull quic-go'
 (cd $BUILD_HOME/proxy && git_main)
 error_trap 'pull proxy'
 (cd $BUILD_HOME/userwireguard && git_main master)
@@ -955,6 +1100,24 @@ error_trap 'pull extension'
 error_trap 'pull localizations'
 (cd $WARP_HOME/mmm && git_main)
 error_trap 'pull mmm'
+
+# The scheduled IP-database-only run (ip-databases.zsh) stops here, with every
+# checkout on main and before any version, draft or checkpoint journal.
+if [[ "${BUILD_IP_DATABASES_ONLY:-}" = 1 ]]; then
+    ip_databases_only
+    error_trap 'IP-database-only refresh'
+    exit 0
+fi
+
+# Read pins from the selected component recipes, including the manager service,
+# before generators, candidates, version allocation or any image publication.
+python3 -B "$BUILD_HOME/all/check-node-versions.py" "$BUILD_HOME" "$WARP_HOME/mmm"
+error_trap 'component Node versions before preparation'
+
+# Warm the byte-verified package cache before long artifact builds. Each image
+# stages and rechecks these same locked bytes again before invoking BuildKit.
+python3 -B "$BUILD_HOME/server/cli/prepare-runtime-packages.py" --all
+error_trap 'locked service runtime payloads before preparation'
 
 # Check the provisioning receipt against the freshly selected SDK/toolchain
 # contract before generators, candidate builds, version allocation or uploads.
@@ -1058,6 +1221,25 @@ builder_message "scanning app localizations and ur's strings for staging-only id
 release_disclosure_scan
 error_trap 'release disclosure scan of app localizations and ur'
 
+# Render every onboarding template/locale against this run's selected store
+# before allocating a version or making production changes. The later Brevo
+# export uses the same root; a stale standalone store must not be selected.
+(cd "$WARP_HOME/mmm/onboarding" &&
+    npm ci --silent &&
+    URNETWORK_ROOT="$BUILD_HOME" node build.mjs check)
+error_trap 'onboarding email templates before release preparation'
+if [ -f "$WARP_HOME/config/main/reengagement.yml" ]; then
+    (cd "$WARP_HOME/mmm/reengagement" && URNETWORK_ROOT="$BUILD_HOME" node build.mjs check)
+    error_trap 're-engagement email templates before release preparation'
+fi
+python3 -B "$BUILD_HOME/all/release-state.py" check-brevo-contract "$WARP_HOME"
+error_trap 'Brevo generator state contracts before release preparation'
+
+# These dependency-free Linux regressions must fail before allocating a release
+# or publishing expensive SDK/desktop artifacts, even when BUILD_TEST is empty.
+python3 -B "$BUILD_HOME/linux/app/tests/Preflight.py"
+error_trap 'linux auth/session and UI preflight'
+
 # Gradle and deployment guard planning both need the freshly selected Warpctl.
 # Compile this before candidate sites so existing infrastructure blockers fail
 # before the expensive work. No release version is allocated by this check.
@@ -1091,6 +1273,8 @@ error_trap 'web build checks'
 WEB_CANDIDATE_RECEIPT=$(python3 "$BUILD_HOME/all/release-state.py" candidate "$WARP_HOME" web "$BUILD_HOME/web/web/build/preview.ur.xyz")
 error_trap 'retain web candidate gate evidence'
 builder_message "checking mmm builds after localization updates"
+MMM_CANDIDATE_HEAD=$(git -C "$WARP_HOME/mmm" rev-parse HEAD)
+error_trap 'select mmm candidate source'
 (cd "$WARP_HOME/mmm/mmm" && URNETWORK_ROOT="$BUILD_HOME" make check)
 error_trap 'mmm build checks'
 MMM_CANDIDATE_RECEIPT=$(python3 "$BUILD_HOME/all/release-state.py" candidate "$WARP_HOME" mmm "$WARP_HOME/mmm/mmm/build/preview.ur.io" "$WARP_HOME/mmm/mmm/build/lag.dev")
@@ -1199,7 +1383,10 @@ if [ ! "$BUILD_SKIP_VULN_SCAN" ]; then
         error_trap 'install osv-scanner'
         export PATH="$(go env GOPATH)/bin:$PATH"
     fi
-    for scan_dir in warp sdk server operator-core sidecar; do
+    # osv-scanner reads every go.mod and lockfile under each checkout named
+    # here. URnetwork's quic-go is a checkout of its own: its go.mod is no
+    # longer inside the server's tree.
+    for scan_dir in warp sdk server quic-go operator-core sidecar; do
         scan_vulnerabilities "$scan_dir"
     done
     builder_message "dependency vulnerability scan passed."
@@ -1363,12 +1550,18 @@ fi
 
 # Push the content and page dates together with the site outputs regenerated
 # by ur.io/astro's preflight: docs/API and their public mirrors, examples, stats,
-# legal/pricing, app locales, agent/feed files and image/font derivatives. Leaving
-# any of these dirty prevents the bounded rebase retry after a concurrent push.
+# legal/pricing, app locales, agent/feed files and image/font derivatives.
 # Keep this scope explicit: source files (including the separately maintained
 # changelog and desktop release metadata) and original media are not outputs.
 # A preexisting staged edit belongs to its author, not this generated commit.
-(cd $WARP_HOME/mmm &&
+# The image rebuild uses the candidate's checked source. A rebase here could
+# silently adopt unchecked sources or invalidate the generated outputs.
+# Commit off main so a concurrent push leaves main ready to pull next time.
+(cd "$WARP_HOME/mmm" &&
+    if [[ "$(git rev-parse HEAD)" != "$MMM_CANDIDATE_HEAD" ]]; then
+        builder_message 'mmm changed after the candidate build. Start a fresh release to check the latest mmm sources.'
+        exit 1
+    fi &&
     if ! git diff --cached --quiet; then
         builder_message 'error: mmm has preexisting staged changes; preserve them before the generated site commit'
         exit 1
@@ -1390,14 +1583,34 @@ fi
         ur.io/react/src/data/pricing.js \
         ur.io/react/src/i18n/app \
         ur.io/react/src/styles/fonts.generated.css \
-        ur.io/{react,astro}/public/{docs-assets,docs-md,blog-md,fonts/subsets} \
-        ur.io/{react,astro}/public/{about,agents,changelog,install,products}.md \
+        ur.io/{react,astro}/public/{docs-assets,docs-md,blog-md,fonts/subsets,outages-md} \
+        ur.io/{react,astro}/public/{about,agents,buy-data,changelog,index,install,outages,products}.md \
         ur.io/{react,astro}/public/{llms.txt,llms-full.txt,openapi.yml} \
         ur.io/{react,astro}/public/{blog,ar/blog,de/blog,es/blog,ru/blog,zh/blog}/rss.xml \
         ur.io/{react,astro}/public/images/home-hero-{768,1024,1440,2048}.webp &&
     if ! git diff --cached --quiet; then
-        git commit -m "${EXTERNAL_WARP_VERSION} ur.io content and page dates update" &&
-        git_push_with_rebase_retry
+        git checkout --quiet --detach "$MMM_CANDIDATE_HEAD" || exit $?
+        git commit -m "${EXTERNAL_WARP_VERSION} ur.io content and page dates update" || exit $?
+        if git push origin HEAD:refs/heads/main; then
+            git update-ref refs/heads/main HEAD "$MMM_CANDIDATE_HEAD" &&
+                git checkout --quiet main
+        else
+            push_result=$?
+            if git fetch --no-tags --no-recurse-submodules origin refs/heads/main &&
+                remote_main=$(git rev-parse --verify FETCH_HEAD) &&
+                [[ "$remote_main" != "$MMM_CANDIDATE_HEAD" ]] &&
+                git merge-base --is-ancestor "$MMM_CANDIDATE_HEAD" "$remote_main"; then
+                # Seal the checked source and its generated outputs together.
+                git checkout --quiet -b "v${EXTERNAL_WARP_VERSION}" || exit $?
+                builder_message "mmm main advanced. Continuing with the checked MMM commit on local v${EXTERNAL_WARP_VERSION}."
+            else
+                # Keep the generated files as unstaged edits for the next run.
+                git reset --mixed --quiet "$MMM_CANDIDATE_HEAD" &&
+                    git checkout --quiet main || exit $?
+                builder_message 'mmm generated-site push failed. A verified main advance is required to continue.'
+                exit "$push_result"
+            fi
+        fi
     fi)
 error_trap 'ur.io content and page dates update push'
 
@@ -1408,15 +1621,21 @@ error_trap 'ur.io content and page dates update push'
 # these are app repos, and `git add .` here would sweep any unrelated working-tree
 # change into the release commit. Guarding on the *staged* diff also means a build
 # where nothing changed pushes nothing.
+# android's res/xml/locales_config.xml lists the languages of those catalogs
+# (the per-app language settings, Android 13 and later), and apple's
+# <language>.lproj/AppShortcuts.strings hold the App Shortcuts phrases: the
+# generator writes both, and one it creates or changes and nobody stages leaves
+# the checkout dirty, which the next release's pull refuses. ls-files names
+# only the ones that are new or changed, so neither add can match nothing.
 (cd $BUILD_HOME/android &&
-    git add 'app/app/src/main/res/values*/strings.xml' &&
+    git add 'app/app/src/main/res/values*/strings.xml' $(git ls-files --others --modified --exclude-standard -- app/app/src/main/res/xml/locales_config.xml) &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
         git_push_with_rebase_retry
     fi)
 error_trap 'android localizations push'
 (cd $BUILD_HOME/apple &&
-    git add app/network/Shared/Resources/Localizable.xcstrings &&
+    git add app/network/Shared/Resources/Localizable.xcstrings $(git ls-files --others --modified --exclude-standard -- 'app/network/Shared/Resources/*.lproj/AppShortcuts.strings') &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
         git_push_with_rebase_retry
@@ -1454,6 +1673,8 @@ error_trap 'apple prepare version branch'
 error_trap 'windows prepare version branch'
 (cd $BUILD_HOME/linux && git checkout -b v${EXTERNAL_WARP_VERSION})
 error_trap 'linux prepare version branch'
+(cd $BUILD_HOME/openwrt && git checkout -b v${EXTERNAL_WARP_VERSION})
+error_trap 'openwrt prepare version branch'
 (cd $BUILD_HOME/sn && git checkout -b v${EXTERNAL_WARP_VERSION})
 error_trap 'sn prepare version branch'
 (cd $BUILD_HOME/server && git checkout -b v${EXTERNAL_WARP_VERSION})
@@ -1464,6 +1685,8 @@ error_trap 'web prepare branch'
 error_trap 'warp prepare branch'
 (cd $BUILD_HOME/glog && git checkout -b v${EXTERNAL_WARP_VERSION})
 error_trap 'glog prepare branch'
+(cd $BUILD_HOME/quic-go && git checkout -b v${EXTERNAL_WARP_VERSION})
+error_trap 'quic-go prepare branch'
 (cd $BUILD_HOME/proxy && git checkout -b v${EXTERNAL_WARP_VERSION})
 error_trap 'proxy prepare branch'
 (cd $BUILD_HOME/userwireguard && git checkout -b v${EXTERNAL_WARP_VERSION})
@@ -1510,14 +1733,22 @@ error_trap 'android edit settings'
 # truncates. The generator packs whole bullets inside that budget; nothing here
 # can produce a half-sentence.
 #
-# pending.txt keeps its job. If somebody wrote a headline for this release it goes
-# above the generated bullets (--lede); if it still holds the shipped placeholder
-# text the generator ignores it and says so on stderr.
+# THE STATIC CHANGELOG ALWAYS COMES FIRST. It is the release note every app
+# bundles (localizations release-notes/latest.yaml, the text tapping the version
+# in Account opens), rendered as plain text by `node gen/release-notes.mjs
+# --text`: its intro, then its sections' headings over "- " bullets. It prefaces
+# every note this block writes -- each storefront's note, the short view and the
+# full changelog -- and the changelog generated from the commits follows it,
+# inside whatever budget the static changelog leaves. With the generated
+# changelog turned off (BUILD_URIO_CHANGELOG=0) the static changelog is the whole
+# of every note: changelog.py --static-only writes the same files, in the same
+# formats and limits, without reading any Git history. Only when it is off AND
+# the release note has no text is nothing written. (pending.txt, the old
+# human-written headline, is retired: one note, written once, in one place.)
 #
-# When enabled, the attempted generator and its requested release inputs are
-# required. Failed generation must not silently substitute pending.txt or earlier
-# generated notes. BUILD_URIO_CHANGELOG=0 skips this generator only; the ur.io
-# website consumes separately maintained metadata. This generator uses local Git
+# Every attempted render and its requested release inputs are required. Failed
+# generation must not silently substitute earlier generated notes. The ur.io
+# website consumes separately maintained metadata. The generator uses local Git
 # and has a hard zero-request API budget, independent of the exported token.
 #
 # THE ABI-SPLIT FILENAMES are the other half of this, and they are why F-Droid
@@ -1537,6 +1768,7 @@ error_trap 'android edit settings'
 # note instead of a blank one.
 FDROID_VERSION_CODE_OFFSETS="${FDROID_VERSION_CODE_OFFSETS:-0 2 3}"
 BUILD_CHANGELOG_STORE="${TMPDIR:-/tmp}/urnetwork-changelog-${EXTERNAL_WARP_VERSION}.txt"
+BUILD_CHANGELOG_STATIC="${TMPDIR:-/tmp}/urnetwork-changelog-static-${EXTERNAL_WARP_VERSION}.txt"
 # exported: github_finalize_release() below reads it, long after this block
 export BUILD_CHANGELOG_FULL="${TMPDIR:-/tmp}/urnetwork-changelog-${EXTERNAL_WARP_VERSION}.md"
 # IN THE REPO, not in TMPDIR, unlike the two above. The android note has a home
@@ -1552,12 +1784,18 @@ export BUILD_CHANGELOG_FULL="${TMPDIR:-/tmp}/urnetwork-changelog-${EXTERNAL_WARP
 # github_finalize_release() links the _Full.md and inlines the _Simple.txt.
 export BUILD_NOTES_DIR="$BUILD_HOME/changelogs"
 export BUILD_NOTES_PREFIX="$WARP_VERSION_CODE"
-rm -f "$BUILD_CHANGELOG_STORE" "$BUILD_CHANGELOG_FULL"
+rm -f "$BUILD_CHANGELOG_STORE" "$BUILD_CHANGELOG_FULL" "$BUILD_CHANGELOG_STATIC"
 error_trap 'clear generated changelog outputs'
 for note_output in Full.md Simple.txt Android.txt Apple.txt Windows.txt Linux.xml; do
     rm -f "$BUILD_NOTES_DIR/${BUILD_NOTES_PREFIX}_$note_output"
     error_trap 'clear generated release note'
 done
+# The localizations checkout is on the main this release pins, and its codegen
+# above already validated the note, so a failure here is a real one.
+builder_message "rendering the static changelog from the localizations release note"
+(cd "$BUILD_HOME/localizations" && node gen/release-notes.mjs --text) > "$BUILD_CHANGELOG_STATIC"
+error_trap 'render the static changelog'
+changelog_mode=
 if [ "${BUILD_URIO_CHANGELOG:-1}" = 1 ]; then
     builder_message "generating the changelog for \`${EXTERNAL_WARP_VERSION}\`"
     python3 "$BUILD_HOME/all/changelog.py" \
@@ -1565,12 +1803,29 @@ if [ "${BUILD_URIO_CHANGELOG:-1}" = 1 ]; then
         --api-limit 0 \
         --to worktree \
         --to-label "v${EXTERNAL_WARP_VERSION}" \
-        --lede "$BUILD_HOME/metadata/en-US/changelogs/pending.txt" \
+        --static "$BUILD_CHANGELOG_STATIC" \
         --store-out "$BUILD_CHANGELOG_STORE" \
         --notes-dir "$BUILD_NOTES_DIR" \
         --notes-prefix "$BUILD_NOTES_PREFIX" \
         --full-out "$BUILD_CHANGELOG_FULL"
     error_trap 'generate changelog'
+    changelog_mode=generated
+elif [ -s "$BUILD_CHANGELOG_STATIC" ]; then
+    builder_message "the generated changelog is off (BUILD_URIO_CHANGELOG disabled): the release notes are the static changelog alone"
+    python3 "$BUILD_HOME/all/changelog.py" \
+        --static-only \
+        --to-label "v${EXTERNAL_WARP_VERSION}" \
+        --static "$BUILD_CHANGELOG_STATIC" \
+        --store-out "$BUILD_CHANGELOG_STORE" \
+        --notes-dir "$BUILD_NOTES_DIR" \
+        --notes-prefix "$BUILD_NOTES_PREFIX" \
+        --full-out "$BUILD_CHANGELOG_FULL"
+    error_trap 'write the static changelog notes'
+    changelog_mode=static
+else
+    builder_message "skipping release-body/store changelog generation (BUILD_URIO_CHANGELOG disabled, and the release note has no text)"
+fi
+if [ "$changelog_mode" ]; then
     require_build_artifacts "$BUILD_CHANGELOG_STORE" "$BUILD_CHANGELOG_FULL" \
         "$BUILD_NOTES_DIR/${BUILD_NOTES_PREFIX}_Full.md" \
         "$BUILD_NOTES_DIR/${BUILD_NOTES_PREFIX}_Simple.txt" \
@@ -1579,10 +1834,8 @@ if [ "${BUILD_URIO_CHANGELOG:-1}" = 1 ]; then
         "$BUILD_NOTES_DIR/${BUILD_NOTES_PREFIX}_Windows.txt" \
         "$BUILD_NOTES_DIR/${BUILD_NOTES_PREFIX}_Linux.xml"
     error_trap 'generated changelog artifacts'
-else
-    builder_message "skipping release-body/store changelog generation (BUILD_URIO_CHANGELOG disabled)"
 fi
-if [ "${BUILD_URIO_CHANGELOG:-1}" = 1 ] && [ -s "$BUILD_CHANGELOG_STORE" ]; then
+if [ "$changelog_mode" ] && [ -s "$BUILD_CHANGELOG_STORE" ]; then
     # ${=...} so zsh word-splits the offset list; zsh does not split on
     # whitespace by default the way bash does.
     for changelog_offset in ${=FDROID_VERSION_CODE_OFFSETS}; do
@@ -1631,7 +1884,7 @@ fi
 #
 # The required generated notes were verified above. Stage each opted-in copy
 # with a checked status rather than reporting a failed copy as success.
-if [ "${BUILD_URIO_CHANGELOG:-1}" = 1 ] && [ -d "$BUILD_NOTES_DIR" ]; then
+if [ "$changelog_mode" ] && [ -d "$BUILD_NOTES_DIR" ]; then
     for store_note in \
         "Android.txt:Play Console -> release notes (pasted by hand), 500 chars. The unattended F-Droid copy is under metadata/en-US/changelogs/" \
         "Apple.txt:App Store Connect -> What's New in This Version (iOS and macOS), 4000 chars" \
@@ -1695,17 +1948,57 @@ go_mod_edit_gvisor () {
     go mod edit -replace="gvisor.dev/gvisor=github.com/urnetwork/gvisor@$GVISOR_GO_VERSION"
 }
 
+# The nginx front ends share the selected Warp, including the replacements
+# needed by its Connect log scrubber. Go ignores replacements in dependencies.
+nginx_release_workspace () {
+    local dir
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/urnetwork-nginx-gowork.XXXXXX") || return $?
+    (cd "$dir" &&
+        GOWORK=off go work init "$BUILD_HOME/web" "$WARP_HOME/mmm/mmm" &&
+        go work edit \
+            "-replace=github.com/urnetwork/warp=$BUILD_HOME/warp" \
+            "-replace=github.com/pion/sctp=$BUILD_HOME/connect/sctp" \
+            "-replace=gvisor.dev/gvisor=$BUILD_HOME/gvisor" go.work) || return $?
+    print -r -- "$dir/go.work"
+}
+
 go_mod_drop_require () {
     go mod edit -dropreplace=$1 &&
     go mod edit -droprequire=$1
 }
 
+# Drop each directory replacement whose target is the given sibling checkout or
+# lies inside it, such as SN's ../server/third_party/pgx. A module that
+# drops its requirement on a sibling released after it drops these too: that
+# sibling's own fork later moves its trees into vNNNN, so a kept target would
+# be gone by the time this module's commands are built.
+go_mod_drop_replaces_into () {
+    local root="${1%/}"
+    local replaced old_module
+    replaced=$(go mod edit -json | jq -r --arg root "$root" '
+        .Replace[]?
+        | select(.New.Version == null)
+        | select(.New.Path == $root or (.New.Path | startswith($root + "/")))
+        | .Old.Path + (if .Old.Version == null then "" else "@" + .Old.Version end)
+    ') || return $?
+    for old_module in ${(f)replaced}; do
+        go mod edit "-dropreplace=$old_module" || return $?
+    done
+}
+
+# Rewrite the quoted import paths of module $1 to its versioned path, in Go
+# source and in Makefiles (gomobile bind's package arguments). Go source kept
+# under a second extension, *.go.*, is Go source too: the sdk's gobind embeds
+# callback_exception_android.go.txt and writes it into the android binding.
+# Left unversioned, its "github.com/urnetwork/glog" resolved from the module
+# proxy beside glog/v2026, and from 2026.12.5 on libgojni.so linked both and
+# panicked at load (flag redefined: log_dir). go_link_check refuses that link.
 go_edit_require () {
-    find . \( -iname '*.go' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "s|\"$1\"|\"$1${GO_MOD_SUFFIX}\"|g" {} \;
+    find . \( -iname '*.go' -o -iname '*.go.*' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "s|\"$1\"|\"$1${GO_MOD_SUFFIX}\"|g" {} \;
 }
 
 go_edit_require_subpackages () {
-    find . \( -iname '*.go' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "/\/v[0-9]\+/! s|\"$1\([^\"]*\)\"|\"$1${GO_MOD_SUFFIX}\1\"|g" {} \;
+    find . \( -iname '*.go' -o -iname '*.go.*' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "/\/v[0-9]\+/! s|\"$1\([^\"]*\)\"|\"$1${GO_MOD_SUFFIX}\1\"|g" {} \;
 }
 
 # Run from a repository's top after the root's go_edit_require_subpackages, given the root's module
@@ -1898,6 +2191,8 @@ sidecar_release_edit () {
     go_edit_require_subpackages github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
     go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
     # operator-core's tag (owner decision 251); coretest's paths before the root's, as smtpproof's are
     go_edit_require_subpackages github.com/urnetwork/operator-core/coretest &&
     go_mod_edit_require github.com/urnetwork/operator-core &&
@@ -1917,6 +2212,7 @@ smtpproof_release_edit () {
     go_mod_edit_require github.com/urnetwork/sidecar &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/operator-core &&
     go_mod_fork
 }
@@ -1941,6 +2237,7 @@ sidecar_cli_release_edit () {
             go_mod_edit_require github.com/urnetwork/sidecar &&
             go_mod_edit_require github.com/urnetwork/connect &&
             go_mod_edit_require github.com/urnetwork/glog &&
+            go_mod_edit_require github.com/urnetwork/quic-go &&
             go_mod_edit_require github.com/urnetwork/operator-core &&
             go mod tidy) || return $?
     done
@@ -2147,6 +2444,16 @@ fdroid_build_path_check () {
 }
 
 
+# Connect's scripts move with its Go module on the release branch.
+provider_release_scripts_dir="$BUILD_HOME/connect${GO_MOD_SUFFIX}/scripts"
+provider_release_scripts=(
+    "$provider_release_scripts_dir/Provider_Install_Linux.sh"
+    "$provider_release_scripts_dir/Provider_Install_macOS.sh"
+    "$provider_release_scripts_dir/Provider_Install_Win32.ps1"
+    "$provider_release_scripts_dir/urnet-tools.ps1"
+    "$provider_release_scripts_dir/urnetwork-updater.ps1"
+)
+
 if [[ -z "${BUILD_RESUME:-}" ]]; then
 (cd $BUILD_HOME/glog &&
     go_mod_edit_module github.com/urnetwork/glog &&
@@ -2160,56 +2467,24 @@ error_trap 'glog edit'
 error_trap 'glog push branch'
 
 
-(cd $BUILD_HOME/connect &&
-    go_mod_edit_module github.com/urnetwork/connect &&
-    go_mod_edit_gvisor &&
-    go_edit_require_subpackages github.com/urnetwork/connect &&
-    go_mod_edit_require github.com/urnetwork/glog &&
-    go_edit_require_subpackages github.com/urnetwork/glog &&
-    go mod edit -dropretract '[v0.0.1, v0.1.13]' &&
-    go_mod_fork 'api')
-error_trap 'connect edit'
+# URnetwork's quic-go is a module of its own, like glog: renamed in place to
+# github.com/urnetwork/quic-go/v2026 and tagged before connect, whose fork tidy
+# resolves it at this version.
+(cd $BUILD_HOME/quic-go &&
+    go_mod_edit_module github.com/urnetwork/quic-go &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go)
+error_trap 'quic-go edit'
 
-(cd $BUILD_HOME/connect && 
+
+(cd $BUILD_HOME/quic-go && 
     git_commit &&
     git_tag)
-error_trap 'connect push branch'
+error_trap 'quic-go push branch'
 
 
-# operator-core, the host contract between server and its extensions (owner decision 251; sidecar's
-# DESIGN.md §4.9): after connect's step and before sidecar's, rewritten to .../operator-core/v2026 and
-# tagged as connect is. coretest, its test-only module, goes with it as smtpproof goes with sidecar:
-# its paths rewritten before the root's, then tagged coretest/v<version> once the root's tag is pushed
-# for its tidy to resolve, with the root's tagged tree left as it was.
-(cd $BUILD_HOME/operator-core &&
-    go_edit_require_subpackages github.com/urnetwork/operator-core/coretest &&
-    go_mod_edit_module github.com/urnetwork/operator-core &&
-    go_edit_require_subpackages github.com/urnetwork/operator-core &&
-    go_mod_edit_gvisor &&
-    go_mod_edit_require github.com/urnetwork/connect &&
-    go_edit_require_subpackages github.com/urnetwork/connect &&
-    go_mod_edit_require github.com/urnetwork/glog &&
-    go_edit_require_subpackages github.com/urnetwork/glog &&
-    go_mod_fork)
-error_trap 'operator-core edit'
-
-(cd $BUILD_HOME/operator-core &&
-    git_commit &&
-    operator_core_tagged_module_tree=`git rev-parse HEAD:v${GO_MOD_VERSION}` &&
-    git_tag &&
-    (cd coretest &&
-        go_mod_edit_module github.com/urnetwork/operator-core/coretest &&
-        go_mod_edit_gvisor &&
-        go_mod_edit_require github.com/urnetwork/operator-core &&
-        go_mod_edit_require github.com/urnetwork/connect &&
-        go_mod_edit_require github.com/urnetwork/glog &&
-        go_mod_fork) &&
-    git_commit &&
-    coretest_git_tag &&
-    test "$operator_core_tagged_module_tree" = `git rev-parse HEAD:v${GO_MOD_VERSION}`)
-error_trap 'operator-core push branch'
-
-
+# Modules are versioned in dependency order, breadth-first from the leaves.
+# userwireguard and goidenticons require no URnetwork module, like glog and
+# quic-go, so they are tagged with them, before connect.
 (cd $BUILD_HOME/userwireguard &&
     go_mod_edit_module github.com/urnetwork/userwireguard &&
     go_edit_require_subpackages github.com/urnetwork/userwireguard)
@@ -2232,6 +2507,64 @@ error_trap 'goidenticons edit'
 error_trap 'goidenticons push branch'
 
 
+(cd $BUILD_HOME/connect &&
+    go_mod_edit_module github.com/urnetwork/connect &&
+    go_mod_edit_gvisor &&
+    go_edit_require_subpackages github.com/urnetwork/connect &&
+    go_mod_edit_require github.com/urnetwork/glog &&
+    go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
+    go mod edit -dropretract '[v0.0.1, v0.1.13]' &&
+    go_mod_fork 'api')
+error_trap 'connect edit'
+
+require_build_artifacts "${provider_release_scripts[@]}"
+error_trap 'required provider release scripts after Connect module fork'
+
+(cd $BUILD_HOME/connect && 
+    git_commit &&
+    git_tag)
+error_trap 'connect push branch'
+
+
+# operator-core, the host contract between server and its extensions (owner decision 251; sidecar's
+# DESIGN.md §4.9): after connect's step and before proxy's and sidecar's, rewritten to .../operator-core/v2026 and
+# tagged as connect is. coretest, its test-only module, goes with it as smtpproof goes with sidecar:
+# its paths rewritten before the root's, then tagged coretest/v<version> once the root's tag is pushed
+# for its tidy to resolve, with the root's tagged tree left as it was.
+(cd $BUILD_HOME/operator-core &&
+    go_edit_require_subpackages github.com/urnetwork/operator-core/coretest &&
+    go_mod_edit_module github.com/urnetwork/operator-core &&
+    go_edit_require_subpackages github.com/urnetwork/operator-core &&
+    go_mod_edit_gvisor &&
+    go_mod_edit_require github.com/urnetwork/connect &&
+    go_edit_require_subpackages github.com/urnetwork/connect &&
+    go_mod_edit_require github.com/urnetwork/glog &&
+    go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
+    go_mod_fork)
+error_trap 'operator-core edit'
+
+(cd $BUILD_HOME/operator-core &&
+    git_commit &&
+    operator_core_tagged_module_tree=`git rev-parse HEAD:v${GO_MOD_VERSION}` &&
+    git_tag &&
+    (cd coretest &&
+        go_mod_edit_module github.com/urnetwork/operator-core/coretest &&
+        go_mod_edit_gvisor &&
+        go_mod_edit_require github.com/urnetwork/operator-core &&
+        go_mod_edit_require github.com/urnetwork/connect &&
+        go_mod_edit_require github.com/urnetwork/glog &&
+        go_mod_edit_require github.com/urnetwork/quic-go &&
+        go_mod_fork) &&
+    git_commit &&
+    coretest_git_tag &&
+    test "$operator_core_tagged_module_tree" = `git rev-parse HEAD:v${GO_MOD_VERSION}`)
+error_trap 'operator-core push branch'
+
+
 (cd $BUILD_HOME/proxy &&
     go_mod_edit_module github.com/urnetwork/proxy &&
     go_mod_edit_gvisor &&
@@ -2240,6 +2573,8 @@ error_trap 'goidenticons push branch'
     go_edit_require_subpackages github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
     go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/userwireguard &&
     go_edit_require_subpackages github.com/urnetwork/userwireguard &&
     go_mod_fork)
@@ -2265,13 +2600,20 @@ error_trap 'sidecar push branch'
 error_trap 'sidecar make check'
 
 
+# The android binding and the desktop c abi (sdk/cgo) build the sdk's hotspot
+# proxy (sdk/hotspot), which imports the proxy repo, and it brings userwireguard:
+# both modules require the tagged proxy and userwireguard. The js module builds
+# no package that imports it, so it needs neither.
 (cd $BUILD_HOME/sdk/build &&
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
+    go_mod_edit_require github.com/urnetwork/proxy &&
+    go_mod_edit_require github.com/urnetwork/userwireguard &&
     go_mod_edit_require github.com/urnetwork/sdk)
 error_trap 'sdk build edit'
 
@@ -2279,9 +2621,12 @@ error_trap 'sdk build edit'
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
+    go_mod_edit_require github.com/urnetwork/proxy &&
+    go_mod_edit_require github.com/urnetwork/userwireguard &&
     go_mod_edit_require github.com/urnetwork/sdk)
 error_trap 'sdk cgo edit'
 
@@ -2291,6 +2636,7 @@ error_trap 'sdk cgo edit'
     go_mod_edit_require github.com/urnetwork/glog &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/sdk)
 error_trap 'sdk js edit'
 
@@ -2307,13 +2653,18 @@ error_trap 'sdk js edit'
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
+    go_mod_edit_require github.com/urnetwork/proxy &&
+    go_mod_edit_require github.com/urnetwork/userwireguard &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
     go_edit_require_subpackages github.com/urnetwork/sdk &&
     go_edit_require_subpackages github.com/urnetwork/connect &&
     go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
     go_edit_require_subpackages github.com/urnetwork/goidenticons &&
+    go_edit_require_subpackages github.com/urnetwork/proxy &&
     $BUILD_SED -i "s/Version string = \"\"/Version string = \"${WARP_VERSION}\"/g" sdk.go &&
     # The trees that stay beside the versioned module, named once. build, cgo, js and packaging are
     # modules of their own, never tagged, so their paths go back to their own after the root's
@@ -2349,7 +2700,9 @@ SDK_NPM_PUBLISH="$(go -C "$BUILD_HOME/sdk/packaging" run . credential npm)"
 error_trap 'npm SDK publishing credential check'
 
 (cd "$BUILD_HOME/sdk/js" &&
-    make package check-package publish)
+    make package check-package &&
+    go_link_check "$BUILD_HOME/sdk/js/wasm" &&
+    make publish)
 error_trap 'js-sdk publish'
 
 
@@ -2358,6 +2711,7 @@ error_trap 'js-sdk publish'
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/sdk &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
     # Drop the local-development server requirement. Integration tools that
@@ -2370,11 +2724,18 @@ error_trap 'js-sdk publish'
     go_mod_drop_require github.com/urnetwork/sidecar &&
     # operator-core comes with sidecar through the SDK's tag; its tidy below takes the tag from there
     go_mod_drop_require github.com/urnetwork/operator-core &&
+    # SN builds the server checkout's third_party copies (pgx, go-redis) so it
+    # compiles against server main. Drop those replacements with the server
+    # edge: the server's fork below moves third_party into
+    # server/vNNNN before the SN commands are built, and the provider,
+    # validator and snclaim keep building with the upstream modules.
+    go_mod_drop_replaces_into ../server &&
     go_mod_edit_require github.com/urnetwork/proxy &&
     go_mod_edit_require github.com/urnetwork/userwireguard &&
     go_edit_require_subpackages github.com/urfoundation/sn &&
     go_edit_require_subpackages github.com/urnetwork/connect &&
     go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
     go_edit_require_subpackages github.com/urnetwork/sdk &&
     go_edit_require_subpackages github.com/urnetwork/goidenticons &&
     go_edit_require_subpackages github.com/urnetwork/server &&
@@ -2398,6 +2759,7 @@ error_trap 'sn push branch'
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
     go_mod_edit_require github.com/urnetwork/proxy &&
     go_mod_edit_require github.com/urnetwork/userwireguard &&
@@ -2410,6 +2772,7 @@ error_trap 'sn push branch'
     go_edit_require_subpackages github.com/urnetwork/server &&
     go_edit_require_subpackages github.com/urnetwork/connect &&
     go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
     go_edit_require_subpackages github.com/urnetwork/goidenticons &&
     go_edit_require_subpackages github.com/urnetwork/proxy &&
     go_edit_require_subpackages github.com/urnetwork/userwireguard &&
@@ -2428,6 +2791,34 @@ error_trap 'server edit'
     git_commit &&
     git_tag)
 error_trap 'server push branch'
+
+
+# URnetwork for OpenWrt builds its urnetwork program against the modules tagged
+# above, like SN's commands: its go.mod requires their versioned paths at this
+# release and its imports name them. Nothing imports the openwrt module, so it
+# keeps its path and is not forked. Its sibling replacements go with the
+# requirements, but ../connect/sctp stays, as in SN and the sdk. The tidy
+# records the module graph of this release, including any dependency the
+# siblings took since openwrt's go.mod was last tidied on main.
+(cd $BUILD_HOME/openwrt &&
+    go_mod_edit_gvisor &&
+    go_mod_edit_require github.com/urnetwork/connect &&
+    go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/quic-go &&
+    go_mod_edit_require github.com/urnetwork/sdk &&
+    go_mod_edit_require github.com/urnetwork/goidenticons &&
+    go_edit_require_subpackages github.com/urnetwork/connect &&
+    go_edit_require_subpackages github.com/urnetwork/glog &&
+    go_edit_require_subpackages github.com/urnetwork/quic-go &&
+    go_edit_require_subpackages github.com/urnetwork/sdk &&
+    go_edit_require_subpackages github.com/urnetwork/goidenticons &&
+    go mod tidy)
+error_trap 'openwrt edit'
+
+(cd $BUILD_HOME/openwrt &&
+    git_commit &&
+    git_tag)
+error_trap 'openwrt push branch'
 
 
 (cd $BUILD_HOME/android && 
@@ -2460,10 +2851,28 @@ error_trap 'linux push branch'
 error_trap 'web push branch'
 
 
-(cd $BUILD_HOME/warp && 
+# Warp's load balancer uses the same log identifier hasher as Connect.
+# The development replacements for Connect, glog and quic-go point at
+# module roots that move into versioned subdirectories during preparation.
+(cd "$BUILD_HOME/warp" &&
+    go_mod_edit_require github.com/urnetwork/connect &&
+    go_mod_drop_require github.com/urnetwork/glog &&
+    go_mod_drop_require github.com/urnetwork/quic-go &&
+    go_mod_edit_gvisor &&
+    go mod tidy)
+error_trap 'warp release dependencies'
+
+(cd $BUILD_HOME/warp &&
     git_commit &&
     git_tag)
 error_trap 'warp push branch'
+
+nginx_check_work=$(nginx_release_workspace)
+error_trap 'prepare nginx release workspace'
+GOWORK="$nginx_check_work" GOOS=linux GOARCH=arm64 go -C "$BUILD_HOME/web" build -o "${nginx_check_work:h}/" ./web ./manager &&
+    GOWORK="$nginx_check_work" GOOS=linux GOARCH=arm64 go -C "$WARP_HOME/mmm/mmm" build -o "${nginx_check_work:h}/mmm" .
+error_trap 'compile web, manager and MMM against release Warp'
+rm -rf "${nginx_check_work:h}"
 
 
 (cd $BUILD_HOME/localizations &&
@@ -2501,6 +2910,13 @@ error_trap 'localizations push branch'
         npm_fork_version "$EXTENSION_VERSION"
     fi)
 error_trap 'extension edit'
+
+# Both browser builds regenerate tracked public/_locales files. The generator
+# prefers this run's sibling localizations checkout over the pinned npm package.
+# Materialize its output after dependency preparation and before committing and
+# sealing the extension, so later prebuilds reproduce the committed bytes.
+(cd "$BUILD_HOME/extension" && node scripts/build-locales.js)
+error_trap 'extension localizations codegen'
 
 (cd $BUILD_HOME/extension && 
     git_commit &&
@@ -2580,6 +2996,94 @@ error_trap 'production release requires bringyour registry namespace'
 release_early_preflight "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl" future
 error_trap 'read-only deployment preflight for pinned release'
 
+# GeoLite2 and ARIN databases (ip-databases.zsh), then the OFAC crypto
+# addresses, before the draft release and the app builds, so an app build that
+# fails later no longer skips these config data stages.
+if release_build ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"; then
+refresh_ip_databases
+error_trap 'GeoLite2, ARIN and subscriber evidence release update'
+release_transition ip-databases
+release_complete ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"
+fi
+
+# OFAC crypto addresses (mmm/BTCPAY.md §17.5). The selected Server's cryptoctl
+# downloads OFAC's SDN list and writes the table that server cryptosanctions
+# screens crypto payments against. It is published as
+# config/all/crypto/$WARP_VERSION, the release directory processes read (the
+# newest), and the older directories are removed in the same commit. The list
+# never stops a release: when cryptoctl does not build, or OFAC's download or
+# data is refused, nothing is published, the last committed list stays the
+# newest, and the release message says which list that is.
+refresh_crypto_sanctions () {
+    local config_root="$WARP_HOME/config"
+    local crypto_root="$config_root/all/crypto"
+    local crypto_target="$crypto_root/$WARP_VERSION"
+    local crypto_out="${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions"
+    local crypto_work='' crypto_checkpoint='' crypto_summary='' crypto_failure=''
+    local crypto_release='' crypto_date='' crypto_kept=''
+    if [ -e "$crypto_target" ] || [ -L "$crypto_target" ]; then
+        print -u2 -- "OFAC crypto address version already exists; existing versions are never replaced"
+        return 1
+    fi
+    mkdir -p -- "$crypto_out" || return $?
+    crypto_out=$(cd "$crypto_out" && pwd -P) || return $?
+    crypto_checkpoint="$crypto_out/release-$WARP_VERSION"
+    crypto_work=$(mktemp -d "$crypto_out/refresh.XXXXXXXX") || return $?
+    if ! (cd "$BUILD_HOME/server${GO_MOD_SUFFIX:-}" &&
+            go build -ldflags "-X main.Version=$WARP_VERSION" -o "$crypto_work/cryptoctl" ./cryptoctl); then
+        crypto_failure='cryptoctl did not build from the selected Server (errors above)'
+    elif ! crypto_summary=$("$crypto_work/cryptoctl" update --output "$crypto_work/table" --timeout 15m 2>"$crypto_work/update-errors.txt"); then
+        cat -- "$crypto_work/update-errors.txt" >&2
+        crypto_failure=$(tail -n 1 -- "$crypto_work/update-errors.txt") || crypto_failure=''
+        crypto_failure="${crypto_failure:-cryptoctl update failed}"
+    fi
+    if [ -n "$crypto_failure" ]; then
+        for crypto_release in "$crypto_root"/*(N/); do
+            crypto_date=''
+            if [ -r "$crypto_release/manifest.json" ]; then
+                crypto_date=$(jq -r '.source.publish_date // empty' "$crypto_release/manifest.json" 2>/dev/null) || crypto_date=''
+            fi
+            crypto_kept+="${crypto_kept:+, }\`${crypto_release:t}\`${crypto_date:+ (OFAC SDN list of ${crypto_date})}"
+        done
+        if [ -n "$crypto_kept" ]; then
+            crypto_kept="the last committed list stays selected: ${crypto_kept}"
+        else
+            crypto_kept='no list is committed, so screened crypto payments are held for review until one is'
+        fi
+        mkdir -- "$crypto_checkpoint" || return $?
+        print -r -- "not refreshed: ${crypto_failure}; ${crypto_kept}" > "$crypto_checkpoint/summary.txt" || return $?
+        builder_message "warning: OFAC crypto addresses not refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${crypto_failure}; ${crypto_kept}"
+        return 0
+    fi
+    if [ -e "$crypto_target" ] || [ -L "$crypto_target" ]; then
+        print -u2 -- "OFAC crypto address version appeared during generation; nothing published"
+        return 1
+    fi
+    mkdir -p -- "$crypto_root" || return $?
+    mv -- "$crypto_work/table" "$crypto_target" || return $?
+    for crypto_release in "$crypto_root"/*(N/); do
+        [[ "${crypto_release:t}" = "$WARP_VERSION" ]] && continue
+        rm -rf -- "$crypto_release" || return $?
+    done
+    (cd "$config_root" &&
+        git add -A -- "all/crypto" &&
+        if ! git diff --cached --quiet -- "all/crypto"; then
+            git commit -m "${EXTERNAL_WARP_VERSION} OFAC crypto addresses" -- "all/crypto" &&
+            git_push_generated_paths "all/crypto"
+        fi) || return $?
+    mkdir -- "$crypto_checkpoint" || return $?
+    cp -R -- "$crypto_target" "$crypto_checkpoint/crypto" || return $?
+    print -r -- "$crypto_summary" > "$crypto_checkpoint/summary.txt" || return $?
+    builder_message "OFAC crypto addresses refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${crypto_summary}"
+}
+
+if release_build crypto-sanctions "${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions/release-$WARP_VERSION"; then
+refresh_crypto_sanctions
+error_trap 'OFAC crypto address release update'
+release_transition crypto-sanctions
+release_complete crypto-sanctions "${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions/release-$WARP_VERSION"
+fi
+
 github_create_draft_release () {
     if [ "$1" ]; then
         PRE_RELEASE=true
@@ -2591,7 +3095,9 @@ github_create_draft_release () {
     error_trap 'resolve exact GitHub release commit'
     GITHUB_RELEASE=$(python3 "$BUILD_HOME/all/release-publication.py" release "$EXTERNAL_WARP_VERSION" "$release_commit" "$PRE_RELEASE")
     error_trap 'github create release'
-    GITHUB_RELEASE_ID=`echo "$GITHUB_RELEASE" | jq -r .id`
+    GITHUB_RELEASE_ID=$(jq -r .id <<< "$GITHUB_RELEASE") &&
+        [[ "$GITHUB_RELEASE_ID" =~ '^[0-9]+$' ]]
+    error_trap 'parse exact GitHub release ID'
     GITHUB_UPLOAD_URL="https://uploads.github.com/repos/urnetwork/build/releases/$GITHUB_RELEASE_ID/assets"
     echo "github upload to $GITHUB_UPLOAD_URL"
     VIRUSTOTAL_ARTIFACTS=()
@@ -2606,20 +3112,149 @@ github_release_upload () {
     if (( reconcile_status == 0 )); then
         local retained_sha=$(shasum -a 256 "$2" | awk '{print $1}')
         VIRUSTOTAL_ARTIFACTS+=("|[$1](https://github.com/urnetwork/build/releases/download/v${EXTERNAL_WARP_VERSION}/$1)|\`$retained_sha\`|retained verified publication|")
+        builder_sums_record "$1" "$2"
+        error_trap "record the sha256 of $1"
         return 0
     elif (( reconcile_status != 10 )); then
         exit "$reconcile_status"
     fi
     virustotal "$1" "$2"
 
-    # This transport preserves GitHub's response headers/message and retries
-    # only explicit rate-limit rejections. Ambiguous transport failures,
-    # duplicate assets, and permanent authorization failures remain fail-closed.
+    # This transport preserves GitHub's response headers/message, retries
+    # explicit rate-limit rejections, and aborts a connection that stalls. After
+    # a stall, another transport failure or a 5xx it lists the release's assets:
+    # an upload that landed counts, its own "starter" leftover is deleted, and
+    # the upload is tried again within the retry budget. A duplicate asset or a
+    # permanent authorization failure remains fail-closed.
     GITHUB_UPLOAD=$("$BUILD_HOME/all/github-release-upload.zsh" \
         "$GITHUB_UPLOAD_URL" "$1" "$2")
     error_trap "github release upload $1"
     python3 "$BUILD_HOME/all/release-publication.py" asset "$GITHUB_RELEASE_ID" "$1" "$2" >/dev/null
     error_trap "verify published github release artifact $1"
+    builder_sums_record "$1" "$2"
+    error_trap "record the sha256 of $1"
+}
+
+# builder_sums_record NAME PATH: notes the sha256 of a file this release now
+# has on GitHub, checked above, for the release's BUILDER-SHA256SUMS. The
+# record is kept per version next to the other checkpoints, so a resumed run
+# still lists what earlier runs uploaded. A file never leaves a draft, so the
+# record only grows.
+builder_sums_record () {
+    local record="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums/record"
+    mkdir -p "${record:h}" || return 1
+    print -r -- "$(shasum -a 256 "$2" | awk '{print $1}')  $1" >> "$record"
+}
+
+# builder_sums_sign DIR: writes DIR/BUILDER-SHA256SUMS from the record and
+# signs it with this machine's chip key into DIR/BUILDER-SHA256SUMS.sigs. The
+# list's first line is "urnetwork-build-sums 1 v<version>"; then one
+# "<sha256>  <name>" line per file, sorted by name. The signature covers the
+# label urnetwork-build-1 (chipsign's build purpose), with no prompt. When a
+# resumed run makes the same list, the earlier signature is kept: the chip's
+# signatures differ each time, and a draft never takes a second file of the
+# same name. On failure it returns 1 with the reason in builder_sums_problem.
+builder_sums_sign () {
+    local dir="$1"
+    local record="$dir/record" list="$dir/BUILDER-SHA256SUMS" sigs="$dir/BUILDER-SHA256SUMS.sigs"
+    local fresh="$dir/BUILDER-SHA256SUMS.new" signature duplicate
+    builder_sums_problem=""
+    if [[ -z "${BUILD_CHIPSIGN:-}" || -z "${BUILD_CHIP_KEY:-}" || -z "${BUILD_CHIP_KEY_ID:-}" ]]; then
+        builder_sums_problem="BUILD_CHIPSIGN, BUILD_CHIP_KEY and BUILD_CHIP_KEY_ID are not set (xops builder/build.sh sets them)"
+        return 1
+    fi
+    if [[ ! -x "$BUILD_CHIPSIGN" || ! -f "$BUILD_CHIP_KEY" ]]; then
+        builder_sums_problem="no chip tool at $BUILD_CHIPSIGN, or no key file at $BUILD_CHIP_KEY"
+        return 1
+    fi
+    if [[ ! -s "$record" ]]; then
+        builder_sums_problem="no uploaded file of this release was recorded"
+        return 1
+    fi
+    {
+        print -r -- "urnetwork-build-sums 1 v${EXTERNAL_WARP_VERSION}"
+        grep -v -E '  BUILDER-SHA256SUMS(\.sigs)?$' "$record" | LC_ALL=C sort -u -k2,2 -k1,1
+    } > "$fresh" || {
+        builder_sums_problem="could not write $fresh"
+        return 1
+    }
+    duplicate=$(tail -n +2 "$fresh" | awk '{print $2}' | uniq -d | head -n 1)
+    if [[ -n "$duplicate" ]]; then
+        builder_sums_problem="two different files named $duplicate were uploaded"
+        return 1
+    fi
+    if [[ -f "$list" && -f "$sigs" ]] && cmp -s "$fresh" "$list"; then
+        rm -f "$fresh"
+        return 0
+    fi
+    mv -f "$fresh" "$list" && rm -f "$sigs" || {
+        builder_sums_problem="could not replace $list"
+        return 1
+    }
+    signature=$("$BUILD_CHIPSIGN" sign --key "$BUILD_CHIP_KEY" --key-id "$BUILD_CHIP_KEY_ID" \
+        --reason "Sign the nightly's list of its files" < "$list" 2> "$dir/chipsign.err") || {
+        builder_sums_problem="the chip did not sign: $(tail -n 3 "$dir/chipsign.err" 2>/dev/null)"
+        return 1
+    }
+    # an ML-DSA-87 signature is 4627 bytes: 6172 characters of base64
+    if [[ ${#signature} -ne 6172 || "$signature" == *[!A-Za-z0-9+/=]* ]]; then
+        builder_sums_problem="the chip tool returned something that is not an ML-DSA-87 signature"
+        return 1
+    fi
+    print -r -- "urnetwork-signatures 1" > "$sigs" &&
+        print -r -- "ml-dsa-87 $BUILD_CHIP_KEY_ID $signature" >> "$sigs" || {
+        rm -f "$sigs"
+        builder_sums_problem="could not write $sigs"
+        return 1
+    }
+}
+
+# builder_sums_publish [prerelease]: the last uploads to a draft, before it is
+# published (factury H4, design 3.6 step 1). The release program trusts a
+# file's hash only when GitHub's hash and this machine's signed list agree, so
+# a stand-in for api.github.com cannot get a changed file signed. The main
+# release first gets the provider install scripts from the Connect module, with
+# the version in their names: they replace themselves only with a copy the
+# release's signed SHA256SUMS lists. If the list cannot be signed, the run
+# stops here, says why, and the draft is not published.
+builder_sums_publish () {
+    local dir="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/builder-sums" script_path script
+    if [ ! "$1" ]; then
+        for script_path in "${provider_release_scripts[@]}"; do
+            script="${script_path:t}"
+            github_release_upload "${script%.*}-${EXTERNAL_WARP_VERSION}.${script##*.}" "$script_path"
+        done
+    fi
+    if ! builder_sums_sign "$dir"; then
+        builder_message "error: \`v${EXTERNAL_WARP_VERSION}\` is not published: the build machine could not sign its list of files (BUILDER-SHA256SUMS): $builder_sums_problem"
+        exit 1
+    fi
+    github_release_upload BUILDER-SHA256SUMS "$dir/BUILDER-SHA256SUMS"
+    github_release_upload BUILDER-SHA256SUMS.sigs "$dir/BUILDER-SHA256SUMS.sigs"
+}
+
+# Stable SDK package assets are staged for a later stable release, not shipped
+# by this nightly. github_release_upload runs unchanged in a subshell, where a
+# refused reconciliation, a failed upload or a VirusTotal verdict exits only the
+# subshell: the asset stays off the release, the warning says so, and the
+# nightly goes on. A published asset keeps its row in the release body table.
+# The subshell sees VIRUSTOTAL_QUOTA_EXCEEDED, so it skips VirusTotal once an
+# earlier scan tripped the quota, but its own scans never set it for the run.
+# An optional third argument names the kind of asset in the warning.
+github_release_upload_staged () {
+    local rows result label=${3:-stable SDK package asset}
+    rows=$(
+        release_failure_hint () { : ; }
+        VIRUSTOTAL_ARTIFACTS=()
+        github_release_upload "$1" "$2" >&2 &&
+            print -rl -- "${VIRUSTOTAL_ARTIFACTS[@]}"
+    )
+    result=$?
+    if (( result != 0 )); then
+        builder_message "warning: $label \`$1\` was not attached to \`${EXTERNAL_WARP_VERSION}\` (exit $result); the nightly continues without it"
+        return 0
+    fi
+    VIRUSTOTAL_ARTIFACTS+=(${(f)rows})
 }
 
 # virustotal analysis is best-effort context for the release notes: a
@@ -2628,11 +3263,39 @@ github_release_upload () {
 # analysis latency — must not block the release. Once the quota trips, later
 # artifacts skip the scan entirely instead of each burning the retry window.
 VIRUSTOTAL_QUOTA_EXCEEDED=""
+
+# virustotal_curl ARGS...: one VirusTotal request through BUILD_CURL, with a
+# connect timeout and a stall abort, so a dead connection cannot hang the
+# release (2026-12-11); the GETs add a --max-time of their own, the upload
+# does not, as a large file can be slow and still be moving. A network
+# failure is tried twice more, 10 seconds apart. The output and status are
+# then the last attempt's, for the callers' existing handling; an HTTP error
+# is not tried again.
+virustotal_curl () {
+    local output attempt
+    local -i curl_status
+    for attempt in 1 2 3; do
+        output=$("${BUILD_CURL[@]}" --connect-timeout 30 --speed-limit 1024 --speed-time 120 "$@")
+        curl_status=$?
+        case $curl_status in
+            5|6|7|16|18|28|35|52|55|56|92) ;;
+            *) break ;;
+        esac
+        if (( attempt < 3 )); then
+            print -u2 -- "virustotal request failed (curl transport error $curl_status); trying again in 10s ($attempt/3)"
+            sleep 10
+        fi
+    done
+    print -r -- "$output"
+    return $curl_status
+}
+
 virustotal () {
     SHA256=`shasum -a 256 "$2" | awk '{ print $1 }'`
 
     if [ "$VIRUSTOTAL_API_KEY" ] && [ ! "$VIRUSTOTAL_QUOTA_EXCEEDED" ]; then
-        VIRUSTOTAL_PREPARE_UPLOAD=`$BUILD_CURL \
+        VIRUSTOTAL_PREPARE_UPLOAD=`virustotal_curl \
+            --max-time 60 \
             -H 'Accept: application/json' \
             -H "x-apikey: $VIRUSTOTAL_API_KEY" \
             https://www.virustotal.com/api/v3/files/upload_url`
@@ -2641,7 +3304,7 @@ virustotal () {
             virustotal_unavailable "$1" "prepare upload failed ($VIRUSTOTAL_PREPARE_UPLOAD)"
             return
         fi
-        VIRUSTOTAL_UPLOAD=`$BUILD_CURL \
+        VIRUSTOTAL_UPLOAD=`virustotal_curl \
             -X POST \
             -H 'Accept: application/json' \
             -H 'Content-Type: multipart/form-data' \
@@ -2671,8 +3334,16 @@ virustotal_unavailable () {
 }
 
 virustotal_verify () {
+    # the polls below take about 15 minutes; this bounds them when each
+    # request is slow too
+    local deadline=$(( SECONDS + 1200 ))
     for i in {0..90}; do
-        VIRUSTOTAL_ANALYSIS=`$BUILD_CURL \
+        if (( SECONDS >= deadline )); then
+            echo "virustotal analysis $1 ($2) gave no verdict within 20 minutes"
+            return 1
+        fi
+        VIRUSTOTAL_ANALYSIS=`virustotal_curl \
+            --max-time 60 \
             -H 'Accept: application/json' \
             -H "x-apikey: $VIRUSTOTAL_API_KEY" \
             "https://www.virustotal.com/api/v3/analyses/$2"`
@@ -2713,6 +3384,8 @@ github_create_release () {
     local finalized_status=$?
     if (( finalized_status == 10 )); then return 0; fi
     if (( finalized_status != 0 )); then exit "$finalized_status"; fi
+    # the signed list of this machine's files, before anything is published
+    builder_sums_publish "$1"
     if [ "$1" ]; then
         PRE_RELEASE=true
         HEADER="This is an architecture-specific release of v${EXTERNAL_WARP_VERSION%?}0"
@@ -2753,11 +3426,16 @@ $a"
     # this re-checks against what the header and the VirusTotal table actually
     # took, and drops the section with a warning rather than risking the release.
     #
-    # BUILD_URIO_CHANGELOG=0 disables the release-body/store notes (the ur.io
-    # website consumes separately maintained metadata). With
-    # generation enabled, BUILD_RELEASE_BODY_CHANGELOG= remains the narrower
-    # switch that omits only this release-body section (see README).
-    if [ ! "$1" ] && [ "${BUILD_URIO_CHANGELOG:-1}" = 1 ] && [ "${BUILD_RELEASE_BODY_CHANGELOG:-1}" ] && [ -s "$BUILD_CHANGELOG_FULL" ]; then
+    # The static changelog (the localizations release note) is the first thing
+    # in the full changelog and in the short view, so it leads this section.
+    # BUILD_URIO_CHANGELOG=0 turns the generated changelog off, and then the full
+    # changelog file holds the static changelog alone: the elif below puts it in
+    # the body as it is, with nothing to link to or fold. The ur.io website
+    # consumes separately maintained metadata. BUILD_RELEASE_BODY_CHANGELOG=
+    # remains the narrower switch that omits this release-body section either
+    # way (see README). `-1`, not `:-1`: the switch is "set it empty", and `:-`
+    # would treat empty as unset and turn the section back on.
+    if [ ! "$1" ] && [ "${BUILD_URIO_CHANGELOG:-1}" = 1 ] && [ "${BUILD_RELEASE_BODY_CHANGELOG-1}" ] && [ -s "$BUILD_CHANGELOG_FULL" ]; then
         RELEASE_CHANGELOG=`cat "$BUILD_CHANGELOG_FULL"`
         # THE LINK FIRST, and it resolves because of ordering, not luck: the
         # `git add . && git commit && git_tag` on $BUILD_HOME above ran before
@@ -2801,6 +3479,18 @@ $RELEASE_CHANGELOG
 </details>"
         else
             builder_message "note: the full changelog (${#RELEASE_CHANGELOG} chars) does not fit the release body next to the artifact table, so the body links to it instead of embedding it. Build will continue."
+        fi
+    elif [ ! "$1" ] && [ "${BUILD_RELEASE_BODY_CHANGELOG-1}" ] && [ -s "$BUILD_CHANGELOG_FULL" ]; then
+        RELEASE_CHANGELOG=`cat "$BUILD_CHANGELOG_FULL"`
+        # The same release-losing 125000 limit as above, checked the same way.
+        if [ $((${#RELEASE_BODY} + ${#RELEASE_CHANGELOG} + 16)) -le 124000 ]; then
+            RELEASE_BODY="$RELEASE_BODY
+
+---
+
+$RELEASE_CHANGELOG"
+        else
+            builder_message "note: the static changelog (${#RELEASE_CHANGELOG} chars) does not fit the release body next to the artifact table; it is in changelogs/${BUILD_NOTES_PREFIX}_Full.md. Build will continue."
         fi
     fi
 
@@ -2879,6 +3569,14 @@ if release_build sdk "$BUILD_HOME/sdk/build/android" "$BUILD_HOME/sdk/build/appl
 error_trap 'build sdk'
 release_complete sdk "$BUILD_HOME/sdk/build/android" "$BUILD_HOME/sdk/build/apple" "$BUILD_HOME/sdk/js/build" "$BUILD_HOME/sdk/js/wasm" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 fi
+# Each android ABI's libgojni.so, the apple c-archives, the wasm the extension
+# builds from, and the linux c abi.
+go_link_check "$BUILD_HOME/sdk/build/android/URnetworkSdk.aar" \
+    "$BUILD_HOME/sdk/build/apple/URnetworkSdk.xcframework" \
+    "$BUILD_HOME/sdk/build/apple/URnetworkExtensionSdk.xcframework" \
+    "$BUILD_HOME/sdk/js/wasm" \
+    "$BUILD_HOME/sdk/cgo/build/linux"
+error_trap 'sdk Go module link check'
 
 sdk_mobile_outputs=("${(@f)$(release_sdk_outputs mobile)}")
 error_trap 'resolve sealed mobile SDK output contract'
@@ -2907,8 +3605,25 @@ sn_cli_release miner provider \
     linux/mips linux/mipsle linux/mips64 linux/mips64le \
     darwin/arm64 darwin/amd64 windows/arm64 windows/amd64
 error_trap 'build provider (sn miner)'
+go_link_check "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build"
+error_trap 'provider (sn miner) Go module link check'
 
 github_release_upload "urnetwork-provider-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build/provider.tar.gz"
+
+# The same miner binaries packaged for the package managers as
+# urnetwork-provider (all/cli-packages.zsh): per-platform archives for
+# Homebrew, winget and Chocolatey, and .deb/.rpm for the apt and dnf
+# repositories. Never fatal: a failed build leaves them off this nightly, and
+# the release program's package-manager channels wait for a nightly that has
+# them. They upload with the staged assets, after the nightly's own.
+cli_packages_dir="$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build/packages"
+cli_packages=()
+if "$BUILD_HOME/all/cli-packages.zsh" "$EXTERNAL_WARP_VERSION" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build" \
+    "$BUILD_HOME/sn${GO_MOD_SUFFIX}/LICENSE" "$cli_packages_dir"; then
+    cli_packages=("$cli_packages_dir/"urnetwork-provider[-_]*(N.))
+else
+    builder_message "warning: the urnetwork-provider packages for \`${EXTERNAL_WARP_VERSION}\` did not build; the nightly continues without them"
+fi
 
 builder_message "provider (sn miner) \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
@@ -2916,6 +3631,8 @@ builder_message "provider (sn miner) \`${EXTERNAL_WARP_VERSION}\` available - ht
 sn_cli_release validator validator \
     darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 error_trap 'build validator'
+go_link_check "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/validator/build"
+error_trap 'validator Go module link check'
 
 github_release_upload "urnetwork-validator-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/validator/build/validator.tar.gz"
 
@@ -2926,6 +3643,8 @@ builder_message "validator \`${EXTERNAL_WARP_VERSION}\` available - https://gith
 sn_cli_release snclaim snclaim \
     darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 error_trap 'build snclaim'
+go_link_check "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/snclaim/build"
+error_trap 'snclaim Go module link check'
 
 github_release_upload "urnetwork-snclaim-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/snclaim/build/snclaim.tar.gz"
 
@@ -2937,6 +3656,8 @@ if release_build bringyourctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/b
 error_trap 'build bringyourctl'
 release_complete bringyourctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/build"
 fi
+go_link_check "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/build"
+error_trap 'bringyourctl Go module link check'
 
 
 if release_build proxy-socks "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build"; then
@@ -2954,10 +3675,46 @@ for proxy_socks_arch in mips mipsle mips64 mips64le; do
     go_mips_require_softfloat "$proxy_socks_arch" "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build/linux/$proxy_socks_arch/socks"
     error_trap "retained proxy socks $proxy_socks_arch softfloat"
 done
+go_link_check "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build"
+error_trap 'proxy socks Go module link check'
 
 github_release_upload "urnetwork-proxy-socks-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build/proxy-socks.tar.gz"
 
 builder_message "proxy socks \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
+
+
+# URnetwork for OpenWrt (the openwrt repository): the urnetwork daemon and CLI
+# for routers, a static Go program for every CPU family OpenWrt runs on, packed
+# for both of OpenWrt's package managers, one package per OpenWrt package
+# architecture (openwrt/scripts/openwrt-arches.sh):
+#   urnetwork_<version>_<arch>.apk   apk, OpenWrt 25.12 and the snapshots
+#   urnetwork_<version>_<arch>.ipk   opkg, OpenWrt 24.10
+#   urnetwork-openwrt-<version>-linux-<goarch>.tar.gz
+#       the binary, LICENSE and NOTICE, which the feed Makefile
+#       (openwrt/package/urnetwork) downloads
+# openwrt/scripts/build-release.sh packs the .apk files with apk mkpkg in a
+# pinned Alpine container, then checks every file (each package's metadata,
+# files and modes, the same binary in each, and the arm64 binary starting on
+# OpenWrt's own userland in a container) before anything here uploads it.
+# The nightly carries one signed bundle. The release program verifies and
+# expands it to individual files for OpenWrt releases and the package feed.
+openwrt_out="$BUILD_HOME/openwrt/build/release"
+openwrt_bundle="$openwrt_out/urnetwork-openwrt-${EXTERNAL_WARP_VERSION}-packages.tar.gz"
+if release_build openwrt "$openwrt_out"; then
+VERSION="$EXTERNAL_WARP_VERSION" OUT_DIR="$openwrt_out" "$BUILD_HOME/openwrt/scripts/build-release.sh"
+error_trap 'build openwrt packages'
+openwrt_assets=("$openwrt_out/"urnetwork-openwrt-*-linux-*.tar.gz(N) "$openwrt_out/"urnetwork_*.apk(N) "$openwrt_out/"urnetwork_*.ipk(N))
+require_build_artifacts "${openwrt_assets[@]}"
+error_trap 'required openwrt packages'
+COPYFILE_DISABLE=1 tar --format ustar -C "$openwrt_out" -czf "$openwrt_bundle" -- "${openwrt_assets[@]:t}"
+error_trap 'bundle openwrt packages'
+release_complete openwrt "$openwrt_out"
+fi
+go_link_check "$openwrt_out/bin"
+error_trap 'openwrt Go module link check'
+github_release_upload "${openwrt_bundle:t}" "$openwrt_bundle"
+
+builder_message "openwrt \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
 # (cd $BUILD_HOME/proxy${GO_MOD_SUFFIX}/http && make)
 # error_trap 'build proxy http'
@@ -3219,10 +3976,15 @@ OUT_DIR="$DESKTOP_OUT/windows" "$BUILD_HOME/all/build-windows.sh"
 error_trap 'windows build'
 require_windows_artifacts "$DESKTOP_OUT/windows" "$EXTERNAL_WARP_VERSION"
 error_trap 'required windows artifacts'
+windows_codesign "$DESKTOP_OUT/windows"
+error_trap 'windows code signing'
 release_complete windows "$DESKTOP_OUT/windows" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 fi
 require_windows_artifacts "$DESKTOP_OUT/windows" "$EXTERNAL_WARP_VERSION"
 error_trap 'retained required windows artifacts'
+# The cgo DLLs the VM built and the MSIs package.
+go_link_check "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
+error_trap 'windows Go module link check'
 github_release_upload "URnetworkSdkWindows-${EXTERNAL_WARP_VERSION}.zip" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 for msi in "$DESKTOP_OUT/windows/"*.msi(N); do
     github_release_upload "$(basename "$msi")" "$msi"
@@ -3235,6 +3997,9 @@ UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUIL
 error_trap 'linux build'
 release_complete linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 fi
+# The c abi the daemon loads, as rebuilt here and as zipped for the packages.
+go_link_check "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
+error_trap 'linux Go module link check'
 github_release_upload "URnetworkSdkLinux-${EXTERNAL_WARP_VERSION}.zip" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 
 sdk_desktop_outputs=("${(@f)$(release_sdk_outputs desktop)}")
@@ -3247,6 +4012,58 @@ error_trap 'sdk native package build, check and publish'
 release_state effect-complete sdk-desktop
 error_trap 'record native SDK publication completion'
 release_complete sdk-desktop "${sdk_desktop_outputs[@]}"
+fi
+# Stable SDK packages: every native registry package (PyPI, NuGet, RubyGems,
+# crates.io, Maven, SwiftPM/CocoaPods, Conan/vcpkg) built and checked again with
+# the app's release version, attached to this nightly and not published.
+# factury/release publishes them when this nightly ships as the stable release.
+# A language that fails here is reported there; it does not stop the nightly,
+# and neither does a refused or failed upload or a VirusTotal verdict (see
+# github_release_upload_staged). An sdk without the phase skips it. Its assets
+# upload last, just before the release is published (see sdk_stable_uploads).
+#
+# The phase writes into the nightly's release/assets. The files it adds move
+# into this stage's own directory, which the checkpoint retains even when a
+# language failed: the loop after this block still publishes only the nightly's
+# assets, and a resumed nightly restores the bytes it uploaded instead of
+# rebuilding new ones (it does not retry a failed language). The first attempt
+# records the nightly's asset names, so a file outside that list is a stable
+# file, also when an interrupted attempt left it behind.
+sdk_stable_dir="$BUILD_HOME/sdk/packaging/release/stable"
+sdk_stable_stage () {
+    local assets="$BUILD_HOME/sdk/packaging/release/assets"
+    local listing="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/sdk-stable-nightly-assets.txt"
+    local -a nightly
+    local asset result
+    if [[ ! -f "$listing" ]]; then
+        (umask 077; print -rl -- "$assets/"*(N.:t) > "$listing.part" && mv "$listing.part" "$listing") || return $?
+    fi
+    nightly=("${(@f)$(<"$listing")}")
+    rm -rf -- "$sdk_stable_dir" && mkdir -p "$sdk_stable_dir" || return $?
+    for asset in "$assets/"*(N.); do
+        (( ${nightly[(Ie)${asset:t}]} )) || rm -f -- "$asset" || return $?
+    done
+    SDK_STABLE_VERSION="$WARP_VERSION_BASE" SDK_RELEASE_TAG="v${EXTERNAL_WARP_VERSION}" \
+        go -C "$BUILD_HOME/sdk/packaging" run . release stable
+    result=$?
+    for asset in "$assets/"*(N.); do
+        (( ${nightly[(Ie)${asset:t}]} )) || mv -f -- "$asset" "$sdk_stable_dir/" || return $?
+    done
+    return $result
+}
+sdk_stable_uploads=()
+if ! grep -qsF 'case "stable":' "$BUILD_HOME/sdk/packaging/release.go"; then
+    echo "info: the sdk has no stable release phase (sdk/packaging/release.go); stable SDK packages are not staged for ${EXTERNAL_WARP_VERSION}"
+else
+    if release_build sdk-stable "$sdk_stable_dir"; then
+        sdk_stable_stage ||
+            builder_message "warning: not every stable SDK package was staged for \`${EXTERNAL_WARP_VERSION}\`; see URnetworkSdk-stable-${EXTERNAL_WARP_VERSION}.json and factury/release plan"
+        sdk_stable_assets=("$sdk_stable_dir/"*(N.L+0))
+        if (( ${#sdk_stable_assets} )); then
+            release_complete sdk-stable "$sdk_stable_dir"
+        fi
+    fi
+    sdk_stable_uploads=("$sdk_stable_dir/"*(N.))
 fi
 for sdk_package_asset in "$BUILD_HOME/sdk/packaging/release/assets/"*(N.); do
     github_release_upload "$(basename "$sdk_package_asset")" "$sdk_package_asset"
@@ -3310,6 +4127,11 @@ if release_build android "$BUILD_HOME/android/app/app/build/outputs/apk/play" "$
 error_trap 'android build'
 release_complete android "$BUILD_HOME/android/app/app/build/outputs/apk/play" "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"
 fi
+# Each APK's and the bundle's libgojni.so, as the stores receive them.
+go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/play" \
+    "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" \
+    "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"
+error_trap 'android Go module link check'
 
 github_release_upload \
     "com.bringyour.network-${EXTERNAL_WARP_VERSION}-play-release.apk" \
@@ -3387,6 +4209,9 @@ if release_build fdroid "$BUILD_HOME/android/app/app/build/outputs/apk/github/re
 error_trap 'android github build'
 release_complete fdroid "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"
 fi
+# The F-Droid build binds its own libgojni.so (gradle buildSdk), so check it too.
+go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"
+error_trap 'android github Go module link check'
 
 # upload github as the "official" apk which lexicograhpically sorts to the front, for release systems like Obtanium
 github_release_upload \
@@ -3454,6 +4279,20 @@ fi
 # Upload releases to testing channels
 
 builder_message "android github \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
+
+# The CLI's package-manager assets, built after the miner above: staged, so
+# a refused or failed upload warns and the nightly goes on.
+for cli_package in "${cli_packages[@]}"; do
+    github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
+done
+
+# The stable SDK package assets go last: every asset of the nightly itself is
+# attached and scanned first, so on a quota-limited VirusTotal key the stable
+# assets are the ones left without a verdict. They still go before the release
+# is published, as a published release takes no new assets.
+for sdk_stable_asset in "${sdk_stable_uploads[@]}"; do
+    github_release_upload_staged "$(basename "$sdk_stable_asset")" "$sdk_stable_asset"
+done
 
 
 # =============================================================================
@@ -3593,183 +4432,49 @@ builder_message "warning: no \`v${EXTERNAL_WARP_VERSION}-fdroid\` tag: F-Droid c
 fi
 
 
+# The community provider image, bringyour/community-provider: this release's
+# provider, the linux/amd64 and linux/arm64 binaries sn_cli_release built
+# above, for the operators who run it in Docker (all/community/provider).
+# warpctl names the image after that directory and checks the binaries with
+# govulncheck before it publishes, as it does for the service images; they are
+# checked here first, so a refusal records no publication intent. The release
+# is GitHub's latest by now (published above, before the F-Droid tag), so
+# promote.sh then moves the tags operators follow (latest, beta-latest and
+# g1-latest to g4-latest) to it, in step with the providers that update
+# themselves. A refused or failed image leaves the tags on the last image and
+# doesn't stop the release.
+community_provider_image () {
+    local binaries="$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build"
+    local receipt="$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-community-provider.json"
+    local arch report
+    if release_build image-community-provider "$receipt"; then
+        for arch in amd64 arm64; do
+            # Keep each scan report in the private checkpoint, outside the sealed source.
+            report=$(mktemp "${receipt%/*}/govulncheck-community-provider-$arch.XXXXXXXX") || return $?
+            if ! govulncheck -mode=binary "$binaries/linux/$arch/provider" > "$report" 2>&1; then
+                builder_message "warning: govulncheck rejected the linux/$arch provider for the community provider image:\n$(grep -E '^Vulnerability #|Found in:|Fixed in:' "$report")"
+                return 1
+            fi
+        done
+        release_image_publication_begin community-provider community-provider || return $?
+        (cd $BUILD_HOME && PROVIDER_BINARIES="$binaries" warpctl build community all/community/provider/Makefile) || return $?
+        release_image_publication_complete community-provider community-provider || return $?
+        release_complete image-community-provider "$receipt"
+    fi
+    release_image_receipt community-provider community-provider >/dev/null || return $?
+    "$BUILD_HOME/all/community/provider/promote.sh" "$EXTERNAL_WARP_VERSION"
+}
+if [ "$BUILD_ENV" = main ]; then
+    if community_provider_image; then
+        builder_message "community provider image \`${EXTERNAL_WARP_VERSION}\` published: bringyour/community-provider latest, beta-latest and g1-latest to g4-latest"
+    else
+        builder_message "warning: community provider image \`${EXTERNAL_WARP_VERSION}\` not published (errors above); its tags stay on the last image. Build will continue."
+    fi
+fi
+
+
 # Warp services
 
-# Generate both databases from the selected versioned Server before packaging
-# config. Ordinary local builds may keep using their existing cache; this is
-# the explicit all-release refresh workflow, not a service startup gate.
-# arindbctl update refreshes GeoLite2 and ARIN, builds the registration
-# database, pins fresh evidence for the required reviewed subscriber catalog,
-# runs the subscriber augmentation, audits the catalog and validates the result
-# against RIPE Atlas. Only GeoLite2, ARIN and the RIS routing snapshots are
-# required; other evidence that is unavailable upstream is left out and named
-# in arindb/update-manifest.json and the release message.
-refresh_ip_databases () {
-    local geoip_config="${GEOIP_CONF_FILE:-$WARP_HOME/vault/mm-geoip.yml}"
-    local arin_credentials="${ARIN_CREDENTIALS_FILE:-$WARP_HOME/vault/arin.yml}"
-    local arin_rules="${ARIN_RULES_FILE:-$WARP_HOME/config/$BUILD_ENV/arindb.yml}"
-    local subscriber_catalog="${ARIN_SUBSCRIBER_CATALOG_FILE:-$WARP_HOME/config/$BUILD_ENV/arindb-subscribers/catalog.yml}"
-    if [ ! -f "$geoip_config" ] || [ ! -r "$geoip_config" ]; then
-        print -u2 -- "IP refresh requires readable GEOIP_CONF_FILE: $geoip_config"
-        return 1
-    fi
-    if [ ! -f "$arin_credentials" ] || [ ! -r "$arin_credentials" ]; then
-        print -u2 -- "IP refresh requires readable ARIN_CREDENTIALS_FILE: $arin_credentials"
-        return 1
-    fi
-    if [ ! -f "$arin_rules" ] || [ ! -r "$arin_rules" ]; then
-        print -u2 -- "IP refresh requires readable ARIN_RULES_FILE with reviewed classifier rules: $arin_rules"
-        return 1
-    fi
-    local -a update_args
-    update_args=()
-    if [ ! -f "$subscriber_catalog" ] || [ ! -r "$subscriber_catalog" ]; then
-        # Every full release retains the reviewed subscriber identities.
-        # A missing default or override must not drop their augmentation.
-        print -u2 -- "IP refresh requires readable ARIN_SUBSCRIBER_CATALOG_FILE: $subscriber_catalog"
-        return 1
-    fi
-    update_args+=(--subscriber-catalog "$subscriber_catalog")
-    if [ "${ARIN_RELAY_GEOFEEDS:-0}" = 1 ]; then
-        update_args+=(--relay-geofeeds)
-    fi
-    local config_root="$WARP_HOME/config"
-    local geoip_target="$config_root/all/mmdb/$WARP_VERSION"
-    local arin_target="$config_root/all/arindb/$WARP_VERSION"
-    if [ -e "$geoip_target" ] || [ -L "$geoip_target" ] || [ -e "$arin_target" ] || [ -L "$arin_target" ]; then
-        print -u2 -- "IP refresh version already exists; existing cache versions are never replaced"
-        return 1
-    fi
-    local ipdb_out="${BUILD_OUT:-$BUILD_HOME/out}/ip-databases"
-    mkdir -p -- "$ipdb_out" || return $?
-    ipdb_out=$(cd "$ipdb_out" && pwd -P) || return $?
-    local ipdb_work
-    ipdb_work=$(mktemp -d "$ipdb_out/refresh.XXXXXXXX") || return $?
-    (cd "$BUILD_HOME/server${GO_MOD_SUFFIX}" &&
-        go build -ldflags "-X main.Version=$WARP_VERSION" -o "$ipdb_work/arindbctl" ./arindbctl) || return $?
-    # The canary copies the previously selected database beside the new build
-    # as arin-old.mmdb: exactly the file a $BUILD_ENV process opens before
-    # this release is added, or the operator's pin. With the published canary
-    # decision, the copy follows the database the decision protects, so a
-    # rejected latest never becomes the next release's baseline, and a
-    # decision it cannot follow pauses the ARIN refresh while GeoLite2 still
-    # refreshes. A copy arindbctl refuses never fails the release; the update
-    # summary says the release ships without a canary.
-    local copy_note='' arin_pause=''
-    # A paused ARIN refresh deliberately publishes no new ARIN directory.
-    # Retain the actual publication in one fixed checkpoint directory so
-    # resume verifies either outcome without requiring a nonexistent file.
-    local ipdb_checkpoint="$ipdb_out/release-$WARP_VERSION"
-    if [ -n "${ARIN_PREVIOUS_DATABASE_FILE:-}" ]; then
-        update_args+=(--previous-database "$ARIN_PREVIOUS_DATABASE_FILE")
-    elif [ -n "${ARIN_CANARY_DECISION_FILE:-}" ]; then
-        local baseline=''
-        if ! baseline=$("$ipdb_work/arindbctl" canary-baseline \
-                --decision "$ARIN_CANARY_DECISION_FILE" \
-                --previous-config "$config_root" \
-                --previous-env "$BUILD_ENV"); then
-            baseline="pause arindbctl canary-baseline failed"
-        fi
-        case "$baseline" in
-            copy)
-                update_args+=(--previous-config "$config_root" --previous-env "$BUILD_ENV")
-                ;;
-            "pin "?*)
-                update_args+=(--previous-database "${baseline#pin }")
-                copy_note=" (canary baseline pinned to the protected ${baseline#pin })"
-                ;;
-            "pause "?*)
-                arin_pause="${baseline#pause }"
-                ;;
-            *)
-                arin_pause='unrecognized canary-baseline response'
-                ;;
-        esac
-    else
-        update_args+=(--previous-config "$config_root" --previous-env "$BUILD_ENV")
-        copy_note=' (canary copy-forward not gated: ARIN_CANARY_DECISION_FILE is unset)'
-    fi
-    if [ -n "$arin_pause" ]; then
-        # The canary decision cannot be followed, so no ARIN database is
-        # published and the previous ARIN release stays selected. GeoLite2
-        # refreshes on its own.
-        "$ipdb_work/arindbctl" geolite2 refresh \
-            --geoip-config "$geoip_config" \
-            --output "$ipdb_work/geolite2" \
-            --timeout 2h || return $?
-        if [ -e "$geoip_target" ] || [ -L "$geoip_target" ]; then
-            print -u2 -- "GeoLite2 refresh version appeared during generation; nothing published"
-            return 1
-        fi
-        mkdir -p -- "$config_root/all/mmdb" || return $?
-        mv -- "$ipdb_work/geolite2" "$geoip_target" || return $?
-        (cd "$config_root" &&
-            git add -- "all/mmdb/$WARP_VERSION" &&
-            if ! git diff --cached --quiet -- "all/mmdb/$WARP_VERSION"; then
-                git commit -m "${EXTERNAL_WARP_VERSION} GeoLite2 database" -- "all/mmdb/$WARP_VERSION" &&
-                git_push_generated_paths "all/mmdb/$WARP_VERSION"
-            fi) || return $?
-        mkdir -- "$ipdb_checkpoint" || return $?
-        cp -R -- "$geoip_target" "$ipdb_checkpoint/mmdb" || return $?
-        print -r -- "ARIN paused: $arin_pause" > "$ipdb_checkpoint/summary.txt" || return $?
-        builder_message "GeoLite2 database refreshed for \`${EXTERNAL_WARP_VERSION}\`. ARIN refresh paused, so the previous ARIN release stays selected: ${arin_pause}"
-        return 0
-    fi
-    # Nothing is published unless every required database validates. The
-    # subscriber evidence, registration base, audit and validation stay in
-    # $ipdb_work/bundle/subscriber-evidence for review; they are not config.
-    "$ipdb_work/arindbctl" update \
-        --geoip-config "$geoip_config" \
-        --credentials "$arin_credentials" \
-        --rules "$arin_rules" \
-        "${update_args[@]}" \
-        --output "$ipdb_work/bundle" \
-        --timeout 2h || return $?
-    if [ -e "$geoip_target" ] || [ -L "$geoip_target" ] || [ -e "$arin_target" ] || [ -L "$arin_target" ]; then
-        print -u2 -- "IP refresh version appeared during generation; nothing published"
-        return 1
-    fi
-    mkdir -p -- "$config_root/all/mmdb" "$config_root/all/arindb" || return $?
-    mv -- "$ipdb_work/bundle/mmdb" "$geoip_target" || return $?
-    if ! mv -- "$ipdb_work/bundle/arindb" "$arin_target"; then
-        # Restore the still-private first half if the second rename failed.
-        mv -- "$geoip_target" "$ipdb_work/bundle/mmdb" || return $?
-        return 1
-    fi
-    # Processes read only the newest arindb release directory, and its
-    # arin-old.mmdb already holds the canary's copy of the previous database
-    # (server arindbctl/ARINDB.md, "Release directories"). The older
-    # directories go in the same commit, so the config image and every host's
-    # config tree carry one database pair instead of one per release.
-    local old_arin_release
-    for old_arin_release in "$config_root/all/arindb"/*(N/); do
-        [[ "${old_arin_release:t}" = "$WARP_VERSION" ]] && continue
-        rm -rf -- "$old_arin_release" || return $?
-    done
-    (cd "$config_root" &&
-        git add -A -- "all/mmdb/$WARP_VERSION" "all/arindb" &&
-        if ! git diff --cached --quiet -- "all/mmdb/$WARP_VERSION" "all/arindb"; then
-            git commit -m "${EXTERNAL_WARP_VERSION} GeoLite2 and ARIN databases" -- \
-                "all/mmdb/$WARP_VERSION" "all/arindb" &&
-            git_push_generated_paths "all/mmdb/$WARP_VERSION" "all/arindb"
-        fi) || return $?
-    local update_summary=''
-    if [ -r "$ipdb_work/bundle/update-summary.txt" ]; then
-        update_summary=$(<"$ipdb_work/bundle/update-summary.txt")
-    fi
-    mkdir -- "$ipdb_checkpoint" || return $?
-    cp -R -- "$geoip_target" "$ipdb_checkpoint/mmdb" || return $?
-    cp -R -- "$arin_target" "$ipdb_checkpoint/arindb" || return $?
-    print -r -- "${update_summary:-no update summary}${copy_note}" > "$ipdb_checkpoint/summary.txt" || return $?
-    builder_message "GeoLite2 and ARIN databases refreshed for \`${EXTERNAL_WARP_VERSION}\`: ${update_summary:-no update summary}${copy_note}"
-}
-
-if release_build ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"; then
-refresh_ip_databases
-error_trap 'GeoLite2, ARIN and subscriber evidence release update'
-release_transition ip-databases
-release_complete ip-databases "${BUILD_OUT:-$BUILD_HOME/out}/ip-databases/release-$WARP_VERSION"
-fi
 
 # The config-updater image carries this release's config, so on the deploy
 # path it is built after the Brevo template export below has written its
@@ -4056,19 +4761,6 @@ release_image_receipt gossip
 error_trap 'verify retained gossip image digest'
 builder_message "service gossip \`${EXTERNAL_WARP_VERSION}\` available"
 
-if release_build image-alt "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-alt.json"; then
-release_image_publication_begin alt
-error_trap 'verify unpublished alt image'
-(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/alt/Makefile)
-error_trap 'warpctl build alt'
-release_image_publication_complete alt
-error_trap 'record alt image digest'
-release_complete image-alt "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-alt.json"
-fi
-release_image_receipt alt
-error_trap 'verify retained alt image digest'
-builder_message "service alt \`${EXTERNAL_WARP_VERSION}\` available"
-
 if release_build image-proxy "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-proxy.json"; then
 release_image_publication_begin proxy
 error_trap 'verify unpublished proxy image'
@@ -4082,10 +4774,13 @@ release_image_receipt proxy
 error_trap 'verify retained proxy image digest'
 builder_message "service proxy \`${EXTERNAL_WARP_VERSION}\` available"
 
+nginx_image_work=$(nginx_release_workspace)
+error_trap 'prepare nginx image workspace'
+
 if release_build image-web "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-web.json"; then
 release_image_publication_begin web
 error_trap 'verify unpublished web image'
-(cd $BUILD_HOME && URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 warpctl build $BUILD_ENV web/web/Makefile)
+(cd $BUILD_HOME && GOWORK="$nginx_image_work" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 warpctl build $BUILD_ENV web/web/Makefile)
 error_trap 'warpctl build web'
 release_image_publication_complete web
 error_trap 'record web image digest'
@@ -4096,12 +4791,10 @@ error_trap 'verify retained web image digest'
 builder_message "service web \`${EXTERNAL_WARP_VERSION}\` available"
 
 # The mmm service is the nginx front for the sites whose source lives in mmm
-# (mmm/mmm/PLAN.md). It builds from the mmm checkout pulled above, on main with
-# no release branch, and warpctl names an image after its Makefile's directory,
-# so this publishes the service mmm. Its module replaces warp with ../../warp,
-# which from $WARP_HOME/mmm is the developer's warp checkout rather than this
-# release's, so a workspace outside both checkouts pins it to the release's
-# warp. mmm's Makefile and ur.io's astro build read WEB_BUILD_CHECKS by that
+# (mmm/mmm/PLAN.md). It builds from the checked and sealed mmm checkout above,
+# and warpctl names an image after its Makefile's directory,
+# so this publishes the service mmm. Its workspace pins the release's Warp.
+# mmm's Makefile and ur.io's astro build read WEB_BUILD_CHECKS by that
 # name. Preserve the network snapshot generated and checked by the candidate
 # build, then committed and sealed above: live refresh here would change a
 # pinned input after hours of artifact work, just before image publication.
@@ -4114,16 +4807,8 @@ SIDECAR_RELEASE_KEY="$BUILD_HOME/sidecar${GO_MOD_SUFFIX}/RELEASE-KEY.pub"
 error_trap 'prepare promoted ur browser assets'
 release_image_publication_begin mmm
 error_trap 'verify unpublished mmm image'
-mmm_go_work_dir=$(mktemp -d "${TMPDIR:-/tmp}/urnetwork-mmm-gowork.XXXXXX")
-error_trap 'mmm go workspace'
-printf 'go %s\n\nuse %s\n\nreplace github.com/urnetwork/warp => %s\n' \
-    "$(awk '$1 == "go" { print $2; exit }' "$WARP_HOME/mmm/mmm/go.mod")" \
-    "$WARP_HOME/mmm/mmm" \
-    "$BUILD_HOME/warp" > "$mmm_go_work_dir/go.work"
-error_trap 'mmm go workspace'
-(cd $BUILD_HOME && GOWORK="$mmm_go_work_dir/go.work" SIDECAR_RELEASES="$UR_BROWSER_RELEASES" SIDECAR_RELEASE_KEY="$SIDECAR_RELEASE_KEY" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 UR_PRESERVE_NETWORK_STATS=1 warpctl build $BUILD_ENV "$WARP_HOME/mmm/mmm/Makefile")
+(cd $BUILD_HOME && GOWORK="$nginx_image_work" SIDECAR_RELEASES="$UR_BROWSER_RELEASES" SIDECAR_RELEASE_KEY="$SIDECAR_RELEASE_KEY" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 UR_PRESERVE_NETWORK_STATS=1 warpctl build $BUILD_ENV "$WARP_HOME/mmm/mmm/Makefile")
 error_trap 'warpctl build mmm'
-rm -rf "$mmm_go_work_dir"
 release_verify_mmm
 error_trap 'verify four MMM binaries use release Warp and version'
 release_image_publication_complete mmm
@@ -4139,7 +4824,7 @@ builder_message "service mmm \`${EXTERNAL_WARP_VERSION}\` available"
 if release_build image-manager "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-manager.json"; then
 release_image_publication_begin manager
 error_trap 'verify unpublished manager image'
-(cd $BUILD_HOME && warpctl build $BUILD_ENV web/manager/Makefile)
+(cd $BUILD_HOME && GOWORK="$nginx_image_work" warpctl build $BUILD_ENV web/manager/Makefile)
 error_trap 'warpctl build web/manager'
 release_image_publication_complete manager
 error_trap 'record manager image digest'
@@ -4148,6 +4833,7 @@ fi
 release_image_receipt manager
 error_trap 'verify retained manager image digest'
 builder_message "service web/manager \`${EXTERNAL_WARP_VERSION}\` available"
+rm -rf "${nginx_image_work:h}"
 
 # The manager source directory supplies the deployed `app` service.  warpctl
 # derives an image name from the Makefile directory, so explicitly publish the
@@ -4183,6 +4869,16 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
     MAIN_BRINGYOURCTL_DIR="$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl"
     MAIN_BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_DIR/build/$BUILD_HOST_GOOS/$BUILD_HOST_GOARCH/bringyourctl"
 
+    # No Main migration, and so no rollout, inside the SN25 epoch close
+    # freeze: from four hours before a settlement epoch's boundary until the
+    # ended epoch's root is committed (epoch-freeze.zsh; the rollout's own
+    # promotions check it again). Before the preflight, which a long wait
+    # would leave stale.
+    source "$BUILD_HOME/all/epoch-freeze.zsh"
+    error_trap 'load epoch freeze'
+    epoch_freeze_gate 'Main db migrate' close
+    error_trap 'SN25 epoch freeze before the Main migration'
+
     release_preflight "$MAIN_BRINGYOURCTL_DIR" "$MAIN_BRINGYOURCTL_BINARY" future
     error_trap 'dynamic preflight immediately before Main mutations'
 
@@ -4204,16 +4900,17 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
     # Brevo account's authorised-IP list.
     (cd $WARP_HOME/mmm/onboarding &&
         npm ci --silent &&
-        ./build.sh upload &&
-        ./build.sh write-config --config "$WARP_HOME/config/main/onboarding.yml")
+        URNETWORK_ROOT="$BUILD_HOME" ./build.sh upload &&
+        URNETWORK_ROOT="$BUILD_HOME" ./build.sh write-config --config "$WARP_HOME/config/main/onboarding.yml")
     error_trap 'onboarding email templates export to Brevo'
     (cd $WARP_HOME/config &&
-        git add main/onboarding.yml &&
-        if ! git diff --cached --quiet; then
-            git commit -m "${EXTERNAL_WARP_VERSION} onboarding email templates" &&
-            git_push_with_rebase_retry
+        git add -- main/onboarding.yml &&
+        if ! git diff --cached --quiet -- main/onboarding.yml; then
+            git commit -m "${EXTERNAL_WARP_VERSION} onboarding email templates" -- main/onboarding.yml &&
+            git_push_generated_paths main/onboarding.yml
         fi)
     error_trap 'onboarding templates config push'
+    release_transition onboarding
 
     # The re-engagement program's templates, the same way
     # (mmm/reengagement/build.sh renders mmm/reengagement/templates with the
@@ -4224,18 +4921,18 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
     # reengagement.yml, so this step can merge before the config does.
     if [ -f "$WARP_HOME/config/main/reengagement.yml" ]; then
         (cd $WARP_HOME/mmm/reengagement &&
-            ./build.sh upload &&
-            ./build.sh write-config --config "$WARP_HOME/config/main/reengagement.yml")
+            URNETWORK_ROOT="$BUILD_HOME" ./build.sh upload &&
+            URNETWORK_ROOT="$BUILD_HOME" ./build.sh write-config --config "$WARP_HOME/config/main/reengagement.yml")
         error_trap 're-engagement email templates export to Brevo'
         (cd $WARP_HOME/config &&
-            git add main/reengagement.yml &&
-            if ! git diff --cached --quiet; then
-                git commit -m "${EXTERNAL_WARP_VERSION} re-engagement email templates" &&
-                git_push_with_rebase_retry
+            git add -- main/reengagement.yml &&
+            if ! git diff --cached --quiet -- main/reengagement.yml; then
+                git commit -m "${EXTERNAL_WARP_VERSION} re-engagement email templates" -- main/reengagement.yml &&
+                git_push_generated_paths main/reengagement.yml
             fi)
         error_trap 're-engagement templates config push'
+        release_transition reengagement
     fi
-    release_transition onboarding
 
     # the release's config, template ids included (see build_config_updater)
     build_config_updater
@@ -4247,10 +4944,19 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
     # above), so the rollout implementation is directly under all/.
     # Its deploy commands use --timeout 0 to promote versions without waiting
     # for convergence; rollout samples and stage waits still run between waves.
+    # Every promotion but config-updater's first waits for the SN25 validator
+    # to be idle (the validator-idle gate in deploy-rollout.zsh); a gate that
+    # cannot open gives up after 80 minutes with a warning.
     source "$BUILD_HOME/all/deploy-rollout.zsh"
     error_trap 'load warp service rollout'
     warp_rollout
     error_trap 'warp service rollout'
+
+    # Purge Cloudflare's 5-minute HTML edge cache for ur.io and ur.xyz once the
+    # new blocks have had time to converge. Never fails the release.
+    source "$BUILD_HOME/all/cache-purge.zsh"
+    error_trap 'load cache purge'
+    cf_cache_purge
 fi
 
 builder_message "Build all \`${EXTERNAL_WARP_VERSION}\` ... done! Enjoy :) - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"

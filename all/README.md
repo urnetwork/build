@@ -68,6 +68,36 @@ JSON and transport failures stop immediately. This read-only retry does not
 replay draft POSTs or finalization PATCHes, change the account's API allowance,
 or replace the separate upload helper's explicit-rejection policy.
 
+Before generators, candidate builds or version allocation, component Node
+readiness reads exact `NODE_VERSION` pins from tracked Makefiles and version
+files (`.nvmrc`, `.node-version`) in the selected build submodules and standalone
+MMM checkout. It executes `node --version` through nvm for each distinct pin;
+an installed directory alone is insufficient. Missing versions fail with their
+owning recipes and exact `nvm install` commands; the check never installs tools
+or substitutes the host's default Node. Resume repeats this check after source
+validation. The primary Node/npm startup version checks remain required.
+
+The selected server's runtime-package helper also warms every locked service
+payload before candidate work. It retries transient HTTP failures within fixed
+bounds and verifies exact sizes/hashes. Each image stages those verified cache
+bytes again before BuildKit, whose offline install independently checks the
+literal payload hashes. A provider outage fails early or uses already verified
+bytes; it never triggers an automatic retry of an uncertain image publication.
+
+After shared localization generation and before candidate builds or version
+allocation, the harness renders every onboarding email template in every
+supported locale without calling Brevo. Both this check and the later Brevo
+export explicitly use the selected `build/localizations` checkout, so missing
+keys or translations fail before artifact publication and Main mutations.
+When configured, reengagement gets the same early check and selected store.
+The early gate also queries both pinned generators' read-only `state-path`
+interface without requiring an upload receipt to exist yet. After each program
+writes and commits its config, an immediate, separate checkpoint transition
+requires a well-formed positive template-ID map at that reported path and the
+exact output of the pinned `mergeTemplates` function for that program's root.
+Missing state, unrelated config changes and combined unobserved commits fail
+closed; a `dist/` copy is never fabricated to satisfy the checkpoint.
+
 Before generators, candidate builds or version allocation, Windows readiness
 checks the existing base image, its smoke-tested provisioning receipt, matching
 Go pin, existing SSH key and QEMU firmware. This is an offline check: it never boots or
@@ -99,7 +129,7 @@ never the potentially mutating `db version` helper. Production probes have a
 to 300 seconds). The native database/Grafana/Brevo gate runs first, then at
 most two services are checked concurrently. Each service retains Warp's exact
 guards, 20 sequential fresh-connection samples per observed block and clean-pass
-retry rules; all 13 services must pass. A failure or deadline cancels and reaps
+retry rules; all 12 services must pass. A failure or deadline cancels and reaps
 the owned probe groups, including registry/status child processes. Probes do
 not announce, promote, initialize selectors, or send messages. Health is
 checked again later, not assumed to persist.
@@ -120,7 +150,7 @@ Focused hermetic verification (no provider writes):
 cd build
 GO111MODULE=auto GOMAXPROCS=2 go test -p 1 ./all
 cd all
-python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_release_entrypoint.py test_release_preflight.py
+python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_release_entrypoint.py test_release_preflight.py test_grafana_curl_auth.py
 ```
 
 The release disclosure scan (`release_disclosure_scan` in `run.sh`) holds every
@@ -206,11 +236,27 @@ whose source lives in mmm) reads that corpus for ur.io; documentation
 generation and the web and mmm checks remain required. Historical release tags
 retain their original `docs` submodule pins.
 
-The mmm service builds from `$WARP_HOME/mmm` on main, with no release branch,
-beside the web build. Its Go module's warp replacement is pinned to this
-release's `warp` submodule through a temporary workspace. The rollout deploys
-mmm first in every wave, so no load balancer routes the mmm hostnames before
-mmm's blocks run.
+The mmm service builds beside the web build from the checked and sealed
+`$WARP_HOME/mmm` checkout. Generated site outputs normally land on `main`. If
+remote `main` advances during preparation, the release seals the checked source
+and generated outputs on a local `v<version>` branch. The next full build pulls
+`main`, and a same-version resume verifies the sealed checkout. The Go module's
+warp replacement is pinned to this release's `warp` submodule through a temporary
+workspace. Rollout deploys mmm first in every wave before load balancers route
+its hostnames. Proxy closes every wave, so a quarter of its blocks restarts per
+25/50/75/100% wave instead of all at once; gossip deploys once at 100%.
+
+Every rollout promotion except config-updater's (which restarts nothing) first
+waits for the SN25 validator to be idle (`deploy-rollout.zsh`): its newest
+intent, read from its health gauges through Grafana with the vault's Grafana
+admin credential, must be the current native epoch's and read finalized or
+applied, with at least 15 minutes to the next native-epoch boundary (every 360
+blocks, the head read from the public Finney RPC). Unusable gauges are read
+again for 10 minutes, then the gate falls back to boundary timing alone (no
+deploy in the first 45 minutes after a boundary or the last 15 before one).
+After 80 minutes of waiting it gives up with a warning and does not wait again
+until the validator reads idle. `grafana-curl-auth.py` hands the credential to
+curl on stdin. The operator guide (`xops/builder/BUILD.md`) has the details.
 
 The extension consumes the exact localizations version published by the same
 release. It has no npm SDK dependency: it builds against this run's `sdk/js`
@@ -274,7 +320,7 @@ brew install gnu-sed         # run.sh uses BUILD_SED=gsed (GNU sed)
   Usually already installed; otherwise `brew install --cask docker`. Run
   `linux/setup.sh` once to build + smoke-test the Linux builder container.
 
-The language toolchains (`go 1.27.3`, `java 21`, `node`/`npm`, the Android SDK,
+The language toolchains (`go 1.27.5`, `java 21`, `node`/`npm`, the Android SDK,
 `warpctl`) are validated by `run.sh` at startup — install those per the main build
 docs.
 

@@ -5,6 +5,7 @@ package allbuild
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,10 @@ func TestRunWebAndMmmChecksFailBeforeReleaseWork(t *testing.T) {
 	setup := `
 mkdir -p "$BUILD_HOME/web/web" "$WARP_HOME/mmm/mmm"
 python3() { return 0; } # Gate evidence storage is covered by real entrypoint fixtures.
+git() {
+    [[ "$*" == "-C $WARP_HOME/mmm rev-parse HEAD" ]] || return 54
+    print -r -- checked-mmm-commit
+}
 make() {
     [[ "$*" == check && "$URNETWORK_ROOT" == "$BUILD_HOME" ]] || return 52
     case "$PWD" in
@@ -43,41 +48,47 @@ make() {
 	}
 }
 
-// The final web and mmm image builds skip the checks that already ran, and mmm
-// builds against this release's warp through a workspace, not the developer's
-// checkout its go.mod names. None of those settings outlive their command.
+// Web and MMM skip the checks that already ran. Both, along with Manager,
+// compile in the same workspace with this release's Warp and replacements.
 func TestRunDisablesSiteChecksOnlyForFinalWebAndMmmBuilds(t *testing.T) {
-	source := componentRegion(t, `if release_build image-web `, `if release_build image-manager `)
+	source := componentRegion(t, `nginx_image_work=$(nginx_release_workspace)`, "# The manager source directory")
 	setup := `
 WEB_BUILD_CHECKS=caller-value
 URNETWORK_ROOT=caller-root
 UR_PRESERVE_NETWORK_STATS=caller-value
 BUILD_ENV=main
 unset GOWORK
-mkdir -p "$WARP_HOME/mmm/mmm"
+mkdir -p "$WARP_HOME/mmm/mmm" "$BUILD_HOME/web"
+printf 'module github.com/urnetwork/web\n\ngo 1.25.0\n' > "$BUILD_HOME/web/go.mod"
 printf 'module github.com/urnetwork/mmm/mmm\n\ngo 1.25.0\n\nrequire github.com/urnetwork/warp v0.0.0\n' > "$WARP_HOME/mmm/mmm/go.mod"
 UR_BROWSER_RELEASES="$WARP_HOME/.release-checkpoints"
 make() {
     [[ "$PWD" == "$WARP_HOME/mmm/mmm" && "$1" == fetch-promoted-sidecar ]] || return 59
     record_component_step promoted-browser
 }
+` + runFunction(t, "nginx_release_workspace") + `
+go() { "$TEST_REAL_GO" "$@"; }
 warpctl() {
-    [[ "$WEB_BUILD_CHECKS" == 0 && "$URNETWORK_ROOT" == "$BUILD_HOME" ]] || return 52
+    local workspace="$(<"$GOWORK")"
+    [[ "$workspace" == *"github.com/urnetwork/warp => $BUILD_HOME/warp"* &&
+       "$workspace" == *"github.com/pion/sctp => $BUILD_HOME/connect/sctp"* &&
+       "$workspace" == *"gvisor.dev/gvisor => $BUILD_HOME/gvisor"* ]] || return 55
     case "$*" in
         'build main web/web/Makefile')
-            [[ -z "${GOWORK:-}" ]] || return 54
-            [[ "$UR_PRESERVE_NETWORK_STATS" == caller-value ]] || return 57
+            [[ "$WEB_BUILD_CHECKS" == 0 && "$URNETWORK_ROOT" == "$BUILD_HOME" &&
+               "$UR_PRESERVE_NETWORK_STATS" == caller-value ]] || return 57
+            print -r -- "$GOWORK" > "$BUILD_HOME/gowork-path"
             record_component_step web-image
             ;;
         "build main $WARP_HOME/mmm/mmm/Makefile")
-            [[ "$UR_PRESERVE_NETWORK_STATS" == 1 ]] || return 58
-            [[ "$(<"$GOWORK")" == "go 1.25.0
-
-use $WARP_HOME/mmm/mmm
-
-replace github.com/urnetwork/warp => $BUILD_HOME/warp" ]] || return 55
-            print -r -- "$GOWORK" > "$BUILD_HOME/gowork-path"
+            [[ "$WEB_BUILD_CHECKS" == 0 && "$URNETWORK_ROOT" == "$BUILD_HOME" &&
+               "$UR_PRESERVE_NETWORK_STATS" == 1 && "$GOWORK" == "$(<"$BUILD_HOME/gowork-path")" ]] || return 58
             record_component_step mmm-image
+            ;;
+        'build main web/manager/Makefile')
+            [[ "$WEB_BUILD_CHECKS" == caller-value && "$URNETWORK_ROOT" == caller-root &&
+               "$UR_PRESERVE_NETWORK_STATS" == caller-value && "$GOWORK" == "$(<"$BUILD_HOME/gowork-path")" ]] || return 59
+            record_component_step manager-image
             ;;
         *)
             return 51
@@ -89,8 +100,8 @@ replace github.com/urnetwork/warp => $BUILD_HOME/warp" ]] || return 55
 [[ "$WEB_BUILD_CHECKS" == caller-value && "$URNETWORK_ROOT" == caller-root && "$UR_PRESERVE_NETWORK_STATS" == caller-value && -z "${GOWORK:-}" ]] || exit 53
 [[ ! -e "$(<"$BUILD_HOME/gowork-path")" ]] || exit 56
 `
-	result := runComponent(t, source, setup)
-	if result.exitCode != 0 || strings.ReplaceAll(result.events, "message\n", "") != "web-image\npromoted-browser\nmmm-image\nrelease-continued\n" {
+	result := runComponent(t, source, setup, "TEST_REAL_GO="+filepath.Join(runtime.GOROOT(), "bin", "go"))
+	if result.exitCode != 0 || strings.ReplaceAll(result.events, "message\n", "") != "web-image\npromoted-browser\nmmm-image\nmanager-image\nrelease-continued\n" {
 		t.Fatalf("final site build settings are wrong or leaked outside their build commands: %+v", result)
 	}
 }
@@ -105,6 +116,9 @@ func TestRunSiteChecksFollowLocalizationAndPrecedeReleaseAllocation(t *testing.T
 	for _, step := range []string{
 		"error_trap 'ur.io content dates update'",
 		"error_trap 'localizations codegen'",
+		"error_trap 'onboarding email templates before release preparation'",
+		"error_trap 'Brevo generator state contracts before release preparation'",
+		"error_trap 'linux auth/session and UI preflight'",
 		"error_trap 'build bootstrap warpctl'",
 		"error_trap 'early read-only deployment preflight'",
 		"error_trap 'web build checks'",

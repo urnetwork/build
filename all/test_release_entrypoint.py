@@ -23,6 +23,10 @@ import importlib.util
 HERE = Path(__file__).resolve().parent
 XOPS = HERE.parents[1] / "xops"
 VERSION = "2026.10.15-123456789"
+# go_link_check of the SDK stage's Go artifacts, relative to the fixture root.
+SDK_LINK_CHECK = "go-link-check:" + " ".join("build/sdk/" + path for path in (
+    "build/android/URnetworkSdk.aar", "build/apple/URnetworkSdk.xcframework",
+    "build/apple/URnetworkExtensionSdk.xcframework", "js/wasm", "cgo/build/linux"))
 
 
 FAKE_TOOL = r'''#!PYTHON
@@ -48,7 +52,7 @@ elif name=="git":
         event("FORBIDDEN-GIT:"+" ".join(args)); sys.exit(91)
     os.execv("REALGIT",["REALGIT",*args])
 elif name=="go":
-    if args==["version"]: print("go version go1.27.3 darwin/arm64")
+    if args==["version"]: print("go version go1.27.5 darwin/arm64")
     # Probe genuine effective Go settings, including the three private-module
     # prefixes. Constant fake values previously hid a real resume-order bug.
     elif args[:2]==["env","-json"]: os.execv("REALGO",["REALGO",*args])
@@ -61,6 +65,10 @@ elif name=="go":
             event("cli-build:"+pathlib.Path.cwd().name+":"+os.environ["GOOS"]+"/"+os.environ["GOARCH"])
         else: event("preflight-build")
         put(args[args.index("-o")+1],b"#!/bin/sh\nexit 0\n")
+    elif args[:4]==["-C",str(root/"build/all"),"run","./golinkcheck"]:
+        # go_link_check_test.go runs all/golinkcheck on real Go programs. Here
+        # it records which synthetic outputs reach it, and when.
+        event("go-link-check:"+" ".join(str(pathlib.Path(a).relative_to(root)) for a in args[4:]))
     else: event("FORBIDDEN-GO:"+" ".join(args)); sys.exit(92)
 elif name=="make":
     event("make:"+str(pathlib.Path.cwd().relative_to(root)))
@@ -143,7 +151,9 @@ class CanonicalEntrypoint(unittest.TestCase):
                        BUILD_OUT=str(cls.home/"Google Drive/My Drive/URnetwork/Build"), NPM_TOKEN="synthetic-only",
                        SDK_PACKAGE_CHANNEL="nightly", FDROID_VERSION_CODE_OFFSETS="0 2 3", STAGE_SECONDS="60",
                        ANDROID_NDK_HOME=str(cls.root/"android-sdk/ndk/29.0.14206865"))
-        cls.write(cls.home/".zprofile", 'export PATH="'+str(cls.bin)+':$PATH"\n')
+        # This fixture intentionally seals deployment disabled. Apply that
+        # synthetic host policy after the production wrapper's enabled default.
+        cls.write(cls.home/".zprofile", 'export PATH="'+str(cls.bin)+':$PATH"\nexport WARP_SKIP_DEPLOY=1\n')
         for name in (".keychain-pw", ".identity.p12", ".p12-pw"):
             cls.write(cls.home/name, "synthetic-only")
         cls.write(cls.root/"nvm/nvm.sh", "# synthetic nvm\n")
@@ -176,9 +186,9 @@ class CanonicalEntrypoint(unittest.TestCase):
         # that exact function here; the unchanged resume entrypoint must derive
         # identical settings BEFORE its first validation, with no adoption.
         cls.env = cls.private_go_environment(cls.env)
-        modules=("glog","connect","userwireguard","goidenticons","proxy","sidecar","sdk","sn","server","android","apple","windows","linux","web","warp","localizations","extension")
+        modules=("glog","quic-go","connect","userwireguard","goidenticons","proxy","sidecar","sdk","sn","server","openwrt","android","apple","windows","linux","web","warp","localizations","extension")
         cls.write(cls.build/".gitmodules", "".join(f'[submodule "{name}"]\n\tpath = {name}\n' for name in modules))
-        standalone=("config","vault","release","localizations","gvisor","sdk","mmm","goidenticons","connect","glog","sidecar","userwireguard","examples","xops")
+        standalone=("config","vault","release","localizations","gvisor","sdk","mmm","goidenticons","connect","glog","quic-go","sidecar","userwireguard","examples","xops")
         for name in (*standalone, *("build/"+n for n in modules)):
             repo=cls.root/name
             repo.mkdir(parents=True,exist_ok=True)
@@ -196,6 +206,8 @@ class CanonicalEntrypoint(unittest.TestCase):
             cls.commit_repo(repo)
         cls.write(cls.build/".gitignore", "".join(name+"/\n" for name in modules)+"changelogs/\n")
         cls.commit_repo(cls.build)
+        # sidecar is a tagged component here (release-state.py
+        # TAGGED_COMPONENTS), with smtpproof's nested tag beside its own
         for repo in [cls.build,*(cls.build/name for name in modules)]:
             subprocess.run([cls.real_git,"-C",str(repo),"remote","add","origin",str(repo)],check=True,capture_output=True)
             for offset in (0,2,3) if repo==cls.build else (0,):
@@ -205,7 +217,7 @@ class CanonicalEntrypoint(unittest.TestCase):
                     subprocess.run([cls.real_git,"-C",str(repo),"tag","smtpproof/v"+version],check=True,capture_output=True)
         for name in ("sdk/build/go.sum","sdk/cgo/go.sum","sdk/js/go.sum"):
             cls.write(cls.build/name,"pinned generated module graph\n")
-        cls.write(cls.build/"sdk/cgo/go.mod", "module fixture.invalid/sdk\n\ngo 1.27.3\n")
+        cls.write(cls.build/"sdk/cgo/go.mod", "module fixture.invalid/sdk\n\ngo 1.27.4\n")
         for name in ("windows-base.qcow2", "windows-key", "uefi-code", "uefi-vars"):
             cls.write(cls.root/name, "synthetic Windows build prerequisite\n")
         fingerprint=subprocess.run(["/bin/bash","-c",'source "$1"; win_init; expected="$(win_sdk_go_version "$2")"; win_provision_contract_fingerprint "$expected"',"fixture-windows",str(cls.build/"all/windows/lib.sh"),str(cls.build/"sdk/cgo/go.mod")],env=cls.env,capture_output=True,text=True,timeout=10)
@@ -224,14 +236,30 @@ class CanonicalEntrypoint(unittest.TestCase):
         state=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(state)
         cls.state=state
+        source = {"build/sidecar": state.repository_snapshot(cls.build/"sidecar")}
         for name,paths in {"web":[cls.build/"web/web/build/preview.ur.xyz"],"mmm":[cls.root/"mmm/mmm/build/preview.ur.io",cls.root/"mmm/mmm/build/lag.dev"]}.items():
             for path in paths: cls.write(path/"index.html","passed candidate output")
-            cls.write(directory/(name+"-candidate.json"),json.dumps({"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(paths),"sources":{"synthetic":"passed candidate input"}}))
+            cls.write(directory/(name+"-candidate.json"),json.dumps({"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(paths),"sources":source}))
         prepared=[directory/"web-candidate.json",directory/"mmm-candidate.json",cls.build/"sdk/js/build",cls.build/"sdk/js/wasm",cls.build/"sdk/js/release",cls.build/"sdk/packaging/release/plan.json"]
         command=[sys.executable,str(cls.build/"all/release-state.py"),"locked",str(cls.root),"--",sys.executable,str(cls.build/"all/release-state.py"),"seal",str(cls.root),VERSION,*map(str,prepared)]
         result=subprocess.run(command,env=cls.env,capture_output=True,text=True,timeout=60)
         if result.returncode:
             raise AssertionError("fixture seal failed: "+result.stdout+result.stderr)
+        # A release refreshes the IP databases and the OFAC crypto addresses
+        # right after its deployment preflight, before the draft release and
+        # the SDK stages, so a resume after a later failure finds both config
+        # data stages complete. Record them complete with retained synthetic
+        # outputs at the paths run.sh declares; the fake tools refuse the
+        # refreshes themselves.
+        warp_version="+".join(VERSION.rsplit("-",1))
+        for stage in ("ip-databases","crypto-sanctions"):
+            output=Path(cls.env["BUILD_OUT"])/stage/("release-"+warp_version)
+            cls.write(output/"receipt.txt","synthetic completed "+stage+"\n")
+            for action in ("begin","complete"):
+                command=[sys.executable,str(cls.build/"all/release-state.py"),"locked",str(cls.root),"--",sys.executable,str(cls.build/"all/release-state.py"),action,str(cls.root),VERSION,stage,str(output)]
+                result=subprocess.run(command,env=cls.env,capture_output=True,text=True,timeout=60)
+                if result.returncode:
+                    raise AssertionError("fixture "+stage+" "+action+" failed: "+result.stdout+result.stderr)
 
     @classmethod
     def tearDownClass(cls):
@@ -264,12 +292,19 @@ class CanonicalEntrypoint(unittest.TestCase):
         first=self.invoke("--resume",VERSION)
         self.assertEqual(first.returncode,37,first.stdout+first.stderr)
         self.assertIn("--resume "+VERSION,first.stdout+first.stderr)
+        # The completed config data stages, which precede the SDK, are reused.
+        for stage in ("ip-databases","crypto-sanctions"):
+            self.assertIn("reuse "+stage+": verified",first.stdout+first.stderr)
         first_events=(self.root/"events").read_text().splitlines()
         self.assertEqual(first_events.count("make:build/sdk/build"),1)
         self.assertEqual(first_events.count("make:mmm/mmm"),1)
         browser=self.root/".release-checkpoints"/VERSION/"ur-browser"
         shutil.rmtree(browser)
         self.assertEqual(first_events.count("sdk-mobile"),1)
+        # The SDK's Go artifacts are link checked right after they are built.
+        self.assertEqual(first_events.count(SDK_LINK_CHECK),1,first_events)
+        self.assertLess(first_events.index("make:build/sdk/build"),first_events.index(SDK_LINK_CHECK),first_events)
+        self.assertLess(first_events.index(SDK_LINK_CHECK),first_events.index("sdk-mobile"),first_events)
         self.assertNotIn("preflight:main-lan",first_events)  # fixture explicitly skips deployment
         self.assertFalse([e for e in first_events if e.startswith("FORBIDDEN")],first_events)
         self.write(self.root/"allow-mobile","dependency restored")
@@ -285,6 +320,10 @@ class CanonicalEntrypoint(unittest.TestCase):
         events=(self.root/"events").read_text().splitlines()
         self.assertEqual(events.count("make:build/sdk/build"),1,events)
         self.assertEqual(events.count("sdk-mobile"),2,events)
+        # A reused stage's retained outputs are checked again, before upload.
+        self.assertEqual(events.count(SDK_LINK_CHECK),2,events)
+        second_events=events[len(first_events):]
+        self.assertLess(second_events.index(SDK_LINK_CHECK),second_events.index("publication:asset"),second_events)
         self.assertEqual(events.count("preflight:main-lan"),0,events)
         self.assertFalse([e for e in events if e.startswith("FORBIDDEN")],events)
         manifests=list((self.root/".release-checkpoints").glob("*/manifest.json"))
@@ -308,6 +347,14 @@ class CanonicalEntrypoint(unittest.TestCase):
         for pkg,count in (("miner",12),("validator",4),("snclaim",4)):
             self.assertEqual(sum(event.startswith("cli-build:"+pkg+":") for event in cli_events),count)
             self.assertEqual(value["stages"]["cli-"+pkg]["state"],"complete")
+            # Each tool's binaries are link checked after its last build and
+            # before its upload.
+            check="go-link-check:build/sn/v2026/cli/"+pkg+"/build"
+            self.assertEqual(events.count(check),1,events)
+            last_build=max(i for i,event in enumerate(events) if event.startswith("cli-build:"+pkg+":"))
+            upload=events.index("publication:asset",last_build)
+            self.assertLess(last_build,events.index(check),events)
+            self.assertLess(events.index(check),upload,events)
         self.assertIn("make:build/server/v2026/bringyourctl",events)
         self.assertFalse([event for event in events if event.startswith("FORBIDDEN")],events)
 
@@ -355,6 +402,9 @@ class CanonicalEntrypoint(unittest.TestCase):
         self.assertEqual(events.count("make:mmm/mmm"),1)
         self.assertEqual((self.root/".release-checkpoints"/VERSION/"ur-browser/v1/sidecar.wasm").read_bytes(),b"sidecar.wasm")
         self.assertEqual(events.count("sdk-mobile"),2)
+        # Restored retained binaries are checked as rebuilt ones are.
+        for pkg in ("miner","validator","snclaim"):
+            self.assertEqual(events.count("go-link-check:build/sn/v2026/cli/"+pkg+"/build"),2,events)
 
         # A corrupt retained CLI output cannot silently become a rebuild.
         retained=Path(value["stages"]["cli-miner"]["outputs"][0]["path"])

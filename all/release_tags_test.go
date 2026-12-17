@@ -132,8 +132,8 @@ func TestEveryReleaseMakefileKeepsThePendingTagOffMain(t *testing.T) {
 			}
 		}
 	}
-	if serverMakefiles < 7 {
-		t.Fatalf("run.sh builds %d server Makefiles; the guard expected every one of api, taskworker, connect, mcp, gossip, alt and proxy", serverMakefiles)
+	if serverMakefiles < 6 {
+		t.Fatalf("run.sh builds %d server Makefiles; the guard expected every one of api, taskworker, connect, mcp, gossip and proxy", serverMakefiles)
 	}
 }
 

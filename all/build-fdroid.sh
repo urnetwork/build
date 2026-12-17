@@ -61,7 +61,7 @@ container_build() {
     sudo apt-get update
     sudo apt-get install -y -t trixie openjdk-21-jdk-headless
     sudo update-alternatives --auto java
-    curl -L https://go.dev/dl/go1.27.3.linux-amd64.tar.gz | sudo tar -xz -C /usr/local/
+    curl -L https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | sudo tar -xz -C /usr/local/
     # The buildserver image does not promise a system Go. The archive above is
     # installed outside Debian's default PATH, and Gradle's Exec task preserves
     # this environment when it launches the SDK Makefile. Put the pinned tool
@@ -95,10 +95,10 @@ container_build() {
     go_version=$(go version 2> /dev/null || true)
     if [ "$go_version" == "" ]; then
         echo "go check: go will use /usr/local/go ($(/usr/local/go/bin/go version))"
-    elif [[ "$go_version" =~ ^"go version go1.27.3"[[:space:]] ]]; then
+    elif [[ "$go_version" =~ ^"go version go1.27.5"[[:space:]] ]]; then
         echo "go check: go will use $(command -v go) ($go_version)"
     else
-        echo "go check: system go must either be 1.27.3 or not installed"
+        echo "go check: system go must either be 1.27.5 or not installed"
         exit 1
     fi
     java_version=$(java -version 2>&1 || true)
@@ -131,14 +131,17 @@ BUILD_HOME="${BUILD_HOME:-$(dirname "$here")}"
 # Optionally stage local working-tree repos over the build root so this builds
 # LOCAL (possibly uncommitted) changes. No-op unless SRC_HOME / SRC_<REPO> is set
 # (release builds via run.sh stage BUILD_HOME themselves and pass no SRC_*).
-# The gradle `buildSdk` task builds the aar from sdk (whose go.mod replaces
-# connect, glog, goidenticons, gvisor and sidecar), so all of them must be staged
-# together, plus the android app repo. NOTE: the android repo must already carry the ungoogle gradle settings +
-# app/local.properties (warp.version/warp.version_code); staging copies your local
-# android working tree AS-IS, so configure it before building.
+# The gradle `buildSdk` task builds the aar from sdk (whose go.mod replaces sdk,
+# connect, glog, quic-go, goidenticons, gvisor and sidecar), so they must be staged
+# together, plus the android app repo. The aar also binds the sdk's hotspot proxy,
+# which builds with the proxy repo and its userwireguard requirement (sdk/build's
+# go.mod replaces both), so those are staged with the sdk too. NOTE: the android
+# repo must already carry the ungoogle gradle settings + app/local.properties
+# (warp.version/warp.version_code); staging copies your local android working
+# tree AS-IS, so configure it before building.
 # shellcheck source=stage-local-repos.sh
 source "$here/stage-local-repos.sh"
-stage_local_repos sdk connect gvisor glog goidenticons sidecar android
+stage_local_repos sdk connect gvisor glog quic-go goidenticons sidecar proxy userwireguard android
 
 echo ">>> building the android github flavor in the fdroid buildserver container (android on branch $(git -C "$BUILD_HOME/android" branch --show-current))"
 docker pull registry.gitlab.com/fdroid/fdroidserver:buildserver

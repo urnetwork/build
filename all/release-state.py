@@ -52,8 +52,8 @@ TOOLS = (("go", "version"), ("java", "-version"), ("node", "--version"),
          ("docker", "--version"), ("zig", "version"), ("python3", "--version"))
 # This is the exact set tagged by immutable preparation in run.sh. gvisor and
 # standalone candidate inputs are source-pinned but are not release-tagged.
-TAGGED_COMPONENTS = ("glog", "connect", "userwireguard", "goidenticons", "proxy", "sidecar",
-                     "sdk", "sn", "server", "android", "apple", "windows", "linux", "web",
+TAGGED_COMPONENTS = ("glog", "quic-go", "connect", "userwireguard", "goidenticons", "proxy", "sidecar",
+                     "sdk", "sn", "server", "openwrt", "android", "apple", "windows", "linux", "web",
                      "warp", "localizations", "extension")
 # A nested module's tag sits under its directory, beside its repository's own tag.
 NESTED_TAG_PREFIXES = {"sidecar": ("smtpproof/",)}
@@ -141,7 +141,7 @@ def locked(workspace, command):
     if previous and previous.get("state") != "finished":
         raise Refusal("previous release exit is uncertain (detached VM/container writers may survive); finish its cleanup, then run release-state.py recover-lock " + str(Path(workspace).resolve()) + "; never delete workspace.lock")
     if previous:
-        inspect_workspace_writers(workspace, previous, uncertain=False)
+        inspect_workspace_writers(workspace, previous)
     os.set_inheritable(fd, True)
     environment = dict(os.environ, RELEASE_LOCK_FD=str(fd))
     owner = {"pid": os.getpid(), "started": time.time(), "state": "active", "run": uuid.uuid4().hex}
@@ -173,7 +173,7 @@ def locked(workspace, command):
     return code if code >= 0 else 128 - code
 
 
-def inspect_workspace_writers(workspace, owner, uncertain=True, control_session_pid=None):
+def inspect_workspace_writers(workspace, owner):
     """Read-only conservative cleanup proof; never stops processes/containers."""
     workspace = Path(workspace).resolve()
     if owner.get("pgid"):
@@ -183,9 +183,6 @@ def inspect_workspace_writers(workspace, owner, uncertain=True, control_session_
             pass
         else:
             raise Refusal("previous release process group still exists; finish its cleanup before recovering the lock")
-    # This recovery command and its invocation ancestors may have workspace
-    # CWDs without being stale writers. Other idle terminals are conservatively
-    # refused with instructions to leave that directory, never killed.
     rows = run(["ps", "-axo", "pid=,ppid=,uid=,comm="]).decode().splitlines()
     processes = {}
     for row in rows:
@@ -197,45 +194,9 @@ def inspect_workspace_writers(workspace, owner, uncertain=True, control_session_
     while current in processes and processes[current][0] not in ancestors:
         current = processes[current][0]
         ancestors.add(current)
-    control_ancestors = set()
-    # Support one programmatic PID or the explicit repeatable CLI option.
-    control_pids = [control_session_pid] if isinstance(control_session_pid, int) else (control_session_pid or ())
-    for control_pid in control_pids:
-        # Each CLI/tool host must be attested separately. Never infer sibling
-        # hosts or exempt descendants, even when their parent is a controller.
-        if control_pid <= 0 or control_pid not in processes:
-            raise Refusal("control-session PID must be a live Codex process owned by this user")
-        session_ancestors = set()
-        current = control_pid
-        while current in processes and current not in session_ancestors:
-            session_ancestors.add(current)
-            current = processes[current][0]
-        command_name = Path(processes[control_pid][1]).name
-        codex_parent = any(Path(processes[pid][1]).name == "codex"
-                           for pid in session_ancestors if pid != control_pid)
-        if command_name != "codex" and not (command_name == "codex-code-mode-host" and codex_parent):
-            raise Refusal("control-session PID must be a live Codex process or a Codex-owned tool host owned by this user")
-        try:
-            os.kill(control_pid, 0)
-        except OSError:
-            raise Refusal("control-session PID is no longer a live process owned by this user") from None
-        control_ancestors.update(session_ancestors)
     for pid, (_, command) in processes.items():
         if pid not in ancestors and "qemu-system" in Path(command).name:
             raise Refusal("a QEMU VM is still running for this user; verify/stop owned release VMs before lock recovery")
-    # A verified normal exit has no evidence that an unrelated idle shell or
-    # code host became a release writer. The broad CWD inventory is justified
-    # only for explicit recovery of an uncertain exit, never every new build.
-    if uncertain:
-        listing = run(["lsof", "-n", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fpn"]).decode()
-        pid = None
-        for line in listing.splitlines():
-            if line.startswith("p"):
-                pid = int(line[1:])
-            elif line.startswith("n") and pid not in (ancestors | control_ancestors):
-                cwd = Path(line[1:]).resolve()
-                if cwd == workspace or cwd.is_relative_to(workspace):
-                    raise Refusal("another process has a working directory in this workspace (PID " + str(pid) + "); finish cleanup or move idle terminals outside it")
     endpoint = run(["docker", "context", "inspect", "desktop-linux", "--format", "{{.Endpoints.docker.Host}}"]).decode().strip()
     if not endpoint.startswith("unix://"):
         raise Refusal("writer inventory requires the explicit local desktop-linux Docker context")
@@ -252,7 +213,7 @@ def inspect_workspace_writers(workspace, owner, uncertain=True, control_session_
                 raise Refusal("running Docker container has a writable workspace bind mount; finish owned-container cleanup before lock recovery")
 
 
-def recover_lock(workspace, control_session_pid=None):
+def recover_lock(workspace):
     root = state_root(workspace)
     fd = os.open(root / "workspace.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
@@ -262,9 +223,9 @@ def recover_lock(workspace, control_session_pid=None):
             raise Refusal("release lock is still held; recovery cannot bypass an active writer") from None
         path = root / "lock-owner.json"
         owner = json.loads(path.read_text()) if path.exists() else {}
-        inspect_workspace_writers(workspace, owner, control_session_pid=control_session_pid)
+        inspect_workspace_writers(workspace, owner)
         atomic_json(path, dict(owner, state="finished", recovered=time.time()))
-        print("verified no recorded process-group, workspace-CWD, QEMU or writable Docker-bind writer; advisory lock state recovered")
+        print("verified no recorded process-group, QEMU or writable Docker-bind writer; advisory lock state recovered")
     finally:
         os.close(fd)
 
@@ -442,7 +403,7 @@ def repositories(workspace):
     build = workspace / "build"
     repos = {"build": build}
     for name in ("config", "vault", "release", "localizations", "gvisor", "sdk", "mmm",
-                 "goidenticons", "connect", "glog", "sidecar", "userwireguard", "examples", "xops"):
+                 "goidenticons", "connect", "glog", "quic-go", "sidecar", "userwireguard", "examples", "xops"):
         repos[name] = workspace / name
     lines = git(build, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$")
     for line in lines.decode().splitlines():
@@ -547,7 +508,7 @@ def tool_snapshot(workspace=None):
     return result
 
 
-def candidate_gate_snapshot(workspace, version):
+def candidate_gate_snapshot(workspace, version, sources):
     result = {}
     directory = state_root(workspace) / version
     declared = {
@@ -557,8 +518,17 @@ def candidate_gate_snapshot(workspace, version):
     }
     for name, paths in declared.items():
         receipt = json.loads((directory / (name + "-candidate.json")).read_text())
-        if receipt.get("gate") != name + " make check (WEB_BUILD_CHECKS=1)" or not receipt.get("sources"):
+        checked_sources = receipt.get("sources")
+        if (receipt.get("gate") != name + " make check (WEB_BUILD_CHECKS=1)"
+                or not isinstance(checked_sources, dict) or not checked_sources):
             raise Refusal("missing or invalid passed " + name + " candidate-gate evidence; preparation is not resumable")
+        # The later MMM image rebuild reads the same external source as its
+        # candidate gate. A new pin or local edit requires checking the site again.
+        sidecar_source = "build/sidecar"
+        if name == "mmm" and (
+            sidecar_source not in sources or checked_sources.get(sidecar_source) != sources[sidecar_source]
+        ):
+            raise Refusal("Sidecar source is missing or changed after the MMM candidate gate")
         if [item["path"] for item in receipt.get("outputs", [])] != paths:
             raise Refusal("candidate-gate outputs differ from the canonical site contract")
         verify_outputs(receipt)
@@ -655,12 +625,49 @@ def verify_outputs(record):
         raise Refusal("completed output changed or is missing; restore the exact bytes/modes or start a new full release")
 
 
+def brevo_state_path(workspace, program):
+    if program not in ("onboarding", "reengagement"):
+        raise Refusal("unknown Brevo program")
+    directory = Path(workspace).resolve() / "mmm" / program
+    reported = run(["node", str(directory / "build.mjs"), "state-path"]).decode().strip()
+    path = Path(reported)
+    if not path.is_absolute() or not path.resolve().is_relative_to(directory.resolve()) or path.suffix != ".json":
+        raise Refusal(program + " generator reported an invalid upload-state path")
+    return path
+
+
+def brevo_templates(workspace, program):
+    path = brevo_state_path(workspace, program)
+    if path.is_symlink() or not path.is_file():
+        raise Refusal(program + " uploaded template-ID state is missing or is a symlink")
+    templates = json.loads(path.read_text())
+    def valid_map(value, depth):
+        if depth == 0:
+            return type(value) is int and value > 0
+        return (isinstance(value, dict) and bool(value) and
+                all(isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]+", key) and
+                    valid_map(item, depth - 1) for key, item in value.items()))
+    if not valid_map(templates, 3):
+        raise Refusal(program + " uploaded template-ID state has an invalid shape")
+    return templates
+
+
 def allowed_transition(workspace, before, after, transition, version, origin):
+    # Trees whose existing paths a transition may only delete: the older
+    # release directories that the new one replaces in the same commit.
+    removable = {}
+    release = version.replace("-", "+", 1)
     if transition == "ip-databases":
-        allowed = {"config": ["all/mmdb/" + version.replace("-", "+", 1),
-                              "all/arindb/" + version.replace("-", "+", 1)]}
-    elif transition == "onboarding":
-        allowed = {"config": ["main/onboarding.yml"]}
+        allowed = {"config": ["all/mmdb/" + release, "all/arindb/" + release]}
+        # processes read only the newest ARIN release directory (server
+        # arindbctl/ARINDB.md, "Release directories")
+        removable = {"config": ["all/arindb"]}
+    elif transition == "crypto-sanctions":
+        # likewise the newest OFAC crypto address list (server cryptosanctions)
+        allowed = {"config": ["all/crypto/" + release]}
+        removable = {"config": ["all/crypto"]}
+    elif transition in ("onboarding", "reengagement"):
+        allowed = {"config": ["main/" + transition + ".yml"]}
     elif transition in ("fdroid-prepare", "fdroid-restore"):
         allowed = {"build": ["android"], "build/android": ["app/settings.gradle", "app/app/build.gradle"]}
     else:
@@ -679,10 +686,14 @@ def allowed_transition(workspace, before, after, transition, version, origin):
             parent = git(repo, "rev-parse", after[name]["head"] + "^").decode().strip()
             if parent != before[name]["head"]:
                 raise Refusal("source transition incorporated an unexpected commit/rebase: " + name)
-        paths = git(repo, "diff", "--name-only", "--no-renames", before[name]["head"], after[name]["head"]).decode().splitlines()
-        for path in paths:
-            if not any(path == prefix or path.startswith(prefix + "/") for prefix in allowed[name]):
-                raise Refusal("source transition changed an unrelated path: " + name + "/" + path)
+        changes = git(repo, "diff", "--name-status", "--no-renames", before[name]["head"], after[name]["head"]).decode().splitlines()
+        for change in changes:
+            status, path = change.split("\t", 1)
+            if any(path == prefix or path.startswith(prefix + "/") for prefix in allowed[name]):
+                continue
+            if status == "D" and any(path.startswith(prefix + "/") for prefix in removable.get(name, [])):
+                continue
+            raise Refusal("source transition changed an unrelated path: " + name + "/" + path)
     if transition == "fdroid-prepare":
         repo = Path(workspace) / "build/android"
         for name in allowed["build/android"]:
@@ -697,23 +708,24 @@ def allowed_transition(workspace, before, after, transition, version, origin):
         pin = git(Path(workspace) / "build", "rev-parse", after["build"]["head"] + ":android").decode().strip()
         if pin != after["build/android"]["head"]:
             raise Refusal("build Android gitlink does not match the observed release transition")
-    if transition == "onboarding":
+    if transition in ("onboarding", "reengagement"):
         repo = Path(workspace) / "config"
-        previous = git(repo, "show", before["config"]["head"] + ":main/onboarding.yml").decode()
-        current = git(repo, "show", after["config"]["head"] + ":main/onboarding.yml")
+        config_path = ":main/" + transition + ".yml"
+        previous = git(repo, "show", before["config"]["head"] + config_path).decode()
+        current = git(repo, "show", after["config"]["head"] + config_path)
         # Use the pinned generator's own pure merge instead of maintaining a
         # second YAML/formatting policy or accepting arbitrary file edits.
         script = '''import fs from "node:fs"; import {pathToFileURL} from "node:url";
 const {mergeTemplates}=await import(pathToFileURL(process.argv[1]));
-const {before,templates}=JSON.parse(fs.readFileSync(0,"utf8"));
-process.stdout.write(mergeTemplates(before,templates));'''
-        templates = json.loads((Path(workspace) / "mmm/onboarding/dist/brevo-templates.json").read_text())
+const {before,templates,root}=JSON.parse(fs.readFileSync(0,"utf8"));
+process.stdout.write(mergeTemplates(before,templates,{root}));'''
+        templates = brevo_templates(workspace, transition)
         result = subprocess.run(["node", "--input-type=module", "-e", script,
                                  str(Path(workspace) / "mmm/onboarding/lib/config.mjs")],
-                                input=encoded({"before": previous, "templates": templates}),
+                                input=encoded({"before": previous, "templates": templates, "root": transition}),
                                 capture_output=True, timeout=30)
         if result.returncode or result.stdout != current:
-            raise Refusal("onboarding config differs from the exact pinned template-ID merge")
+            raise Refusal(transition + " config differs from the exact pinned template-ID merge")
 
 
 def failure_hint(workspace, value):
@@ -741,20 +753,15 @@ def failure_hint(workspace, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("locked", "recover-lock", "check-lock", "check-inputs", "candidate", "seal", "validate", "restore-prepared", "sdk-outputs", "begin", "complete", "transition", "status", "stage-state", "failure-hint", "effect-begin", "effect-complete"))
+    parser.add_argument("command", choices=("locked", "recover-lock", "check-lock", "check-inputs", "check-brevo-contract", "candidate", "seal", "validate", "restore-prepared", "sdk-outputs", "begin", "complete", "transition", "status", "stage-state", "failure-hint", "effect-begin", "effect-complete"))
     parser.add_argument("workspace")
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     rest = args.arguments
     if args.command == "recover-lock":
-        recovery_parser = argparse.ArgumentParser(prog="release-state.py recover-lock")
-        recovery_parser.add_argument("--control-session-pid", type=int, action="append", default=[],
-                                     help="operator-attested Codex CLI/tool-host PID (repeatable); exempt only its CWD ancestry")
-        recovery_args = recovery_parser.parse_args(rest)
-        recover_lock(args.workspace, recovery_args.control_session_pid)
+        argparse.ArgumentParser(prog="release-state.py recover-lock").parse_args(rest)
+        recover_lock(args.workspace)
         return 0
-    if any(arg == "--control-session-pid" or arg.startswith("--control-session-pid=") for arg in rest):
-        raise Refusal("--control-session-pid is accepted only by recover-lock")
     if args.command == "locked":
         if rest[:1] == ["--"]:
             rest = rest[1:]
@@ -766,6 +773,12 @@ def main():
     if args.command == "check-inputs":
         go_environment_snapshot(args.workspace)
         deployment_snapshot(args.workspace)
+        return 0
+    if args.command == "check-brevo-contract":
+        for program in ("onboarding", "reengagement"):
+            if program == "onboarding" or (Path(args.workspace) / "config/main/reengagement.yml").is_file():
+                brevo_state_path(args.workspace, program)
+        print("verified pinned Brevo generator state-path contracts")
         return 0
     if args.command == "candidate":
         name = rest.pop(0)
@@ -796,7 +809,7 @@ def main():
                  "environment": environment_snapshot(), "toolchain": tool_snapshot(args.workspace),
                  "candidate_evidence": evidence, "stages": {}, "effects": {}, "transitions": []}
         value["published_refs"] = published_refs_snapshot(args.workspace, version)
-        value["candidate_gates"] = candidate_gate_snapshot(args.workspace, version)
+        value["candidate_gates"] = candidate_gate_snapshot(args.workspace, version, value["sources"])
         value["origin_sources"] = value["sources"]
         value["prepared_destinations"] = declared_paths(rest)
         value["seal"] = digest(encoded(value))

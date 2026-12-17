@@ -17,11 +17,12 @@ can verify a build on each platform before committing.
 | Linux | `build-linux.sh` | zig (cgo cross) + Docker (Ubuntu 22.04 daemon / 24.04 GUI) | `*.deb`, `*.install.tar.gz`, `*.rpm`, `*.pkg.tar.zst`, `*.AppImage` (amd64, arm64) |
 | Windows | `build-windows.sh` | QEMU/HVF Windows VM | `*.msi` (x64, arm64) |
 | Android (F-Droid) | `build-fdroid.sh` | Docker (F-Droid buildserver) | github/ungoogle `*.apk` |
+| OpenWrt | `openwrt/scripts/build-release.sh` | Go (static cross-builds) + Docker (`apk mkpkg`) | `urnetwork_<v>_<arch>.apk`, `urnetwork_<v>_<arch>.ipk`, `urnetwork-openwrt-<v>-linux-<goarch>.tar.gz` |
 
 For the iOS/macOS xcframework and the Play-store Android aar (the gomobile
 bindings, not covered by a `build-*.sh`), see `sdk/build/` — `make build_apple`
 and `make build_android` build them from the working tree directly (their
-`sdk/build/go.mod` already `replace`s sdk/connect/glog with the local repos).
+`sdk/build/go.mod` already `replace`s sdk/connect/glog/quic-go with the local repos).
 
 For the pipeline internals (VM/container plumbing, store submission), see
 `build/all/DESKTOP_BUILD.md`.
@@ -92,7 +93,7 @@ For the pipeline internals (VM/container plumbing, store submission), see
 > exception to this rule — that path is a build input, git-ignored and excluded
 > from the staging rsync, not source.)
 
-Each `build-*.sh` builds from `$BUILD_HOME/{sdk,connect,glog,sidecar,<app>}`. To build
+Each `build-*.sh` builds from `$BUILD_HOME/{sdk,connect,glog,quic-go,sidecar,<app>}`. To build
 your local working tree instead, point the script at your repos and it rsyncs
 them into `BUILD_HOME` first (via `build/all/stage-local-repos.sh`). Set either:
 
@@ -102,7 +103,7 @@ them into `BUILD_HOME` first (via `build/all/stage-local-repos.sh`). Set either:
   `SRC_HOME` for that repo.
 
 Each script stages the repos its cgo/aar build's `go.mod` replaces — **`sdk`,
-`connect`, `glog`, `goidenticons`, and `sidecar` (all of them, or the module graph mismatches)** — plus its
+`connect`, `glog`, `quic-go`, `goidenticons`, and `sidecar` (all of them, or the module graph mismatches)** — plus its
 app repo (`linux` / `windows` / `android`). Only the source tree is copied;
 `.git`, `build/`, `out/`, `node_modules/`, and test binaries are skipped, and the
 destination's own build outputs and `.git` are preserved.
@@ -156,6 +157,28 @@ OUT_DIR=/tmp/linux-out \
   `x86_64`/`aarch64`), and `URnetwork-<v>-<arch>.AppImage` in `OUT_DIR`
   (default `$BUILD_HOME/out/desktop/linux`). The AppImage has no `.zsync`.
 
+## OpenWrt — apk + ipk
+
+The openwrt repository builds its own release: a static Go binary
+(`CGO_ENABLED=0`) for each CPU family OpenWrt runs on (arm64, arm, amd64, 386
+and the four MIPS families, softfloat), packed as an `.apk` (OpenWrt 25.12 and
+the snapshots; `apk mkpkg` in a pinned Alpine container) and an `.ipk` (OpenWrt
+24.10) for each OpenWrt package architecture, plus the tarball its feed
+Makefile downloads. It checks every file, and runs the arm64 binary on
+OpenWrt's userland, before it returns. It builds the sibling checkouts its
+`go.mod` replaces (sdk, connect, glog, quic-go, goidenticons, gvisor):
+
+```bash
+cd openwrt
+VERSION=2026.1.1-1000000000 OUT_DIR=/tmp/openwrt-out scripts/build-release.sh arm64
+```
+
+- Name GOARCHes to limit the families (default: all eight); `run.sh` builds
+  all of them into `openwrt/build/release` and uploads every package.
+- `openwrt/test.sh`, which the release's test loop runs, builds and checks the
+  arm64 release; `openwrt/tests/openwrt-rootfs.sh` installs, upgrades and
+  removes the packages on OpenWrt 24.10, 25.12 and a snapshot (needs network).
+
 ## Windows — MSI
 
 Everything builds inside the local QEMU/HVF ARM Windows VM: it boots headless,
@@ -205,7 +228,7 @@ SRC_HOME=/Users/you/urnetwork \
 
 ## Caveats
 
-- Staging overwrites `BUILD_HOME/{sdk,connect,glog,<app>}`; re-stage via `run.sh`
+- Staging overwrites `BUILD_HOME/{sdk,connect,glog,quic-go,<app>}`; re-stage via `run.sh`
   before a release.
 - These are full app builds (deb+AppImage/MSI/APK), not just compiles — they take
   minutes (Windows the longest). A failure at the app-compile step means your

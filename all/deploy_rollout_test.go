@@ -3,6 +3,7 @@
 package allbuild
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -22,7 +23,29 @@ event_log="$1"
 sample_count_file="$2"
 build_home="$3"
 rollout_source="$4"
+fake_home="$5"
 : > "$event_log"
+
+# The validator-idle gate reads its Grafana credential from WARP_HOME's vault.
+# Point it at a fixture so no test can read a deployment vault.
+export WARP_HOME="$fake_home"
+unset WARP_VAULT_HOME
+if [[ "${FAKE_VAULT:-present}" = present ]]; then
+    mkdir -p "$fake_home/vault/main"
+    print -r -- "grafana:
+  admin_password: '$FAKE_PASSWORD'" > "$fake_home/vault/main/grafana.yml"
+fi
+clock_file="$fake_home/clock"
+rpc_count_file="$fake_home/rpc-count"
+grafana_count_file="$fake_home/grafana-count"
+fake_start="${FAKE_CLOCK_START:-1796800000}"
+print -r -- "$fake_start" > "$clock_file"
+print -r -- 0 > "$rpc_count_file"
+print -r -- 0 > "$grafana_count_file"
+freeze_rpc_count_file="$fake_home/freeze-rpc-count"
+freeze_report_count_file="$fake_home/freeze-report-count"
+print -r -- 0 > "$freeze_rpc_count_file"
+print -r -- 0 > "$freeze_report_count_file"
 
 record_event() {
     printf '%s' "$1" >> "$event_log"
@@ -111,8 +134,248 @@ dns_rollout_check() {
 }
 DNS_ROLLOUT_CHECK=${DNS_ROLLOUT_CHECK-dns_rollout_check}
 
+# The fake clock moves only when something sleeps.
+fake_now() {
+    local now
+    read now < "$clock_file"
+    print -r -- "$now"
+}
+
 sleep() {
     record_event sleep "$1"
+    print -r -- $(( $(fake_now) + $1 )) > "$clock_file"
+}
+
+date() {
+    if [[ "$*" != "-u +%s" ]]; then
+        record_event date "$@"
+        return 2
+    fi
+    fake_now
+}
+
+# The fake chain starts FAKE_INTO blocks into native epoch 26833 (whose
+# boundary is block 9683362) and makes a block every 12 fake seconds.
+fake_head() {
+    print -r -- $(( 9423802 + 360 * 721 + ${FAKE_INTO:-150} + ($(fake_now) - fake_start) / 12 ))
+}
+
+# The fake SN25 coordinator (the epoch freeze's clock): settlement epoch
+# FAKE_SETTLE_EPOCH ends FAKE_SETTLE_END_IN blocks after the fake head's
+# start, every epoch is 50400 blocks, and each epoch's root commit window is
+# FAKE_SETTLE_WINDOW blocks. By default the boundaries are days away.
+fake_start_head=$(( 9423802 + 360 * 721 + ${FAKE_INTO:-150} ))
+fake_settle() {
+    local -i head base passed=0
+    head=$(fake_head)
+    base=$(( fake_start_head + ${FAKE_SETTLE_END_IN:-30000} ))
+    if (( head >= base )); then
+        passed=$(( (head - base) / 50400 + 1 ))
+    fi
+    settle_epoch=$(( ${FAKE_SETTLE_EPOCH:-10} + passed ))
+    settle_end=$(( base + passed * 50400 ))
+}
+
+fake_settle_end_of() {
+    print -r -- $(( settle_end + ($1 - settle_epoch) * 50400 ))
+}
+
+# The freeze's JSON-RPC batches: the head and currentEpoch(), then
+# epochEndBlock and policyAt. Answers come in reverse id order, as a batch
+# answer may. FAKE_FREEZE_RPC: ok, fail (every RPC), litefail (only the
+# first RPC) or garbage.
+fake_freeze_rpc() {
+    local host="$1" body="$2" request id data selector answers="" answer
+    local -i calls call_argument
+    read calls < "$freeze_rpc_count_file"
+    (( calls += 1 ))
+    print -r -- "$calls" > "$freeze_rpc_count_file"
+    if [[ "${FAKE_FREEZE_EVENTS:-quiet}" = record ]]; then
+        record_event curl freeze-rpc "$host"
+    fi
+    case "${FAKE_FREEZE_RPC:-ok}" in
+        fail) return 7 ;;
+        litefail) [[ "$host" = lite ]] && return 7 ;;
+        garbage)
+            print -r -- '[{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"busy"}}]'
+            return 0
+            ;;
+    esac
+    fake_settle
+    for request in ${(f)"$(print -r -- "$body" | jq -r '.[] | "\(.id) \(.method) \(.params[0].data // "-") \(.params[0].to // "-")"')"}; do
+        id=${${(s: :)request}[1]}
+        data=${${(s: :)request}[3]}
+        if [[ "${${(s: :)request}[2]}" = eth_blockNumber ]]; then
+            answer=$(printf '"0x%x"' "$(fake_head)")
+        elif [[ "${${(s: :)request}[4]}" != 0xc18925925e2b7bb9059b7d696b8c92762ae86406 ]]; then
+            answer='"0x"'
+        else
+            selector=${data[1,10]}
+            call_argument=$(( 16#${data[11,-1]:-0} ))
+            case "$selector" in
+                0x76671808) answer=$(printf '"0x%064x"' "$settle_epoch") ;;
+                0xc5419226) answer=$(printf '"0x%064x"' "$(fake_settle_end_of "$call_argument")") ;;
+                0xb9a7f076)
+                    answer=$(printf '"0x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x%064x"' \
+                        7 0 9240028 50400 "${FAKE_SETTLE_WINDOW:-1200}" 900 75 8 1 20 1200 0 0)
+                    ;;
+                *) answer='"0x"' ;;
+            esac
+        fi
+        answers="{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${answer}}${answers:+,}${answers}"
+    done
+    print -r -- "[$answers]"
+}
+
+# The taskworkers' epoch-step report (the freeze's commit check). The fake
+# taskworker commits each ended epoch's root FAKE_COMMIT_AFTER blocks (150)
+# after its boundary, unless the window (plus the report's 75-block grace)
+# closes first; until then its newest report lists the epoch's close and
+# commit outstanding. An older report of another process always lists them,
+# so only the newest report may decide. FAKE_REPORT: ok, stale, fail or error.
+fake_report() {
+    local -i now head previous previous_end window sample deadline
+    local outstanding=""
+    now=$(fake_now)
+    head=$(fake_head)
+    fake_settle
+    previous=$(( settle_epoch - 1 ))
+    previous_end=$(fake_settle_end_of "$previous")
+    window=${FAKE_SETTLE_WINDOW:-1200}
+    sample=$(( now - 30 ))
+    [[ "${FAKE_REPORT:-ok}" = stale ]] && sample=$(( now - 1200 ))
+    deadline=$(( now + (previous_end + window - head) * 12 ))
+    if (( head < previous_end + ${FAKE_COMMIT_AFTER:-150} && head < previous_end + window + 75 )); then
+        outstanding=$(printf ',{"metric":{"__name__":"urnetwork_st_publish_step_outstanding_since_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1","epoch":"%d","step":"v2commit"},"value":[%d,"%d.5"]},{"metric":{"__name__":"urnetwork_st_publish_step_outstanding_since_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1","epoch":"%d","step":"v2close"},"value":[%d,"%d.5"]},{"metric":{"__name__":"urnetwork_st_publish_step_deadline_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1","epoch":"%d","step":"v2commit"},"value":[%d,"%d.5"]}' \
+            "$previous" "$now" "$(( now - (head - previous_end) * 12 ))" "$previous" "$now" "$(( now - (head - previous_end) * 12 ))" "$previous" "$now" "$deadline")
+    fi
+    printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"urnetwork_st_publish_step_sample_timestamp_seconds","env":"main","service":"taskworker","block":"g1","host":"edge-a","instance":"a1"},"value":[%d,"%d.25"]},{"metric":{"__name__":"urnetwork_st_publish_step_sample_timestamp_seconds","env":"main","service":"taskworker","block":"g2","host":"edge-b","instance":"b1"},"value":[%d,"%d.25"]},{"metric":{"__name__":"urnetwork_st_publish_step_outstanding_since_timestamp_seconds","env":"main","service":"taskworker","block":"g2","host":"edge-b","instance":"b1","epoch":"%d","step":"v2commit"},"value":[%d,"%d"]}%s]}}\n' \
+        "$now" "$sample" "$now" "$(( sample - 600 ))" "$previous" "$now" "$(( now - 3600 ))" "$outstanding"
+}
+
+# The fake validator finalizes each native epoch's intent FAKE_FINALIZE blocks
+# after its boundary; before that its newest intent is the previous epoch's,
+# applied. FAKE_GRAFANA shapes its health gauges.
+fake_gauges() {
+    local -i now head offset epoch left into intent_epoch intent_status sample progress=1
+    local host=validator-host sample_host=validator-host extra=""
+    now=$(fake_now)
+    head=$(fake_head)
+    offset=$(( head - 9423802 ))
+    epoch=$(( 26111 + (offset + 359) / 360 ))
+    left=$(( (360 - offset % 360) % 360 ))
+    into=$(( 360 - left ))
+    if (( into >= ${FAKE_FINALIZE:-100} )); then
+        intent_epoch=$epoch
+        intent_status=2
+    else
+        intent_epoch=$(( epoch - 1 ))
+        intent_status=3
+    fi
+    sample=$(( now - 30 ))
+    case "${FAKE_GRAFANA:-ok}" in
+        stale) sample=$(( now - 900 )) ;;
+        twohosts) extra=",{\"metric\":{\"__name__\":\"urnetwork_sn_validator_intent_status\",\"env\":\"main\",\"host\":\"standby-host\"},\"value\":[$now,\"2\"]}" ;;
+        splithosts) sample_host=standby-host ;;
+    esac
+    if [[ "${FAKE_GRAFANA:-ok}" = notok || "${FAKE_GRAFANA:-ok}" = nointent ]]; then
+        [[ "${FAKE_GRAFANA:-ok}" = notok ]] && progress=0
+        printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"urnetwork_sn_validator_progress_ok","env":"main","host":"%s"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_sample_timestamp_seconds","env":"main","host":"%s"},"value":[%d,"%d.25"]}]}}\n' \
+            "$host" "$now" "$progress" "$sample_host" "$now" "$sample"
+        return 0
+    fi
+    printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"urnetwork_sn_validator_intent_status","env":"main","host":"%s","job":"node"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_intent_native_epoch","env":"main","host":"%s","job":"node"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_progress_ok","env":"main","host":"%s","job":"node"},"value":[%d,"%d"]},{"metric":{"__name__":"urnetwork_sn_validator_sample_timestamp_seconds","env":"main","host":"%s","job":"node"},"value":[%d,"%d.388"]}%s]}}\n' \
+        "$host" "$now" "$intent_status" "$host" "$now" "$intent_epoch" "$host" "$now" "$progress" "$sample_host" "$now" "$sample" "$extra"
+}
+
+# The gate's two external reads. Grafana must receive the credential on
+# stdin as curl config, never in an argument.
+curl() {
+    local url="${@[-1]}" argument config
+    local -i calls
+    local body=""
+    local -i index
+    for (( index = 1; index < $#; index++ )); do
+        [[ "${@[index]}" = --data ]] && body="${@[index + 1]}"
+    done
+    case "$url" in
+        https://lite.chain.opentensor.ai|https://archive.chain.opentensor.ai)
+            if [[ "$body" = '['* ]]; then
+                fake_freeze_rpc "${${url#https://}%%.*}" "$body"
+                return $?
+            fi
+            if [[ "$url" != https://lite.chain.opentensor.ai ]]; then
+                record_event curl unexpected "$url"
+                return 2
+            fi
+            record_event curl rpc
+            read calls < "$rpc_count_file"
+            (( calls += 1 ))
+            print -r -- "$calls" > "$rpc_count_file"
+            if [[ "${FAKE_RPC:-ok}" = fail ]] && (( calls <= ${FAKE_RPC_FAIL_CALLS:-1000000} )); then
+                return 7
+            fi
+            if [[ "${FAKE_RPC:-ok}" = garbage ]]; then
+                print -r -- '{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"busy"}}'
+                return 0
+            fi
+            printf '{"jsonrpc":"2.0","result":"0x%x","id":1}\n' "$(fake_head)"
+            ;;
+        https://main-grafana.bringyour.com/api/datasources/proxy/uid/warp-mimir/api/v1/query)
+            config=$(cat)
+            for argument in "$@"; do
+                if [[ "$argument" = *"$FAKE_PASSWORD"* || "$argument" = *"$FAKE_AUTH"* ]]; then
+                    record_event curl grafana credential-in-argument
+                    return 22
+                fi
+            done
+            if [[ "$config" != "header = \"Authorization: Basic $FAKE_AUTH\"" ]]; then
+                record_event curl grafana bad-auth
+                return 22
+            fi
+            if [[ "$*" = *'query={__name__=~"urnetwork_st_publish_step_(sample|outstanding_since|deadline)_timestamp_seconds",env="main",service="taskworker"}'* ]]; then
+                read calls < "$freeze_report_count_file"
+                (( calls += 1 ))
+                print -r -- "$calls" > "$freeze_report_count_file"
+                if [[ "${FAKE_FREEZE_EVENTS:-quiet}" = record ]]; then
+                    record_event curl freeze-report
+                fi
+                case "${FAKE_REPORT:-ok}" in
+                    fail) return 22 ;;
+                    error)
+                        print -r -- '{"status":"error","errorType":"bad_data","error":"parse error"}'
+                        return 0
+                        ;;
+                esac
+                fake_report
+                return 0
+            fi
+            if [[ "$*" != *'query={__name__=~"urnetwork_sn_validator_(intent_status|intent_native_epoch|progress_ok|sample_timestamp_seconds)",env="main"}'* ]]; then
+                record_event curl grafana bad-query
+                return 22
+            fi
+            record_event curl grafana
+            read calls < "$grafana_count_file"
+            (( calls += 1 ))
+            print -r -- "$calls" > "$grafana_count_file"
+            case "${FAKE_GRAFANA:-ok}" in
+                fail)
+                    if (( calls <= ${FAKE_GRAFANA_FAIL_CALLS:-1000000} )); then
+                        return 22
+                    fi
+                    ;;
+                error)
+                    print -r -- '{"status":"error","errorType":"bad_data","error":"parse error"}'
+                    return 0
+                    ;;
+            esac
+            fake_gauges
+            ;;
+        *)
+            record_event curl unexpected "$url"
+            return 2
+            ;;
+    esac
 }
 
 BUILD_ENV=main
@@ -124,12 +387,27 @@ STAGE_SECONDS=60
 # Execute the exact source command used by run.sh. This catches entrypoint path
 # regressions while every external rollout boundary remains a local fake.
 eval "$rollout_source"
-if [[ -n "${SINGLE_SERVICE:-}" ]]; then
+if [[ -n "${DEPLOYS:-}" ]]; then
+    # service:percent[:preflight[:phase]] steps, in order
+    for deploy in ${(s: :)DEPLOYS}; do
+        warp_rollout_deploy "${(@s.:.)deploy}" || exit $?
+    done
+elif [[ -n "${FREEZE_GATE:-}" ]]; then
+    # label:scope, as run.sh gates its Main migration
+    epoch_freeze_gate "${FREEZE_GATE%%:*}" "${FREEZE_GATE#*:}" || exit $?
+    record_event passed
+elif [[ -n "${SINGLE_SERVICE:-}" ]]; then
     warp_rollout_deploy "$SINGLE_SERVICE" "${SINGLE_PERCENT:-25}"
 else
     warp_rollout
 fi
 `
+
+// The fixture vault's Grafana admin password, and the basic credential the
+// fake Grafana requires on curl's stdin.
+const rolloutFixturePassword = "fixture-admin-password"
+
+var rolloutFixtureAuth = base64.StdEncoding.EncodeToString([]byte("admin:" + rolloutFixturePassword))
 
 type rolloutResult struct {
 	exitCode int
@@ -170,6 +448,10 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 	tempDir := t.TempDir()
 	eventLog := filepath.Join(tempDir, "events")
 	sampleCountFile := filepath.Join(tempDir, "sample-count")
+	fakeHome := filepath.Join(tempDir, "home")
+	if err := os.Mkdir(fakeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	command := exec.Command(
 		"zsh",
 		"-c",
@@ -179,8 +461,14 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 		sampleCountFile,
 		filepath.Dir(rolloutRoot(t)),
 		rolloutSourceCommand(t),
+		fakeHome,
 	)
-	command.Env = append(os.Environ(), environment...)
+	command.Env = append(
+		os.Environ(),
+		"FAKE_PASSWORD="+rolloutFixturePassword,
+		"FAKE_AUTH="+rolloutFixtureAuth,
+	)
+	command.Env = append(command.Env, environment...)
 	output, err := command.CombinedOutput()
 	exitCode := 0
 	if err != nil {
@@ -250,16 +538,17 @@ func rolloutInitializesUnset(service string) bool {
 }
 
 // §19.11's staged list as each wave deploys it, mmm first, so no lb routes the mmm sites before mmm runs,
-// with the sidecar's services in its order and mxedge's platform listener after the router (QD-243).
-var rolloutStagedServices = []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"}
+// with the sidecar's services in its order and mxedge's platform listener after the router (QD-243), and
+// proxy closing every wave.
+var rolloutStagedServices = []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "proxy"}
 
 // The staged sidecar services whose SLO burn each wave reads first (D-OPS-9), in the wave's order.
 var rolloutBurnGatedServices = []string{"dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"}
 
-// The services each release deploys once, at 100%: those whose running versions cannot be sampled, smtpedge
+// The services each release deploys once, at 100%: gossip, whose running versions cannot be sampled, smtpedge
 // on its two sending hosts (D-OPS-11), and each edge host's dns signer, one host at a time in name order, with no NS
 // edge named here (owner decision 809).
-var rolloutSinglePassServices = []string{"gossip", "alt", "proxy", "smtpedge", "dnssigner-edge-a", "dnssigner-edge-b"}
+var rolloutSinglePassServices = []string{"gossip", "smtpedge", "dnssigner-edge-a", "dnssigner-edge-b"}
 
 // The signers' services the harness's services.yml runs by default, in the order it lists them.
 var rolloutConfigSigners = []string{"dnssigner-edge-b", "dnssigner-edge-a"}
@@ -270,21 +559,45 @@ const rolloutConfigServicesEvent = "warpctl\tls\tconfig-services\tmain"
 // The single pass's sidecar services whose SLO burn the last wave reads with the staged ones (D-OPS-9).
 var rolloutSinglePassBurnGatedServices = []string{"smtpedge"}
 
+// The validator-idle gate's two reads, as the fake boundaries record them.
+const (
+	gateRpcEvent     = "curl\trpc"
+	gateGrafanaEvent = "curl\tgrafana"
+)
+
+// A single-service run's one promotion: the validator-idle gate's two reads
+// and its report of the opening, then the deploy.
+func gatedSingleDeploy(service string, percent int, onlyOlder bool) []string {
+	return []string{
+		gateRpcEvent,
+		gateGrafanaEvent,
+		fmt.Sprintf("message\tmain[%d%%] %s: SN25 validator idle: intent 26833 finalized, 42 min to the next boundary (head 9683512)", percent, service),
+		deployEvent(service, percent, onlyOlder),
+		deployMessage(service, percent, onlyOlder),
+	}
+}
+
 // Assert the complete cumulative rollout order, zero convergence timeout on
-// every deploy, every only-older boundary, and the single pass for services
-// whose running versions cannot be sampled.
+// every deploy, every only-older boundary, proxy in every wave, and the single
+// pass for gossip.
 func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing.T) {
 	result := runRollout(t)
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
 	}
 
+	// Every promotion but config-updater's first reads the validator-idle
+	// gate, which the fixture validator opens at once; only the first opening
+	// is reported.
 	expected := []string{
 		rolloutConfigServicesEvent,
 		"warpctl\tls\tversions\tmain\t--sample",
 		"message\tmain[0%] services: ```sample-1```",
 		deployEvent("config-updater", 100, false),
 		deployMessage("config-updater", 100, false),
+		gateRpcEvent,
+		gateGrafanaEvent,
+		"message\tmain[100%] grafana: SN25 validator idle: intent 26833 finalized, 42 min to the next boundary (head 9683512)",
 		deployEvent("grafana", 100, true),
 		deployMessage("grafana", 100, true),
 	}
@@ -300,18 +613,23 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 			}
 		}
 		for _, service := range rolloutStagedServices {
-			onlyOlder := service != "lb"
+			onlyOlder := service != "lb" && service != "proxy"
 			expected = append(
 				expected,
+				gateRpcEvent,
+				gateGrafanaEvent,
 				deployEvent(service, percent, onlyOlder),
 				deployMessage(service, percent, onlyOlder),
 			)
 		}
 		if percent == 100 {
-			// with no zone held, no signer waits on the stop rule
+			// with no zone held, no signer waits on the stop rule; each single
+			// pass promotion reads the validator-idle gate first
 			for _, service := range rolloutSinglePassServices {
 				expected = append(
 					expected,
+					gateRpcEvent,
+					gateGrafanaEvent,
 					deployEvent(service, 100, false),
 					deployMessage(service, 100, false),
 				)
@@ -348,9 +666,9 @@ func TestRolloutDeployFailureStopsImmediately(t *testing.T) {
 		{service: "config-updater", percent: 100, exitCode: 37},
 		{service: "mmm", percent: 25, exitCode: 43},
 		{service: "lb", percent: 50, exitCode: 38},
+		{service: "proxy", percent: 25, exitCode: 44},
 		{service: "proxy", percent: 100, exitCode: 39},
 		{service: "gossip", percent: 100, exitCode: 40},
-		{service: "alt", percent: 100, exitCode: 42},
 	}
 	for _, test := range tests {
 		result := runRollout(
@@ -388,10 +706,76 @@ func TestRolloutDeployFailureStopsImmediately(t *testing.T) {
 	}
 }
 
-// Pin both new service images to the versioned Server Makefiles before the
-// canonical rollout is entered. The Server repository separately tests that
-// those Makefiles produce the binary copied by each Dockerfile.
-func TestRunBuildsAltAndGossipContainersBeforeRollout(t *testing.T) {
+// Proxy rolls in the cumulative 25/50/75/100% waves (owner, 2026-12-09):
+// restarting every proxy block in one pass made their clients reconnect
+// together and slowed the api. Each wave promotes proxy last, behind the
+// validator-idle gate, and the wave's sample and stage wait separate it from
+// the next proxy wave. Gossip stays one pass at 100%.
+func TestRolloutStagesProxyWithStageWaitsBetweenWaves(t *testing.T) {
+	result := runRollout(t)
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	proxyAt := []int{}
+	gossipAt := []int{}
+	for index, event := range result.events {
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tproxy\t") {
+			proxyAt = append(proxyAt, index)
+		}
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tgossip\t") {
+			gossipAt = append(gossipAt, index)
+		}
+	}
+	percents := []int{25, 50, 75, 100}
+	if len(proxyAt) != len(percents) {
+		t.Fatalf("proxy promotions = %d, want one per wave at %v; events:\n%s", len(proxyAt), percents, strings.Join(result.events, "\n"))
+	}
+	for wave, index := range proxyAt {
+		percent := percents[wave]
+		if result.events[index] != deployEvent("proxy", percent, false) {
+			t.Fatalf("proxy wave %d = %q, want %q", wave+1, result.events[index], deployEvent("proxy", percent, false))
+		}
+		if index < 2 || result.events[index-2] != gateRpcEvent || result.events[index-1] != gateGrafanaEvent {
+			t.Fatalf("proxy %d%% promoted without the validator-idle gate", percent)
+		}
+		var after []string
+		if percent < 100 {
+			// proxy closes its wave: the wave's sample and stage wait follow
+			after = []string{
+				deployMessage("proxy", percent, false),
+				"warpctl\tls\tversions\tmain\t--sample",
+				fmt.Sprintf("message\tmain[%d%%] services: ```sample-%d```", percent, percent/25+1),
+				"sleep\t60",
+			}
+		} else {
+			// then the single pass, gossip first, each promotion behind the
+			// gate, and the last wave's sample
+			after = []string{deployMessage("proxy", 100, false)}
+			for _, service := range rolloutSinglePassServices {
+				after = append(
+					after,
+					gateRpcEvent,
+					gateGrafanaEvent,
+					deployEvent(service, 100, false),
+					deployMessage(service, 100, false),
+				)
+			}
+			after = append(after, "warpctl\tls\tversions\tmain\t--sample")
+		}
+		end := index + 1 + len(after)
+		if end > len(result.events) || strings.Join(result.events[index+1:end], "\n") != strings.Join(after, "\n") {
+			t.Fatalf("after proxy %d%%:\n%s\nwant:\n%s", percent, strings.Join(result.events[index+1:min(end, len(result.events))], "\n"), strings.Join(after, "\n"))
+		}
+	}
+	if len(gossipAt) != 1 || result.events[gossipAt[0]] != deployEvent("gossip", 100, false) || gossipAt[0] < proxyAt[len(proxyAt)-1] {
+		t.Fatalf("gossip promotions at %v, want one at 100%% after proxy's last wave", gossipAt)
+	}
+}
+
+// Pin the gossip image to its versioned Server Makefile before the canonical
+// rollout is entered. The Server repository separately tests that the Makefile
+// produces the binary copied by its Dockerfile.
+func TestRunBuildsGossipContainerBeforeRollout(t *testing.T) {
 	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -402,20 +786,13 @@ func TestRunBuildsAltAndGossipContainersBeforeRollout(t *testing.T) {
 		t.Fatal("run.sh does not enter the canonical rollout")
 	}
 
-	for _, service := range []string{"gossip", "alt"} {
-		buildBlock := fmt.Sprintf(
-			"(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/%s/Makefile)\nerror_trap 'warpctl build %s'",
-			service,
-			service,
-		)
-		buildAt := strings.Index(runSource, buildBlock)
-		if buildAt < 0 {
-			t.Errorf("run.sh is missing the checked %s image build", service)
-			continue
-		}
-		if buildAt > rolloutAt {
-			t.Errorf("run.sh builds %s after deployment starts", service)
-		}
+	buildBlock := "(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/gossip/Makefile)\nerror_trap 'warpctl build gossip'"
+	buildAt := strings.Index(runSource, buildBlock)
+	if buildAt < 0 {
+		t.Fatal("run.sh is missing the checked gossip image build")
+	}
+	if buildAt > rolloutAt {
+		t.Fatal("run.sh builds gossip after deployment starts")
 	}
 }
 
@@ -434,7 +811,7 @@ func TestRunPublishesManagerImageUnderAppServiceNameBeforeRollout(t *testing.T) 
 		t.Fatal("run.sh does not enter the canonical rollout")
 	}
 
-	managerBuild := `(cd $BUILD_HOME && warpctl build $BUILD_ENV web/manager/Makefile)`
+	managerBuild := `(cd $BUILD_HOME && GOWORK="$nginx_image_work" warpctl build $BUILD_ENV web/manager/Makefile)`
 	alias := `(cd $BUILD_HOME && warpctl import $BUILD_ENV "bringyour/${BUILD_ENV}-manager:${EXTERNAL_WARP_VERSION}" --service_name=app)`
 	managerBuildAt := strings.Index(runSource, managerBuild)
 	aliasAt := strings.Index(runSource, alias)
@@ -516,6 +893,31 @@ func TestRolloutRejectsUnknownServiceBeforeWarpctl(t *testing.T) {
 	}
 	if !strings.Contains(result.output, "Unknown rollout service classification: unknown-service") {
 		t.Fatalf("unknown service diagnostic missing: %q", result.output)
+	}
+}
+
+// Alt was retired on 2026-11-20: server/LBALT.md D14 made the alt.* names DNS
+// aliases of the lb, and production services.yml has no alt blocks, so any
+// Warpctl deploy or preflight of alt fails with "No matching blocks." Keep it
+// out of the release: the rollout rejects it as unclassified before Warpctl,
+// and run.sh builds no image for it.
+func TestReleaseOmitsRetiredAltService(t *testing.T) {
+	result := runRollout(t, "SINGLE_SERVICE=alt", "SINGLE_PERCENT=100")
+	if result.exitCode != 64 {
+		t.Fatalf("alt rollout exit = %d, want 64; output=%s", result.exitCode, result.output)
+	}
+	if len(result.events) != 0 {
+		t.Fatalf("alt rollout reached an external boundary: %v", result.events)
+	}
+
+	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, retired := range []string{"/cli/alt/", "image-alt", "release_image_receipt alt"} {
+		if strings.Contains(string(runData), retired) {
+			t.Errorf("run.sh still builds the retired alt image: %q", retired)
+		}
 	}
 }
 
@@ -605,12 +1007,12 @@ func TestRunPreservesWarpVersionLookupFailures(t *testing.T) {
 func TestRolloutClassesSidecarServices(t *testing.T) {
 	for _, service := range []string{"evs", "gkm", "sockets", "dns", "tlsedge", "mxedge", "mxedge-platform"} {
 		result := runRollout(t, "SINGLE_SERVICE="+service)
-		if want := []string{deployEvent(service, 25, true), deployMessage(service, 25, true)}; result.exitCode != 0 || !slices.Equal(result.events, want) {
+		if want := gatedSingleDeploy(service, 25, true); result.exitCode != 0 || !slices.Equal(result.events, want) {
 			t.Errorf("%s exit = %d, events = %q, want %q; output=%s", service, result.exitCode, result.events, want, result.output)
 		}
 	}
 	result := runRollout(t, "SINGLE_SERVICE=smtpedge", "SINGLE_PERCENT=100")
-	if want := []string{deployEvent("smtpedge", 100, false), deployMessage("smtpedge", 100, false)}; result.exitCode != 0 || !slices.Equal(result.events, want) {
+	if want := gatedSingleDeploy("smtpedge", 100, false); result.exitCode != 0 || !slices.Equal(result.events, want) {
 		t.Errorf("smtpedge exit = %d, events = %q, want %q; output=%s", result.exitCode, result.events, want, result.output)
 	}
 }
@@ -626,7 +1028,7 @@ func TestRolloutDeploysEachSignerInOnePassAndHoldsTheNsEdgesOnTheStopRule(t *tes
 		{"SINGLE_SERVICE=dnssigner-edge-b", "DNS_NS_SIGNERS=dnssigner-edge-b", "DNS_ROLLOUT_CHECK="},
 	} {
 		result := runRollout(t, append(unheld, "SINGLE_PERCENT=100")...)
-		if want := []string{deployEvent(unheldService(unheld), 100, false), deployMessage(unheldService(unheld), 100, false)}; result.exitCode != 0 || !slices.Equal(result.events, want) {
+		if want := gatedSingleDeploy(unheldService(unheld), 100, false); result.exitCode != 0 || !slices.Equal(result.events, want) {
 			t.Errorf("%q: exit = %d, events = %q, want %q; output=%s", unheld, result.exitCode, result.events, want, result.output)
 		}
 	}
@@ -639,7 +1041,7 @@ func TestRolloutDeploysEachSignerInOnePassAndHoldsTheNsEdgesOnTheStopRule(t *tes
 	}
 	for _, clean := range []string{"DNS_ROLLOUT_CHECK=dns_rollout_receipt", "ROLLOUT_STOP_OVERRIDE=dnssigner-edge-b"} {
 		result := runRollout(t, append(slices.Clone(held), clean)...)
-		if want := []string{deployEvent("dnssigner-edge-b", 100, false), deployMessage("dnssigner-edge-b", 100, false)}; result.exitCode != 0 || !slices.Equal(result.events, want) {
+		if want := gatedSingleDeploy("dnssigner-edge-b", 100, false); result.exitCode != 0 || !slices.Equal(result.events, want) {
 			t.Errorf("an NS edge's signer with %s: exit = %d, events = %q, want %q; output=%s", clean, result.exitCode, result.events, want, result.output)
 		}
 	}
@@ -787,7 +1189,12 @@ func TestRolloutDeploysTheSignersLastAndTheNsEdgesAfterTheStopRule(t *testing.T)
 		if len(fields) > 3 && fields[0] == "warpctl" && fields[1] == "deploy" && strings.HasPrefix(fields[3], "dnssigner-") {
 			signers = append(signers, fields[3])
 			ns := fields[3] == "dnssigner-edge-c" || fields[3] == "dnssigner-edge-a"
-			if ns != (lastWaveCheck == index-1) {
+			// the promotion starts with the validator-idle gate's two reads
+			promotionAt := index
+			if 2 <= index && result.events[index-2] == gateRpcEvent && result.events[index-1] == gateGrafanaEvent {
+				promotionAt = index - 2
+			}
+			if ns != (lastWaveCheck == promotionAt-1) {
 				t.Errorf("%s deploys at %d, the stop rule last read at %d", fields[3], index, lastWaveCheck)
 			}
 		}
@@ -1009,7 +1416,7 @@ func TestRolloutDeploysSmtpEdgeOnceBehindItsBurn(t *testing.T) {
 		if firstLastWaveDeploy < 0 && event == deployEvent("mmm", 100, true) {
 			firstLastWaveDeploy = index
 		}
-		if signerAt < 0 && event == deployEvent(rolloutSinglePassServices[4], 100, false) {
+		if signerAt < 0 && event == deployEvent(rolloutSinglePassServices[slices.Index(rolloutSinglePassServices, "smtpedge")+1], 100, false) {
 			signerAt = index
 		}
 	}
