@@ -9,8 +9,11 @@
 package allbuild
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // RSA-4096 keys take ssh-keygen tens of seconds on a loaded host, so the package makes two once, in a
@@ -128,7 +132,7 @@ func urSignProgram(t *testing.T) string {
 		program := filepath.Join(releaseKeyPool(t), "ur-sign")
 		build := exec.Command("go", "build", "-o", program, "./cmd/ur-sign")
 		build.Dir = sidecar
-		build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=", "CGO_ENABLED=0")
+		build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", cloudTestGoFlags(), "CGO_ENABLED=0")
 		if output, err := build.CombinedOutput(); err != nil {
 			urSignErr = err.Error() + "\n" + string(output)
 			return
@@ -173,7 +177,7 @@ func writeSignTestSums(t *testing.T, version string, browser string) string {
 	ursums := filepath.Join(t.TempDir(), "ursums")
 	build := exec.Command("go", "build", "-o", ursums, "./ursums")
 	build.Dir = rolloutRoot(t)
-	build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=", "CGO_ENABLED=0")
+	build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", cloudTestGoFlags(), "CGO_ENABLED=0")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build ursums: %v\n%s", err, output)
 	}
@@ -634,4 +638,132 @@ func readTestFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// The release's time belongs to the offline ceremony. The artifact sizes must be covered by both signatures.
+func TestPromotionDatesSizesAndKeyRotation(t *testing.T) {
+	key, public := throwawayReleaseKey(t)
+	mmm := newPromoteMmm(t)
+	if result := signAndPromote(t, key, public, mmm, urTestVersion); result.exitCode != 0 {
+		t.Fatal(result)
+	}
+	root := filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur")
+	var metadata struct {
+		Signed  time.Time        `json:"signed"`
+		Expires time.Time        `json:"expires"`
+		Sizes   map[string]int64 `json:"sizes"`
+	}
+	if err := json.Unmarshal([]byte(readTestFile(t, filepath.Join(root, "latest.json"))), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata.Signed.IsZero() || metadata.Expires.Sub(metadata.Signed) != 60*24*time.Hour {
+		t.Fatalf("unexpected signing window %+v", metadata)
+	}
+	for _, name := range urTableNames(t, urTestVersion) {
+		if metadata.Sizes[name] != int64(len("bytes of "+name+"\n")) {
+			t.Fatalf("wrong size for %s", name)
+		}
+	}
+	if result := runPromote(t, public, mmm, "--refresh", filepath.Join(t.TempDir(), "early")); result.exitCode == 0 || !strings.Contains(result.output, "not due") {
+		t.Fatalf("early refresh: %+v", result)
+	}
+	version := "2026.11.11-2"
+	newKey, newPublic := throwawayReleaseKey(t)
+	directory := writeSignTestRelease(t, version)
+	if result := runSign(t, version, "sign", version, newKey, directory); result.exitCode != 0 {
+		t.Fatal(result)
+	}
+	before := mmmState(t, mmm)
+	promote := func() componentResult {
+		return runPromote(t, newPublic, mmm, version, filepath.Join(directory, "SHA256SUMS.sig"))
+	}
+	if result := promote(); result.exitCode == 0 || mmmState(t, mmm) != before {
+		t.Fatalf("missing key statement: %+v", result)
+	}
+	if result := runSignExactly(t, "", "rotate", "2", key, releaseMldsaPrivate(key), newKey, releaseMldsaPrivate(newKey), directory); result.exitCode != 0 {
+		t.Fatalf("signing rotation: %+v", result)
+	}
+	name := "release-keys-2.json"
+	path := filepath.Join(directory, name)
+	good := readTestFile(t, path)
+	for _, field := range []string{"previous_rsa", "rsa", "mldsa", "previous_mldsa"} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(good), &body); err != nil {
+			t.Fatal(err)
+		}
+		var signatures map[string]string
+		if err := json.Unmarshal(body["signatures"], &signatures); err != nil {
+			t.Fatal(err)
+		}
+		signatures[field] = ""
+		body["signatures"], _ = json.Marshal(signatures)
+		invalid, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyTestContent(t, path, string(invalid))
+		if result := promote(); result.exitCode == 0 || mmmState(t, mmm) != before {
+			t.Fatalf("rotation without %s: %+v", field, result)
+		}
+	}
+	copyTestContent(t, path, good)
+	if result := promote(); result.exitCode != 0 || readTestFile(t, filepath.Join(root, "keys", name)) != good {
+		t.Fatalf("rotation: %+v", result)
+	}
+}
+
+// An already promoted release can be signed again after a month without rebuilding any artifact.
+func TestPromotionRefreshAfterThirtyDays(t *testing.T) {
+	key, public := throwawayReleaseKey(t)
+	mmm := newPromoteMmm(t)
+	if result := signAndPromote(t, key, public, mmm, urTestVersion); result.exitCode != 0 {
+		t.Fatal(result)
+	}
+	root := filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur")
+	latest := filepath.Join(root, "latest.json")
+	sums := filepath.Join(root, urTestVersion, "SHA256SUMS")
+	initial := readTestFile(t, latest)
+	// Recreate an old, signed publication without a production clock override.
+	dates := regexp.MustCompile(`"(signed|expires)": "[^"]+"`)
+	dated := dates.ReplaceAllStringFunc(initial, func(line string) string {
+		if strings.Contains(line, "signed") {
+			return `"signed": "2001-01-01T00:00:00Z"`
+		}
+		return `"expires": "2001-03-02T00:00:00Z"`
+	})
+	copyTestContent(t, latest, dated)
+	digest := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
+	copyTestContent(t, sums, strings.Replace(readTestFile(t, sums), digest(initial), digest(dated), 1))
+	directory := filepath.Join(t.TempDir(), "refresh")
+	if result := runPromote(t, public, mmm, "--refresh", directory); result.exitCode == 0 {
+		t.Fatalf("staged a refresh without its signatures: %+v", result)
+	}
+	if err := os.Remove(sums + ".sig"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("ssh-keygen", "-Y", "sign", "-n", "ur-release", "-f", key, sums).CombinedOutput(); err != nil {
+		t.Fatalf("sign: %v %s", err, out)
+	}
+	resignMldsa(t, key, sums)
+	commit := exec.Command("git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+os.DevNull, "commit", "-a", "-m", "Old release")
+	commit.Dir = mmm
+	commit.Env = branchesGitEnvironment()
+	if out, err := commit.CombinedOutput(); err != nil {
+		t.Fatalf("commit: %v %s", err, out)
+	}
+	if result := runPromote(t, public, mmm, "--refresh", directory); result.exitCode != 0 {
+		t.Fatal(result)
+	}
+	old := readTestFile(t, sums)
+	if result := runSign(t, urTestVersion, "sign", urTestVersion, key, directory); result.exitCode != 0 {
+		t.Fatal(result)
+	}
+	if result := runPromote(t, public, mmm, urTestVersion, filepath.Join(directory, "SHA256SUMS.sig")); result.exitCode != 0 {
+		t.Fatal(result)
+	}
+	next := readTestFile(t, latest)
+	want := strings.Replace(old, digest(dated), digest(next), 1)
+	if next == dated || readTestFile(t, sums) != want {
+		t.Fatal("refresh did not change just the release statement")
+	}
 }

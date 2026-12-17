@@ -3,7 +3,7 @@
 # architecture, ur_<version>_<arch>.deb, ur-<version>.<rpmarch>.rpm and
 # ur-<version>-<pkgarch>.pkg.tar.zst from the one template ur/nfpm.yaml, by nfpm v2.47.0 in
 # build/all/linux's daemon image, which pins and checksums it and which build-linux.sh builds earlier in
-# the same release. Each holds /usr/bin/ur, /usr/bin/git-remote-ur as a link to it, /usr/bin/ur-engine,
+# the same release. Each holds /usr/bin/ur and the git helper links, with ur and ur-engine in /usr/lib/ur/<version>/,
 # the local engine's helper (DESIGN-COMPUTE §6.5), and LICENSE and NOTICE under /usr/share/doc/ur; no
 # dependency, maintainer script or unit (Q-CORE-3). Then
 # ur/distro-smoke.sh installs each on its distributions with no network, and removes it.

@@ -79,6 +79,12 @@ func TestSumsAreSortedAndComplete(t *testing.T) {
 	if release.Version != testVersion || len(release.Artifacts) != 3 || !slices.IsSorted(release.Artifacts) {
 		t.Errorf("ur-release.json is %+v", release)
 	}
+	for _, name := range release.Artifacts {
+		info, err := os.Stat(filepath.Join(artifacts, name))
+		if err != nil || release.Sizes[name] != info.Size() {
+			t.Fatalf("wrong size for %s (%d, %v)", name, release.Sizes[name], err)
+		}
+	}
 	// shasum itself checks the file, where this host has it
 	if shasum, err := exec.LookPath("shasum"); err == nil {
 		check := exec.Command(shasum, "-a", "256", "-c", filepath.Join(output, "SHA256SUMS"))

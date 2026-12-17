@@ -4,6 +4,8 @@
 # two-person release keys, one RSA-4096 and one ML-DSA-87, pick a release, they sign its SHA256SUMS
 # with this, on the offline machine, twice, and ur-promote.zsh publishes both signatures.
 #
+#   ur-sign-release.zsh rotate <n> <old-rsa> <old-mldsa> <new-rsa> <new-mldsa> <directory>
+#       offline, write release-keys-<n>.json beside the release. All four signatures are required.
 #   ur-sign-release.zsh fetch <version> <directory>
 #       on a holder's online machine: the release's SHA256SUMS and ur-release.json from its GitHub
 #       release, into <directory>, to carry to the offline machine
@@ -40,6 +42,10 @@ ur_sign_usage () {
 }
 
 (( $# >= 1 )) || ur_sign_usage
+if [[ "$1" == rotate ]]; then
+    (( $# == 7 )) || ur_sign_usage
+    exec python3 "${0:A:h}/ur/statement.py" "$@"
+fi
 command="$1"
 shift
 version="${1:-}"
@@ -121,7 +127,9 @@ print -n -- "Type the version both holders compared, to sign it: "
 read -r typed || typed=""
 [[ "$typed" == "$version" ]] || ur_sign_die "the holders typed $typed, not $version; nothing is signed"
 
-cp "$sums" "$work/SHA256SUMS" || exit 1
+# The holders checked the original sums. Rebind only ur-release.json, dating the
+# release here on the offline machine, never on the build or publication host.
+zsh "${0:A:h}/ur-promote.zsh" --prepare "$directory" "$work" || ur_sign_die "cannot prepare the release statement"
 ssh-keygen -Y sign -f "$key" -n ur-release "$work/SHA256SUMS" || ur_sign_die "ssh-keygen -Y sign failed"
 print -r -- "ur-release namespaces=\"ur-release\" $(awk '{ print $1, $2 }' "$public_key")" > "$work/allowed_signers"
 ssh-keygen -Y verify -f "$work/allowed_signers" -I ur-release -n ur-release -s "$work/SHA256SUMS.sig" < "$work/SHA256SUMS" ||
@@ -130,8 +138,10 @@ ssh-keygen -Y verify -f "$work/allowed_signers" -I ur-release -n ur-release -s "
     ur_sign_die "ur-sign sign failed; nothing is written"
 "$ur_sign" verify "$mldsa_public" "$work/SHA256SUMS" "$work/SHA256SUMS.mldsa" ||
     ur_sign_die "the ML-DSA-87 signature does not verify against the key's own public half; nothing is written"
-cp "$work/SHA256SUMS.sig" "$directory/SHA256SUMS.sig" && cp "$work/SHA256SUMS.mldsa" "$directory/SHA256SUMS.mldsa" || {
+cp "$work/SHA256SUMS" "$directory/SHA256SUMS" &&
+    cp "$work/ur-release.json" "$directory/ur-release.json" &&
+    cp "$work/SHA256SUMS.sig" "$directory/SHA256SUMS.sig" && cp "$work/SHA256SUMS.mldsa" "$directory/SHA256SUMS.mldsa" || {
     rm -f "$directory/SHA256SUMS.sig" "$directory/SHA256SUMS.mldsa"
     ur_sign_die "cannot write the signatures; nothing is written"
 }
-print -r -- "signed: $directory/SHA256SUMS.sig and $directory/SHA256SUMS.mldsa. Carry both back and run ur-promote.zsh $version <sig>."
+print -r -- "signed: $directory/SHA256SUMS.sig and $directory/SHA256SUMS.mldsa. Carry the new statement, sums and both signatures back and run ur-promote.zsh $version <sig>."

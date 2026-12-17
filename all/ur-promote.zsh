@@ -18,7 +18,12 @@
 # fetches the artifact from the GitHub release. ur's artifacts are not copied here: GitHub serves them, and
 # the signed sums bind them.
 #
+#   ur-promote.zsh --refresh <new-directory>
+#       after 30 days, stage the newest release for both holders to sign and promote again
+#   ur-promote.zsh --prepare <release-directory> <work-directory>
+#       offline only, called by ur-sign-release to bind signed, expires and sizes before signing
 #   ur-promote.zsh <version> <sig>
+#       on a key change, the new pair signs the sums and release-keys-<n>.json must sit beside them
 #
 # <sig> is SHA256SUMS.sig, with the release's SHA256SUMS, SHA256SUMS.mldsa and ur-release.json beside
 # it. UR_RELEASE_KEY and UR_RELEASE_KEY_MLDSA name the published keys (default: the sidecar checkout's
@@ -44,6 +49,10 @@ ur_promote_die () {
     exit 1
 }
 
+statement="${0:A:h}/ur/statement.py"
+if [[ "${1:-}" == --prepare && $# == 3 ]]; then
+    exec python3 "$statement" prepare "$2" "$3"
+fi
 (( $# == 2 )) || { print -u2 -- "usage: ur-promote.zsh <version> <SHA256SUMS.sig>"; exit 64 }
 version="$1"
 signature="$2"
@@ -52,12 +61,19 @@ release_key="${UR_RELEASE_KEY:-$script_root/sidecar/RELEASE-KEY.pub}"
 release_key_mldsa="${UR_RELEASE_KEY_MLDSA:-$script_root/sidecar/RELEASE-KEY.mldsa}"
 mmm="${UR_PROMOTE_MMM:-$script_root/mmm}"
 public="ur.io/astro/public/app/ur"
+refresh=""
+if [[ "$version" == --refresh ]]; then
+    refresh="$2"
+    version=$(sed -n 's/^  "version": "\([0-9.]*-[0-9]*\)",$/\1/p' "$mmm/$public/latest.json")
+    signature="$mmm/$public/$version/SHA256SUMS.sig"
+fi
 
 [[ "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' ]] || ur_promote_die "$version is not a release version yyyy.m.d-code"
 directory="${signature:h}"
 sums="$directory/SHA256SUMS"
 mldsa_signature="$directory/SHA256SUMS.mldsa"
 release="$directory/ur-release.json"
+[[ -z "$refresh" ]] || release="$mmm/$public/latest.json"
 [[ -s "$signature" && -s "$mldsa_signature" && -s "$sums" && -s "$release" ]] ||
     ur_promote_die "$directory must hold SHA256SUMS, both its signatures SHA256SUMS.sig and SHA256SUMS.mldsa, and ur-release.json"
 
@@ -93,6 +109,11 @@ listed=$(awk '$2 == "ur-release.json" { print $1 }' "$sums")
     ur_promote_die "the signed SHA256SUMS does not list this ur-release.json"
 grep -qxF "  \"version\": \"$version\"," "$release" || ur_promote_die "ur-release.json is not version $version's"
 
+if [[ -n "$refresh" ]]; then
+    python3 "$statement" refresh "$mmm/$public" "$refresh"
+    exit $?
+fi
+
 # An image can serve only a whole key-origin release. Keep the large assets on
 # the release; the image builder checks each byte against this signed selection.
 python3 - "$release" "$sums" <<'PY' || ur_promote_die "release does not list the complete signed ur browser bundle"
@@ -126,6 +147,14 @@ if [[ -e "$latest" ]]; then
     ur_promote_older "$version" "$current" && ur_promote_die "latest.json is at $current, and $version would move it backward"
 fi
 
+python3 "$statement" check "$directory" "$mmm/$public" "$version" ||
+    ur_promote_die "invalid release statement or refresh"
+rotation=$(python3 "$statement" rotation "$directory" "$mmm/$public" "$release_key" "$release_key_mldsa" "$ur_sign") ||
+    ur_promote_die "release key change needs the next statement signed by both pairs"
+key_files=("$public/../release-key.pub" "$public/../release-key.mldsa")
+if [[ -n "$rotation" ]]; then
+    key_files+=("$public/keys/$rotation")
+fi
 [[ -d "$mmm/.git" || -f "$mmm/.git" ]] || ur_promote_die "$mmm is not a git checkout"
 [[ -z "$(git -C "$mmm" status --porcelain --untracked-files=all)" ]] || ur_promote_die "$mmm has changes outside a commit"
 head=$(git -C "$mmm" rev-parse HEAD) || exit 1
@@ -145,7 +174,9 @@ cloud_scripts="${0:A:h:h}/cloud"
 listed_manifest=$(awk '$2 == "ur-cloud-images.json" { print $1 }' "$sums")
 listed_template=$(awk -v name="${cloud_template:t}" '$2 == name { print $1 }' "$sums")
 cloud_files=()
-if [[ -n "$listed_manifest" || -n "$listed_template" ]]; then
+# A signing refresh retains exactly the previous artifact digests and sizes.
+# It never reimports, changes the visibility of or uploads cloud resources.
+if [[ "$version" != "${current:-}" && ( -n "$listed_manifest" || -n "$listed_template" ) ]]; then
     [[ -n "$listed_manifest" && -n "$listed_template" ]] ||
         ur_promote_die "the signed SHA256SUMS lists one of ur-cloud-images.json and ${cloud_template:t} without the other"
     [[ -s "$cloud_manifest" && "$listed_manifest" == "$(shasum -a 256 "$cloud_manifest" | awk '{ print $1 }')" ]] ||
@@ -164,13 +195,16 @@ if [[ -n "$listed_manifest" || -n "$listed_template" ]]; then
 fi
 
 # every check has passed; now the files and one commit, undone if the commit fails
-mkdir -p "$mmm/$public/$version" || exit 1
+mkdir -p "$mmm/$public/$version" "$mmm/$public/keys" || exit 1
+cp "$release_key" "$mmm/$public/../release-key.pub" &&
+    cp "$release_key_mldsa" "$mmm/$public/../release-key.mldsa" &&
+    { [[ -z "$rotation" ]] || cp "$directory/$rotation" "$mmm/$public/keys/$rotation" } &&
 cp "$sums" "$mmm/$public/$version/SHA256SUMS" &&
     cp "$signature" "$mmm/$public/$version/SHA256SUMS.sig" &&
     cp "$mldsa_signature" "$mmm/$public/$version/SHA256SUMS.mldsa" &&
     cp "$release" "$mmm/$public/latest.json" &&
     { (( ${#cloud_files} == 0 )) || cp "$cloud_manifest" "$mmm/$public/$version/ur-cloud-images.json" } &&
-    git -C "$mmm" add -- "$public/$version/SHA256SUMS" "$public/$version/SHA256SUMS.sig" "$public/$version/SHA256SUMS.mldsa" "$public/latest.json" "${cloud_files[@]}" &&
+    git -C "$mmm" add -- "$public/$version/SHA256SUMS" "$public/$version/SHA256SUMS.sig" "$public/$version/SHA256SUMS.mldsa" "$public/latest.json" "${key_files[@]}" "${cloud_files[@]}" &&
     git -C "$mmm" commit -q -m "Promote ur $version: its signed SHA256SUMS and latest.json on ur.io" || {
         git -C "$mmm" reset -q --hard "$head"
         git -C "$mmm" clean -q -fd -- "$public"
