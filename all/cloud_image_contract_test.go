@@ -385,6 +385,7 @@ func writeCloudSignedRelease(t *testing.T, key string, pipeline *cloudPipeline) 
 	for _, name := range browserTestFiles {
 		arguments = append(arguments, "-also", name+"="+filepath.Join(browser, name))
 	}
+	arguments = append(arguments, writeRemovalFixtures(t, release)...)
 	if output, err := exec.Command(ursums, arguments...).CombinedOutput(); err != nil {
 		t.Fatalf("ursums: %v\n%s", err, output)
 	}

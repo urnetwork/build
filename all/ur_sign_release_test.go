@@ -183,6 +183,7 @@ func writeSignTestSums(t *testing.T, version string, browser string) string {
 	}
 	release := t.TempDir()
 	args := []string{"-dir", artifacts, "-version", version, "-table", filepath.Join(rolloutRoot(t), "ur", "artifacts.txt"), "-o", release}
+	args = append(args, writeRemovalFixtures(t, release)...)
 	if browser != "" {
 		for _, name := range browserTestFiles {
 			args = append(args, "-also", name+"="+filepath.Join(browser, name))
@@ -236,6 +237,7 @@ func runSignExactly(t *testing.T, typed string, arguments ...string) componentRe
 func newPromoteMmm(t *testing.T) string {
 	t.Helper()
 	mmm := t.TempDir()
+	writeRemovalFixtures(t, filepath.Join(mmm, "ur.io", "astro", "public", "app"))
 	copyTestContent(t, filepath.Join(mmm, "ur.io", "astro", "public", "index.md"), "ur.io\n")
 	for _, arguments := range [][]string{{"init", "-q", "-b", "sidecar"}, {"add", "-A"}, {"commit", "-q", "-m", "Start the site"}} {
 		command := exec.Command("git", append([]string{"-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}, arguments...)...)
@@ -444,7 +446,7 @@ func TestPromoteTouchesNothingOnRefusal(t *testing.T) {
 	if result := runPromote(t, public, mmm, urTestVersion, signature); result.exitCode == 0 || !strings.Contains(result.output, "changes outside a commit") {
 		t.Errorf("a dirty mmm was promoted into: %+v", result)
 	}
-	if _, err := os.Stat(filepath.Join(mmm, "ur.io", "astro", "public", "app")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur")); !os.IsNotExist(err) {
 		t.Errorf("a refused promotion wrote into mmm")
 	}
 }
@@ -765,5 +767,40 @@ func TestPromotionRefreshAfterThirtyDays(t *testing.T) {
 	want := strings.Replace(old, digest(dated), digest(next), 1)
 	if next == dated || readTestFile(t, sums) != want {
 		t.Fatal("refresh did not change just the release statement")
+	}
+}
+
+// Each copy, on the holders' machine and on the public site, must match the same signed sums.
+func writeRemovalFixtures(t *testing.T, directory string) []string {
+	t.Helper()
+	args := []string{}
+	for _, name := range []string{"uninstall.sh", "uninstall.ps1"} {
+		path := filepath.Join(directory, name)
+		copyTestContent(t, path, "script fixture "+name+"\n")
+		args = append(args, "-also", name+"="+path)
+	}
+	return args
+}
+
+// A replaced script blocks both the holders and promotion, before either changes any release state.
+func TestPromotionChecksUninstallScripts(t *testing.T) {
+	key, public := throwawayReleaseKey(t)
+	release := writeSignTestRelease(t, urTestVersion)
+	copyTestContent(t, filepath.Join(release, "uninstall.sh"), "other script")
+	if result := runSign(t, urTestVersion, "sign", urTestVersion, key, release); result.exitCode == 0 || !strings.Contains(result.output, "uninstall.sh") {
+		t.Fatalf("sign with changed shell script: %+v", result)
+	}
+	writeRemovalFixtures(t, release)
+	if result := runSign(t, urTestVersion, "sign", urTestVersion, key, release); result.exitCode != 0 {
+		t.Fatal(result)
+	}
+	mmm := newPromoteMmm(t)
+	copyTestContent(t, filepath.Join(mmm, "ur.io", "astro", "public", "app", "uninstall.ps1"), "changed")
+	before := mmmState(t, mmm)
+	if result := runPromote(t, public, mmm, urTestVersion, filepath.Join(release, "SHA256SUMS.sig")); result.exitCode == 0 || !strings.Contains(result.output, "uninstall.ps1") {
+		t.Fatalf("promote with changed PowerShell script: %+v", result)
+	}
+	if mmmState(t, mmm) != before {
+		t.Fatal("promotion modified mmm on refusal")
 	}
 }

@@ -104,6 +104,13 @@ ssh-keygen -Y verify -f "$work/allowed_signers" -I ur-release -n ur-release -s "
 }
 awk 'NF != 2 || length($1) != 64 || $2 !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ { bad = 1 } END { exit bad }' "$sums" ||
     ur_promote_die "SHA256SUMS holds a line that is not shasum -a 256's"
+# The public scripts are independent downloads. Bind the actual bytes to this release.
+for name in uninstall.sh uninstall.ps1; do
+    script="$mmm/ur.io/astro/public/app/$name"
+    listed=$(awk -v name="$name" '$2 == name { print $1 }' "$sums")
+    [[ -s "$script" && ! -L "$script" && "$listed" == "$(shasum -a 256 "$script" | awk '{ print $1 }')" ]] ||
+        ur_promote_die "SHA256SUMS does not list this $name"
+done
 listed=$(awk '$2 == "ur-release.json" { print $1 }' "$sums")
 [[ -n "$listed" && "$listed" == "$(shasum -a 256 "$release" | awk '{ print $1 }')" ]] ||
     ur_promote_die "the signed SHA256SUMS does not list this ur-release.json"

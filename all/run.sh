@@ -4365,8 +4365,15 @@ fi
 # plan-REPO-release-signature-flow).
 UR_SUMS_OUT="${BUILD_OUT:-$BUILD_HOME/out}/ur-sums"
 rm -rf "$UR_SUMS_OUT"
+ur_uninstall_sums=()
+for ur_artifact in uninstall.sh uninstall.ps1; do
+    ur_script="$WARP_HOME/mmm/ur.io/astro/public/app/$ur_artifact"
+    [[ -s "$ur_script" && ! -L "$ur_script" ]] || { builder_message "missing release file $ur_script"; exit 1; }
+    ur_uninstall_sums+=(-also "$ur_artifact=$ur_script")
+    github_release_upload "$ur_artifact" "$ur_script"
+done
 (cd "$BUILD_HOME/all" &&
-    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_cloud_sums[@]}")
+    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_uninstall_sums[@]}" "${ur_cloud_sums[@]}")
 error_trap 'ur sums'
 if (( ${#ur_cloud_sums} )); then
     github_release_upload "ur-cloud-images.json" "$ur_cloud_manifest"

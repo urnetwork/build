@@ -466,7 +466,10 @@ UR_INSTALLER_IDENTITY=SYNTHETIC
 APPLE_API_KEY_P8=
 # The browser candidate is staged before this region runs.
 UR_BROWSER_OUT="$BUILD_OUT/ur-browser"
-mkdir -p "$UR_BROWSER_OUT/v1"
+mkdir -p "$UR_BROWSER_OUT/v1" "$WARP_HOME/mmm/ur.io/astro/public/app"
+for name in uninstall.sh uninstall.ps1; do
+    printf 'script fixture\n' > "$WARP_HOME/mmm/ur.io/astro/public/app/$name"
+done
 for name in ` + strings.Join(browserTestFiles, " ") + `; do
     printf 'browser fixture\n' > "$UR_BROWSER_OUT/v1/$name"
 done
@@ -481,7 +484,10 @@ go() {
             -o) output="$2" ;;
             -also)
                 name="${2%%=*}"
-                [[ "$2" == "$name=$UR_BROWSER_OUT/v1/$name" ]] || return 42
+                case "$name" in
+                    uninstall.sh|uninstall.ps1) [[ "$2" == "$name=$WARP_HOME/mmm/ur.io/astro/public/app/$name" ]] || return 42 ;;
+                    *) [[ "$2" == "$name=$UR_BROWSER_OUT/v1/$name" ]] || return 42 ;;
+                esac
                 record_component_step "also:$name" || return $?
                 ;;
         esac
@@ -499,7 +505,8 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 	if result.exitCode != 0 || !strings.Contains(result.events, "release-continued") {
 		t.Fatalf("the ur region failed: %+v", result)
 	}
-	artifacts := append(urTableNames(t, "0.0.0-123"), browserTestFiles...)
+	extras := append([]string{"uninstall.sh", "uninstall.ps1"}, browserTestFiles...)
+	artifacts := append(urTableNames(t, "0.0.0-123"), extras...)
 	before, after, found := strings.Cut(result.events, "sums\n")
 	if !found || stepCount(result.events, "sums") != 1 {
 		t.Fatalf("expected one checksum step: %+v", result)
@@ -509,7 +516,7 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 			t.Errorf("expected one upload of %s before the checksum step: %+v", name, result)
 		}
 	}
-	for _, name := range browserTestFiles {
+	for _, name := range extras {
 		if stepCount(after, "also:"+name) != 1 {
 			t.Errorf("expected %s in the checksum inputs: %+v", name, result)
 		}

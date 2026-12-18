@@ -112,6 +112,8 @@ def refresh(public, target):
     target.mkdir()
     (target / "ur-release.json").write_bytes(latest.read_bytes())
     (target / "SHA256SUMS").write_bytes(sums.read_bytes())
+    for name in ("uninstall.sh", "uninstall.ps1"):
+        (target / name).write_bytes((public.parent / name).read_bytes())
     print(f"Carry {target} to the holders, compare against release {version}, sign it and promote {version} again.")
 
 
