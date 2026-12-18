@@ -422,7 +422,21 @@ func rolloutRoot(t *testing.T) string {
 	if !ok {
 		t.Fatal("cannot locate rollout test")
 	}
-	return filepath.Dir(filename)
+	if filepath.IsAbs(filename) {
+		return filepath.Dir(filename)
+	}
+	// With -trimpath the caller names the import path. Go runs tests
+	// in their package directory. Verify that directory before using it.
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{filepath.Base(filename), "run.sh", "deploy-rollout.zsh"} {
+		if info, err := os.Stat(filepath.Join(root, name)); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("cannot locate rollout fixture %q beside this test", name)
+		}
+	}
+	return root
 }
 
 // Extract the release entrypoint's source command so tests exercise its path,
