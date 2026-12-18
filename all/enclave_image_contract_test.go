@@ -33,10 +33,16 @@ test "$XDG_STATE_HOME" = "$HOME/.local/state"
 test "$XDG_RUNTIME_DIR" = "$PWD/runtime"
 test "$1" = "$PWD/snapshot/inputs"
 test "$2" = "$PWD/image"
-for artifact in ur pig rust-toolchain.tar linux-image-ur-enclave.deb guest.packages.lock container.packages.lock; do
+for artifact in ur rust-toolchain.tar linux-image-ur-enclave.deb guest.packages.lock container.packages.lock; do
     test "$(cat "$1/$artifact")" = "fixture $artifact"
 done
 test -r "$1/artifacts.sha256"
+for staged in "$1"/*; do
+    case "${staged##*/}" in
+        artifacts.sha256|ur|rust-toolchain.tar|linux-image-ur-enclave.deb|guest.packages.lock|container.packages.lock) ;;
+        *) echo "fixture recipe was staged ${staged##*/}" >&2; exit 95 ;;
+    esac
+done
 prior="$fixture/outputs/$mode/ur-enclave.raw"
 test "$(cat "$prior")" = 'previous image'
 printf 'fixture leg %s\n' "$leg"
@@ -168,7 +174,7 @@ esac
 		write(filepath.Join(poison, name), "#!/bin/sh\necho 'ambient tool was called' >&2\nexit 96\n", 0o755)
 	}
 
-	artifacts := []string{"ur", "pig", "rust-toolchain.tar", "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock"}
+	artifacts := []string{"ur", "rust-toolchain.tar", "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock"}
 	var manifest strings.Builder
 	for _, artifact := range artifacts {
 		data := "fixture " + artifact + "\n"
@@ -177,6 +183,9 @@ esac
 	}
 	manifestPath := filepath.Join(input, "artifacts.sha256")
 	write(manifestPath, manifest.String(), 0o600)
+	// An input directory prepared before PiG was dropped (CO-117, D-HIMP-20) may still hold it; the wrapper stages
+	// only its named inputs, so the fixture recipe, which refuses anything else, never sees it.
+	write(filepath.Join(input, "pig"), "fixture pig\n", 0o600)
 
 	allDir := rolloutRoot(t)
 	if !filepath.IsAbs(allDir) {
