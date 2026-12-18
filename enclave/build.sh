@@ -1,6 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # Run the pinned Sidecar image recipe twice and install matching verified image bytes locally.
+# Standard output is one JSON record of the reproduced image and payload root.
+# This unsigned record supplies material for release review and confers no trust.
 # DISTRIBUTION is debian, the default, or ubuntu: AWS's enclave image is the same recipe on Ubuntu 24.04
 # LTS, since AWS lists no Debian release for SEV-SNP (DESIGN-COMPUTE.md D-ENC-22; build/cloud/README.md).
 set -eu
@@ -27,8 +29,10 @@ exec /usr/bin/env -i "PATH=$6:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C \
     python3 -I -S -B - "$1" "$2" "$3" "$4" "$5" "$6" "${TMPDIR:-/tmp}" "${7:-debian}" <<'PY'
 import filecmp
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -119,6 +123,18 @@ def extract_recipe(git_program, repository, commit, source, git_home):
             path.chmod(int(mode, 8) & 0o777)
 
 
+def snapshot_epoch(seed, distribution):
+    recipe = seed / "source/enclave/image"
+    if distribution == "ubuntu":
+        recipe = recipe / "ubuntu"
+    lines = (recipe / "snapshot.conf").read_text(encoding="utf-8").splitlines()
+    epochs = [line.removeprefix("Environment=SOURCE_DATE_EPOCH=") for line in lines
+              if line.startswith("Environment=SOURCE_DATE_EPOCH=")]
+    if len(epochs) != 1 or not re.fullmatch(r"[1-9][0-9]*", epochs[0]):
+        raise ValueError("missing or ambiguous snapshot build epoch")
+    return int(epochs[0])
+
+
 def build(leg, seed, expected, version, distribution):
     leg.mkdir()
     snapshot = leg / "snapshot"
@@ -139,7 +155,7 @@ def build(leg, seed, expected, version, distribution):
     if distribution != "debian":
         arguments.append(distribution)
     result = subprocess.run(arguments,
-                            cwd=leg, env=recipe_env, stdin=subprocess.DEVNULL)
+                            cwd=leg, env=recipe_env, stdin=subprocess.DEVNULL, stdout=sys.stderr)
     if result.returncode:
         raise ValueError(leg.name + " enclave image build failed")
     if fingerprint(snapshot) != expected:
@@ -148,7 +164,13 @@ def build(leg, seed, expected, version, distribution):
     image = output / IMAGE_NAME
     if image.is_symlink() or not image.is_file() or not image.stat().st_size:
         raise ValueError(leg.name + " enclave image build produced no regular image")
-    return image, digest_file(image)
+    root = output / "ur-enclave.roothash"
+    if root.is_symlink() or not root.is_file() or root.stat().st_size != 65:
+        raise ValueError(leg.name + " enclave image build produced no verified payload root")
+    encoded = root.read_bytes()
+    if not re.fullmatch(rb"[0-9a-f]{64}\n", encoded):
+        raise ValueError(leg.name + " enclave image build produced an invalid payload root")
+    return image, digest_file(image), encoded[:-1].decode("ascii")
 
 
 def install_image(image, expected_digest, output):
@@ -191,13 +213,25 @@ def main():
             shutil.copyfile(path, staged)
             staged.chmod(0o400)
         expected = fingerprint(seed)
+        epoch = snapshot_epoch(seed, distribution)
 
-        first, first_digest = build(work / "first", seed, expected, version, distribution)
-        second, second_digest = build(work / "second", seed, expected, version, distribution)
+        first, first_digest, first_root = build(work / "first", seed, expected, version, distribution)
+        second, second_digest, second_root = build(work / "second", seed, expected, version, distribution)
         if (first.is_symlink() or second.is_symlink() or first_digest != second_digest
                 or not filecmp.cmp(first, second, shallow=False)):
             raise ValueError("the two verified enclave images differ or cannot be compared")
+        if first_root != second_root:
+            raise ValueError("the two verified enclave payload roots differ")
         install_image(first, first_digest, output_path)
+        print(json.dumps({
+            "format": 1,
+            "version": version,
+            "sidecar_commit": commit,
+            "distribution": distribution,
+            "source_date_epoch": epoch,
+            "sha256": first_digest.hex(),
+            "payload_root_sha256": first_root,
+        }, indent=2))
 
 
 def interrupted(number, _frame):

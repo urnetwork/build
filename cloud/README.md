@@ -13,6 +13,12 @@ Agents cannot fetch mkosi, sev-snp-measure, OS snapshots, AWS's firmware or eith
 
 In a GCP name the version's dots become hyphens. AWS lists no Debian release for SEV-SNP, so AWS's enclave image is Ubuntu 24.04 built by the same recipe. Debian 13 replaces it there only if AWS lists Debian, or if M8's spike shows Debian booting and attesting on all three families (D-ENC-22).
 
+## Local enclave measurements
+
+For each distribution, redirect `build/enclave/build.sh` standard output to a separate `enclave-measurements.json`. Diagnostics go to standard error. A successful run reports format 1, the release version, Sidecar commit, distribution, pinned source epoch, the disk's SHA-256 and the guest's verified dm-verity root as `payload_root_sha256`. The wrapper compares the two builds before installing the disk or emitting the report. Keep the report with that exact disk for policy review.
+
+Use the payload root for the matching guest version in the signed enclave policy. The local report alone grants no trust. The signed cloud manifest below carries the AWS launch measurements. Google's signed endorsement covers its firmware. The reference provider is confined to staging.
+
 ## The manifest, `ur-cloud-images.json`
 
 `manifest/` writes it (`manifest write`), and the release's sums list it. The apps' `cloud_release.go` (cloud-attest) reads it once the signed sums verify, and it holds the following.

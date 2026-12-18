@@ -3,7 +3,9 @@
 package allbuild
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -47,6 +49,13 @@ prior="$fixture/outputs/$mode/ur-enclave.raw"
 test "$(cat "$prior")" = 'previous image'
 printf 'fixture leg %s\n' "$leg"
 mkdir "$2"
+case "$mode:$leg" in
+    missing-root:second) ;;
+    changed-root:second) printf '%064d\n' 2 > "$2/ur-enclave.roothash" ;;
+    malformed-root:second) printf '%064s\n' x > "$2/ur-enclave.roothash" ;;
+    linked-root:second) ln -s "$PWD/../first/image/ur-enclave.roothash" "$2/ur-enclave.roothash" ;;
+    *) printf '%064d\n' 1 > "$2/ur-enclave.roothash" ;;
+esac
 case "$mode:$leg" in
     matching:*) printf 'synthetic image\n' > "$2/ur-enclave.raw" ;;
     different:second) printf 'synthetic imagf\n' > "$2/ur-enclave.raw" ;;
@@ -116,6 +125,8 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	fixtureRecipe := filepath.Join(repository, "enclave", "image", "build.sh")
 	marker := filepath.Join(config, "recipe-marker")
 	write(fixtureRecipe, enclaveImageRecipeFixture, 0o755)
+	snapshot := filepath.Join(repository, "enclave", "image", "snapshot.conf")
+	write(snapshot, "Environment=SOURCE_DATE_EPOCH=1757203200\n", 0o600)
 	write(marker, "pinned recipe\n", 0o600)
 	write(filepath.Join(config, "fixture-root"), workspace+"\n", 0o600)
 	write(filepath.Join(repository, ".gitattributes"), "enclave/image/build.sh export-ignore\n", 0o600)
@@ -123,6 +134,10 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	git("-c", "user.name=Image Fixture", "-c", "user.email=image-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Pin the fixture recipe")
 	commit := git("rev-parse", "HEAD")
 	recipeBlob := git("rev-parse", "HEAD:enclave/image/build.sh")
+	write(snapshot, "[Build]\n", 0o600)
+	git("add", "--", "enclave/image/snapshot.conf")
+	git("-c", "user.name=Image Fixture", "-c", "user.email=image-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Omit the pinned epoch in this fixture")
+	noEpoch := git("rev-parse", "HEAD")
 	write(fixtureRecipe, "#!/bin/sh\nexit 93\n", 0o755)
 	gitInfo := filepath.Join(repository, ".git", "info")
 	if err := os.MkdirAll(gitInfo, 0o700); err != nil {
@@ -205,6 +220,11 @@ esac
 		missingRecipeBlob bool
 	}{
 		{mode: "matching", legs: 2},
+		{mode: "missing-epoch", refusal: "missing or ambiguous snapshot build epoch"},
+		{mode: "missing-root", refusal: "second enclave image build produced no verified payload root", legs: 2},
+		{mode: "malformed-root", refusal: "second enclave image build produced an invalid payload root", legs: 2},
+		{mode: "linked-root", refusal: "second enclave image build produced no verified payload root", legs: 2},
+		{mode: "changed-root", refusal: "the two verified enclave payload roots differ", legs: 2},
 		{mode: "different", refusal: "the two verified enclave images differ", legs: 2},
 		{mode: "failed", refusal: "second enclave image build failed", legs: 2},
 		{mode: "missing", refusal: "second enclave image build produced no regular image", legs: 2},
@@ -254,9 +274,19 @@ esac
 				}
 			})
 		}
-		command := exec.CommandContext(t.Context(), wrapper, repository, commit, input, output, "fixture-"+test.mode, toolDirectory)
+		selectedCommit := commit
+		if test.mode == "missing-epoch" {
+			selectedCommit = noEpoch
+		}
+		command := exec.CommandContext(t.Context(), wrapper, repository, selectedCommit, input, output, "fixture-"+test.mode, toolDirectory)
 		command.Env = append(slices.Clone(ambient), "TMPDIR="+scratch)
-		log, runErr := command.CombinedOutput()
+		var diagnostics bytes.Buffer
+		command.Stderr = &diagnostics
+		report, runErr := command.Output()
+		log := diagnostics.Bytes()
+		if test.refusal != "" && len(report) != 0 {
+			t.Errorf("%s emitted a report for a refused build", test.mode)
+		}
 		if test.beforeScratch {
 			if _, err := os.Lstat(scratch); !os.IsNotExist(err) {
 				t.Errorf("%s used the unallocated scratch directory: %v", test.mode, err)
@@ -273,6 +303,24 @@ esac
 				t.Fatalf("%s build failed: %v\n%s", test.mode, runErr, log)
 			}
 			wantImage = "synthetic image\n"
+			wantReport := map[string]any{
+				"format": 1, "version": "fixture-matching", "sidecar_commit": commit,
+				"distribution": "debian", "source_date_epoch": 1757203200,
+				"sha256":              fmt.Sprintf("%x", sha256.Sum256([]byte(wantImage))),
+				"payload_root_sha256": fmt.Sprintf("%064d", 1),
+			}
+			var record map[string]any
+			if err := json.Unmarshal(report, &record); err != nil {
+				t.Fatalf("invalid reproduction report: %v", err)
+			}
+			got, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := json.Marshal(wantReport)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("wrong image reproduction report %s, %v", report, err)
+			}
 		} else if runErr == nil || !strings.Contains(string(log), test.refusal) {
 			t.Errorf("%s build returned %v\n%s, want %q", test.mode, runErr, log, test.refusal)
 		}
