@@ -15,6 +15,8 @@ In a GCP name the version's dots become hyphens. AWS lists no Debian release for
 
 ## Local enclave measurements
 
+Pass the explicit distribution and cloud pair to both builds through the wrapper. A missing cloud argument selects the broker image, which cannot be used here. Keep both cloud variants on hold pending the verified provider mappings, dedicated scratch source, lifetime, approved pricing and actual per-image evidence under QD-2191. The existing independent release checks still apply.
+
 For each distribution, redirect `build/enclave/build.sh` standard output to a separate `enclave-measurements.json`. Diagnostics go to standard error. A successful run reports format 1, the release version, Sidecar commit, distribution, pinned source epoch, the disk's SHA-256 and the guest's verified dm-verity root as `payload_root_sha256`. The wrapper compares the two builds before installing the disk or emitting the report. Keep the report with that exact disk for policy review.
 
 Use the payload root for the matching guest version in the signed enclave policy. The local report alone grants no trust. The signed cloud manifest below carries the AWS launch measurements. Google's signed endorsement covers its firmware. The reference provider is confined to staging.
@@ -59,8 +61,8 @@ The steps, for release `<version>`:
 1. Run `all/run.sh` as usual, setting `UR_CLOUD_IMAGES` to an empty directory. It tags the sidecar release commit, builds and uploads ur's artifacts, and stops at the cloud step until that directory holds the manifest.
 2. On the Linux builder, from that tagged commit and the uploaded `ur_<version>_amd64.deb`:
    1. Build the enclave images twice each:
-      - `build/enclave/build.sh` for GCP's Debian 13 image;
-      - the same script with the distribution `ubuntu` for AWS's.
+      - `build/enclave/build.sh` with final arguments `debian cloud:gcp` for GCP's Debian 13 image
+      - the same script with final arguments `ubuntu cloud:aws` for AWS's image.
    2. Build the indexer images, `indexer/build.sh <in> <out> <version> gcp`, and then `aws`.
    3. Measure AWS's shapes: `measure.zsh <AWS firmware> aws-enclave-shapes.txt measurements.tsv`.
    4. Import privately, appending each command's rows to `gcp.tsv` or `aws.tsv`:
