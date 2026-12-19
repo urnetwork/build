@@ -1008,8 +1008,8 @@ func TestCloudImageEnclaveDoubleBuildTakesTheDistribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := string(data)
-	for _, field := range []string{`case "${7:-debian}" in`, `"${TMPDIR:-/tmp}" "${7:-debian}"`, `if distribution != "debian":`, "arguments.append(distribution)",
-		`build(work / "first", seed, expected, version, distribution)`, `build(work / "second", seed, expected, version, distribution)`} {
+	for _, field := range []string{`case "${7:-debian}" in`, `"${TMPDIR:-/tmp}" "${7:-debian}"`, `if distribution != "debian" or launch:`, "arguments.append(distribution)",
+		`build(work / "first", seed, expected, version, distribution, launch)`, `build(work / "second", seed, expected, version, distribution, launch)`} {
 		if !strings.Contains(script, field) {
 			t.Errorf("build/enclave/build.sh needs %q", field)
 		}

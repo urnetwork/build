@@ -21,6 +21,11 @@ const enclaveImageRecipeFixture = `#!/bin/sh
 set -eu
 leg=$(basename "$PWD")
 mode=${3#fixture-}
+case "$mode" in
+    gcp) test "$#" = 5 && test "$4:$5" = debian:cloud:gcp || exit 96 ;;
+    aws) test "$#" = 5 && test "$4:$5" = ubuntu:cloud:aws || exit 96 ;;
+    *) test "$#" = 3 || exit 96 ;;
+esac
 config=$(dirname "$0")/../container
 test "$(cat "$config/recipe-marker")" = 'pinned recipe'
 fixture=$(cat "$config/fixture-root")
@@ -127,6 +132,10 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	write(fixtureRecipe, enclaveImageRecipeFixture, 0o755)
 	snapshot := filepath.Join(repository, "enclave", "image", "snapshot.conf")
 	write(snapshot, "Environment=SOURCE_DATE_EPOCH=1757203200\n", 0o600)
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(snapshot), "ubuntu"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(filepath.Dir(snapshot), "ubuntu", "snapshot.conf"), "Environment=SOURCE_DATE_EPOCH=1757203200\n", 0600)
 	write(marker, "pinned recipe\n", 0o600)
 	write(filepath.Join(config, "fixture-root"), workspace+"\n", 0o600)
 	write(filepath.Join(repository, ".gitattributes"), "enclave/image/build.sh export-ignore\n", 0o600)
@@ -218,8 +227,14 @@ esac
 		toolDirectory     string
 		beforeScratch     bool
 		missingRecipeBlob bool
+		distribution      string
+		launch            string
 	}{
 		{mode: "matching", legs: 2},
+		{mode: "gcp", distribution: "debian", launch: "cloud:gcp", legs: 2},
+		{mode: "aws", distribution: "ubuntu", launch: "cloud:aws", legs: 2},
+		{mode: "mixed", distribution: "ubuntu", launch: "cloud:gcp", refusal: "invalid measured cloud and distribution"},
+		{mode: "invalid", distribution: "debian", launch: "env", refusal: "invalid measured cloud and distribution"},
 		{mode: "missing-epoch", refusal: "missing or ambiguous snapshot build epoch"},
 		{mode: "missing-root", refusal: "second enclave image build produced no verified payload root", legs: 2},
 		{mode: "malformed-root", refusal: "second enclave image build produced an invalid payload root", legs: 2},
@@ -278,7 +293,13 @@ esac
 		if test.mode == "missing-epoch" {
 			selectedCommit = noEpoch
 		}
-		command := exec.CommandContext(t.Context(), wrapper, repository, selectedCommit, input, output, "fixture-"+test.mode, toolDirectory)
+		arguments := []string{repository, selectedCommit, input, output, "fixture-" + test.mode, toolDirectory}
+		distribution := "debian"
+		if test.launch != "" {
+			distribution = test.distribution
+			arguments = append(arguments, distribution, test.launch)
+		}
+		command := exec.CommandContext(t.Context(), wrapper, arguments...)
 		command.Env = append(slices.Clone(ambient), "TMPDIR="+scratch)
 		var diagnostics bytes.Buffer
 		command.Stderr = &diagnostics
@@ -304,8 +325,8 @@ esac
 			}
 			wantImage = "synthetic image\n"
 			wantReport := map[string]any{
-				"format": 1, "version": "fixture-matching", "sidecar_commit": commit,
-				"distribution": "debian", "source_date_epoch": 1757203200,
+				"format": 1, "version": "fixture-" + test.mode, "sidecar_commit": commit,
+				"distribution": distribution, "source_date_epoch": 1757203200,
 				"sha256":              fmt.Sprintf("%x", sha256.Sum256([]byte(wantImage))),
 				"payload_root_sha256": fmt.Sprintf("%064d", 1),
 			}
