@@ -4101,7 +4101,7 @@
               },
               "details": "The Nickname profile can panic with an out-of-bounds slice error when transforming crafted input into a short destination buffer.",
               "id": "GO-2026-6629",
-              "modified": "2026-12-19T01:12:48.790267Z",
+              "modified": "2026-12-20T07:12:36.062251127Z",
               "published": "2026-10-07T14:09:43Z",
               "references": [
                 {
@@ -4112,26 +4112,6 @@
                   "type": "REPORT",
                   "url": "https://go.dev/issue/80112"
                 }
-              ],
-              "related": [
-                "RHSA-2026:58472",
-                "RHSA-2026:62391",
-                "RHSA-2026:68717",
-                "RHSA-2026:68729",
-                "RHSA-2026:70031",
-                "RHSA-2026:70537",
-                "RHSA-2026:70670",
-                "RHSA-2026:70700",
-                "RHSA-2026:72750",
-                "RHSA-2026:73401",
-                "RHSA-2026:73522",
-                "RHSA-2026:73523",
-                "RHSA-2026:73524",
-                "RHSA-2026:74536",
-                "RHSA-2026:74861",
-                "RHSA-2026:74948",
-                "RHSA-2026:75151",
-                "RHSA-2026:76606"
               ],
               "schema_version": "1.9.0",
               "summary": "Panic parsing crafted input in x/text/secure/precis in golang.org/x/text"
