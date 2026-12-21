@@ -1307,11 +1307,14 @@ done
 # Xcode's toolchain, which this Mac has (the Xcode check above). So connect's
 # root module, and sdk's root module with each tag set the apple binding builds
 # (sdk_mobile_bind for the app, sdk_mobile_bind,ios_extension for the packet
-# tunnel extension; sdk/build/Makefile), are vetted with their tests and then
-# built, commands linked, for ios/arm64 with cgo on and Xcode's clang, with the
+# tunnel extension; sdk/build/Makefile), are vetted with their tests, and the
+# root package the binding wraps is built, for ios/arm64 with cgo on and Xcode's
+# clang, with the
 # flags gomobile gives the binding: the iphoneos SDK, arm64 and the binding's
-# -iosversion 16.0. Each reports one line like the guards, and a failure stops
-# the release with theirs.
+# -iosversion 16.0. Commands are vetted, not linked: none ships on ios, and an
+# ios executable links only through Xcode's external linker, so a command that
+# cannot would stop the release for nothing. Each reports one line like the
+# guards, and a failure stops the release with theirs.
 builder_message "vetting and building connect and sdk for ios/arm64 with Xcode's clang"
 ios_sdk_path=$(xcrun --sdk iphoneos --show-sdk-path) &&
     ios_clang=$(xcrun --sdk iphoneos --find clang)
@@ -1333,7 +1336,7 @@ else
             export GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC="$ios_clang" CXX="$ios_clang++" \
                 CGO_CFLAGS="$ios_cflags" CGO_CXXFLAGS="$ios_cflags" CGO_LDFLAGS="$ios_cflags" &&
             go vet "${ios_tag_args[@]}" ./... &&
-            go build "${ios_tag_args[@]}" ./...; } 2>&1)
+            go build "${ios_tag_args[@]}" .; } 2>&1)
         ios_status=$?
         ios_elapsed=$(( SECONDS - ios_start ))
         print -r -- "$ios_output"

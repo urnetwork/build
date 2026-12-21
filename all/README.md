@@ -271,8 +271,8 @@ repository.
 The same step then checks ios on the build Mac, with Xcode's clang
 (`xcrun --sdk iphoneos`): connect's root module, and sdk's root module with
 `sdk_mobile_bind` (the app's binding) and `sdk_mobile_bind,ios_extension` (the
-packet tunnel extension's), are vetted with their tests and then built,
-commands linked, with `GOOS=ios GOARCH=arm64 CGO_ENABLED=1` and the flags
+packet tunnel extension's), are vetted with their tests, and the root package
+the binding wraps is built, with `GOOS=ios GOARCH=arm64 CGO_ENABLED=1` and the flags
 gomobile gives the binding (the iphoneos SDK, `-arch arm64`, iOS 16.0 as in
 `sdk/build/Makefile`). Each check posts one `platform target ios/arm64 ...`
 line. A failed guard or ios check, a guard that reports no target, or no
@@ -299,8 +299,11 @@ export CC="$(xcrun --sdk iphoneos --find clang)"
 export CGO_CFLAGS="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
 export CGO_CFLAGS="$CGO_CFLAGS -miphoneos-version-min=16.0 -arch arm64"
 export CGO_LDFLAGS="$CGO_CFLAGS"
-go vet ./... && go build ./...
+go vet ./... && go build .
 ```
+
+Commands are vetted but not linked for ios: none ships there, and an ios
+executable links only through Xcode's external linker.
 
 Fix a break with a build constraint or file name that matches the platforms
 the symbol exists on.

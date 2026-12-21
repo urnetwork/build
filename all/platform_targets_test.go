@@ -9,7 +9,8 @@ import (
 
 // Stands in for go test in each repository's guard and for xcrun and go vet
 // and go build in the ios checks. go accepts only the guard's own command with
-// the opt-in set, or vet and build of ./... with the ios environment xcrun's
+// the opt-in set, or vet of ./... and build of the root package (.) with the
+// ios environment xcrun's
 // answers give, and records each call. The guard reports two targets, or a
 // failed target when FAIL_STEP names the repository, or nothing when
 // SILENT_REPO does; an ios call fails when FAIL_STEP names it, and xcrun when
@@ -36,7 +37,8 @@ go() {
             tags=$3
         fi
         if [[ "$GOOS/$GOARCH" != ios/arm64 || "$CGO_ENABLED" != 1 || "$CC" != /Xcode/bin/clang || "$CXX" != /Xcode/bin/clang++ ||
-            "$CGO_CFLAGS" != "$flags" || "$CGO_CXXFLAGS" != "$flags" || "$CGO_LDFLAGS" != "$flags" || "${@[-1]}" != ./... ]]; then
+            "$CGO_CFLAGS" != "$flags" || "$CGO_CXXFLAGS" != "$flags" || "$CGO_LDFLAGS" != "$flags" ||
+            ( "$1" == vet && "${@[-1]}" != ./... ) || ( "$1" == build && "${@[-1]}" != . ) ]]; then
             record_component_step "unexpected-go:$repo:$*"
             return 41
         fi
