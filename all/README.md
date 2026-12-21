@@ -262,13 +262,22 @@ excludes and logs with its reason) for linux/amd64, linux/arm64, darwin/arm64,
 darwin/amd64 and android/arm64. sdk also vets its root module with the gomobile
 builds' tags: `sdk_mobile_bind` and `sdk_mobile_bind,ios_extension` on
 darwin/arm64 (the macOS app and its network extension, which carry the ios
-builds' tags), and `sdk_mobile_bind` on android/arm64. ios itself is not
-vetted: vet plans a binary for each test package, which on ios must link with
-cgo, and that needs Xcode's ios toolchain. Each guard logs one
-`platform target <target>: ok` or `failed` line per target, and the step posts
-those lines for each repository. A failed guard, or one that reports no target,
-stops the release once all three have reported. The vet output is in the build
-log.
+builds' tags), and `sdk_mobile_bind` on android/arm64. The guards cannot vet
+ios: vet plans a binary for each test package, which on ios must link with cgo
+through Xcode's toolchain. Each guard logs one `platform target <target>: ok`
+or `failed` line per target, and the step posts those lines for each
+repository.
+
+The same step then checks ios on the build Mac, with Xcode's clang
+(`xcrun --sdk iphoneos`): connect's root module, and sdk's root module with
+`sdk_mobile_bind` (the app's binding) and `sdk_mobile_bind,ios_extension` (the
+packet tunnel extension's), are vetted with their tests and then built,
+commands linked, with `GOOS=ios GOARCH=arm64 CGO_ENABLED=1` and the flags
+gomobile gives the binding (the iphoneos SDK, `-arch arm64`, iOS 16.0 as in
+`sdk/build/Makefile`). Each check posts one `platform target ios/arm64 ...`
+line. A failed guard or ios check, a guard that reports no target, or no
+iphoneos SDK stops the release once every check has reported, naming each
+failure. The vet and build output is in the build log.
 
 To run one guard by hand, from the repository's root:
 
@@ -278,8 +287,23 @@ URNETWORK_TEST_PLATFORM_TARGETS=1 go test -count=1 -timeout 0 -v \
 ```
 
 `-count=1` is required: go vet reads packages the test binary does not, so a
-cached pass can hide a break. Fix a break with a build constraint or file name
-that matches the platforms the symbol exists on.
+cached pass can hide a break.
+
+To run one ios check by hand on a Mac with Xcode, from the repository's root
+(for sdk, add `-tags sdk_mobile_bind` or `-tags sdk_mobile_bind,ios_extension`
+to both go commands):
+
+```sh
+export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
+export CC="$(xcrun --sdk iphoneos --find clang)"
+export CGO_CFLAGS="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
+export CGO_CFLAGS="$CGO_CFLAGS -miphoneos-version-min=16.0 -arch arm64"
+export CGO_LDFLAGS="$CGO_CFLAGS"
+go vet ./... && go build ./...
+```
+
+Fix a break with a build constraint or file name that matches the platforms
+the symbol exists on.
 
 ## Passwordless sudo (required when tests are enabled)
 
