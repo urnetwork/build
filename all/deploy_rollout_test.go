@@ -97,6 +97,11 @@ warpctl() {
 # 2026-12-15 (one block: about 3.5%, 340 waiting) and 2026-12-17 (every block
 # within 10 minutes: about 13%, 900-1700 waiting) rollouts. For the first
 # FAKE_DB_BUSY_FOR seconds Main is busy whatever connect does.
+# The database primary's CPU busy is FAKE_DB_CPU (a quiet night's 0.65 when
+# unset; with FAKE_DB_CPU_FOR, only for that many seconds from the rollout's
+# start, then 0.65), plus 0.4 for the share of all clients reconnecting: one
+# block of about a quarter of them added 0.08-0.10 on 2026-12-21. A busy Main
+# (FAKE_DB_BUSY_FOR) is at 0.90 or more.
 fake_connect_blocks=(beta g1 g2 g3 g4)
 typeset -A fake_connect_clients
 for entry in ${=FAKE_CONNECT_CLIENTS:-beta:2700 g1:63000 g2:68000 g3:68500 g4:67000}; do
@@ -133,13 +138,16 @@ fake_connect_promoted() {
 }
 
 # Main's health at the fake now, with the blocks in the alternation $1 as the
-# promoted ones: sets sim_api, sim_pgbouncer, sim_debit, sim_clients, sim_old
-# and sim_pressure.
+# promoted ones: sets sim_api, sim_pgbouncer, sim_debit, sim_db_cpu,
+# sim_clients, sim_old and sim_pressure.
 fake_connect_model() {
     local promoted="|$1|" block t n
     local -i now age total=0 drain=${FAKE_DRAIN_SECONDS:-300}
-    local pressure=0.0 old=0.0
+    local pressure=0.0 old=0.0 db_cpu=0.65
     now=$(fake_now)
+    if [[ -n "${FAKE_DB_CPU:-}" ]] && { [[ -z "${FAKE_DB_CPU_FOR:-}" ]] || (( now < fake_start + FAKE_DB_CPU_FOR )); }; then
+        db_cpu=$FAKE_DB_CPU
+    fi
     for block in $fake_connect_blocks; do
         (( total += fake_connect_clients[$block] ))
     done
@@ -160,10 +168,12 @@ fake_connect_model() {
     sim_api=$(( 0.01 + 15.0 * pressure ))
     sim_pgbouncer=$(( 10.0 + 1300.0 * pressure ))
     sim_debit=$(( 120.0 + 500.0 * pressure ))
+    sim_db_cpu=$(( db_cpu + 0.4 * pressure ))
     if (( now < fake_start + ${FAKE_DB_BUSY_FOR:-0} )); then
         (( sim_api < 3.0 )) && sim_api=3.0
         (( sim_pgbouncer < 600.0 )) && sim_pgbouncer=600.0
         (( sim_debit < 400.0 )) && sim_debit=400.0
+        (( sim_db_cpu < 0.90 )) && sim_db_cpu=0.90
     fi
     sim_clients=$total
     sim_old=$old
@@ -190,7 +200,7 @@ fake_connect_deploy() {
         [[ "$current" = "$version" || "$current" = 2099.* ]] && continue
         fake_connect_promoted
         fake_connect_model "$REPLY"
-        before=$(printf '%.3f\t%.1f\t%.1f\t%.3f' "$sim_api" "$sim_pgbouncer" "$sim_debit" $(( sim_old * 100.0 / sim_clients )))
+        before=$(printf '%.3f\t%.1f\t%.1f\t%.3f\t%.3f' "$sim_api" "$sim_pgbouncer" "$sim_debit" "$sim_db_cpu" $(( sim_old * 100.0 / sim_clients )))
         {
             while read line; do
                 if [[ "${line%% *}" = "$block" ]]; then
@@ -209,7 +219,10 @@ fake_connect_deploy() {
 }
 
 # The connect waves' reading of Main's health. FAKE_HEALTH: ok, fail (every
-# read), nan (no usable api share) or partial (no debit series).
+# read), nan (no usable api share), partial (no debit series) or nodbcpu (no
+# database primary CPU series). As Prometheus does, it answers only the checks
+# the query asks for: the database primary's CPU only to a query that asks
+# for it.
 fake_health() {
     local query="$1" promoted
     local -i now
@@ -228,6 +241,7 @@ fake_health() {
     sim_api=$(printf '%.6g' "$sim_api")
     sim_pgbouncer=$(printf '%.6g' "$sim_pgbouncer")
     sim_debit=$(printf '%.6g' "$sim_debit")
+    sim_db_cpu=$(printf '%.6g' "$sim_db_cpu")
     sim_clients=$(printf '%.6g' "$sim_clients")
     sim_old=$(printf '%.6g' "$sim_old")
     [[ "${FAKE_HEALTH:-ok}" = nan ]] && sim_api=NaN
@@ -235,6 +249,15 @@ fake_health() {
         "$now" "$sim_old" "$now" "$sim_clients"
     if [[ "${FAKE_HEALTH:-ok}" != partial ]]; then
         printf '{"metric":{"check":"debit_oldest_seconds"},"value":[%d,"%s"]},' "$now" "$sim_debit"
+    fi
+    if [[ "$query" = *'"check", "db_cpu"'* && "$query" != *'label_replace(1 - avg(rate(node_cpu_seconds_total{env="main",job="node",mode="idle"}[5m]) and on (host) (pg_replication_is_replica{env="main",job="postgres"} == 0)), "check", "db_cpu", "", "")'* ]]; then
+        # the primary's CPU busy over 5 minutes, the primary found by its
+        # exporter's replica flag rather than by a host name
+        record_event curl health bad-query
+        return 22
+    fi
+    if [[ "${FAKE_HEALTH:-ok}" != nodbcpu && "$query" = *'"check", "db_cpu"'* ]]; then
+        printf '{"metric":{"check":"db_cpu"},"value":[%d,"%s"]},' "$now" "$sim_db_cpu"
     fi
     printf '{"metric":{"check":"pgbouncer_waiting"},"value":[%d,"%s"]},{"metric":{"check":"api_slow_percent"},"value":[%d,"%s"]}]}}\n' \
         "$now" "$sim_pgbouncer" "$now" "$sim_api"

@@ -38,6 +38,7 @@ type connectWave struct {
 	apiSlowPercent    float64
 	pgbouncerWaiting  float64
 	debitOldest       float64
+	dbCpu             float64
 	oldClientsPercent float64
 	// the share of all clients reconnecting once it had
 	pressure float64
@@ -51,7 +52,7 @@ func connectWaves(t *testing.T, result rolloutResult) []connectWave {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) != 9 {
+		if len(fields) != 10 {
 			t.Fatalf("bad SIM line %q", line)
 		}
 		numbers := []float64{}
@@ -68,8 +69,9 @@ func connectWaves(t *testing.T, result rolloutResult) []connectWave {
 			apiSlowPercent:    numbers[1],
 			pgbouncerWaiting:  numbers[2],
 			debitOldest:       numbers[3],
-			oldClientsPercent: numbers[4],
-			pressure:          numbers[5],
+			dbCpu:             numbers[4],
+			oldClientsPercent: numbers[5],
+			pressure:          numbers[6],
 		})
 	}
 	return waves
@@ -77,15 +79,16 @@ func connectWaves(t *testing.T, result rolloutResult) []connectWave {
 
 func logConnectWaves(t *testing.T, waves []connectWave) {
 	t.Helper()
-	t.Logf("%-5s %8s %9s %8s %7s %9s %9s", "block", "at", "api>5s%", "pgb wait", "debit", "old cli%", "reconnect")
+	t.Logf("%-5s %8s %9s %8s %7s %6s %9s %9s", "block", "at", "api>5s%", "pgb wait", "debit", "db cpu", "old cli%", "reconnect")
 	for _, wave := range waves {
 		t.Logf(
-			"%-5s %5d min %9.2f %8.0f %7.0f %9.2f %8.0f%%",
+			"%-5s %5d min %9.2f %8.0f %7.0f %6.2f %9.2f %8.0f%%",
 			wave.block,
 			wave.at/60,
 			wave.apiSlowPercent,
 			wave.pgbouncerWaiting,
 			wave.debitOldest,
+			wave.dbCpu,
 			wave.oldClientsPercent,
 			100*wave.pressure,
 		)
@@ -221,7 +224,7 @@ func TestConnectWavesNeverOverlapTheirReconnects(t *testing.T) {
 		if share := connectWaveShare(wave.block); wave.pressure > share+1e-4 {
 			t.Errorf("wave %d (%s): %.0f%% of clients reconnecting, want only its own %.0f%%", index+1, wave.block, 100*wave.pressure, 100*share)
 		}
-		if wave.apiSlowPercent >= 0.5 || wave.pgbouncerWaiting >= 200 || wave.debitOldest >= 300 || wave.oldClientsPercent > 1 {
+		if wave.apiSlowPercent >= 0.5 || wave.pgbouncerWaiting >= 200 || wave.debitOldest >= 300 || wave.dbCpu >= 0.80 || wave.oldClientsPercent > 1 {
 			t.Errorf("wave %d (%s) started on an unhealthy Main: %+v", index+1, wave.block, wave)
 		}
 		if index > 0 && wave.at-waves[index-1].at < 600 {
@@ -284,11 +287,82 @@ func TestConnectWaveWaitsForMainToRecover(t *testing.T) {
 		t.Fatalf("waves = %+v, want every block, the first after Main recovers at 2400 s", waves)
 	}
 	waiting := messagesContaining(result, "main[beta] connect: waiting: ")
-	if len(waiting) != 1 || !strings.Contains(waiting[0], "api requests over 5 s at or above 0.5%; PgBouncer waiting at or above 200; oldest debit at or above 300 s (api over 5 s 3.00%, PgBouncer waiting 600, oldest debit 400 s, 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)") {
+	if len(waiting) != 1 || !strings.Contains(waiting[0], "api requests over 5 s at or above 0.5%; PgBouncer waiting at or above 200; oldest debit at or above 300 s; database primary CPU at or above 0.80 (api over 5 s 3.00%, PgBouncer waiting 600, oldest debit 400 s, database primary CPU 0.90, 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)") {
 		t.Fatalf("beta's wait was announced as %q", waiting)
 	}
 	if opens := messagesContaining(result, "main[beta] connect: wave opens after "); len(opens) != 1 {
 		t.Fatalf("beta's opening was announced as %q", opens)
+	}
+}
+
+// Root cause of the 2026-12-21 stalls: blocks g2 and g4 restarted while the
+// database primary was at 0.85-0.90 CPU busy, with api latency, PgBouncer and
+// the debits reading healthy, and each block's drain took the primary past
+// its knee (0.94-0.97): the api's p95 sat at 2-5 s for about five minutes a
+// block. A wave starts only while the primary's 5-minute CPU busy is under
+// 0.80: at 0.85 no block restarts and, after the wave's hour, the rest hold;
+// at 0.75 every block restarts, one per wave.
+func TestConnectWaveStartsABlockOnlyWhileTheDatabasePrimaryCpuIsUnderItsLimit(t *testing.T) {
+	cases := []struct {
+		dbCpu string
+		waves []string
+	}{
+		{dbCpu: "0.85", waves: []string{}},
+		{dbCpu: "0.75", waves: connectWaveBlocks},
+	}
+	for _, c := range cases {
+		result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_DB_CPU="+c.dbCpu)
+		if result.exitCode != 0 {
+			t.Fatalf("database primary CPU %s: rollout exit = %d, want 0; output=%s", c.dbCpu, result.exitCode, result.output)
+		}
+		waves := connectWaves(t, result)
+		logConnectWaves(t, waves)
+		blocks := []string{}
+		for _, wave := range waves {
+			blocks = append(blocks, wave.block)
+			if wave.dbCpu >= 0.80 {
+				t.Errorf("database primary CPU %s: %s restarted with the primary at %.2f", c.dbCpu, wave.block, wave.dbCpu)
+			}
+		}
+		if strings.Join(blocks, " ") != strings.Join(c.waves, " ") {
+			t.Fatalf("database primary CPU %s: waves restart %q, want %q", c.dbCpu, blocks, c.waves)
+		}
+		held := messagesContaining(result, "warning: main connect holds ")
+		if len(c.waves) == len(connectWaveBlocks) {
+			if len(held) != 0 {
+				t.Fatalf("database primary CPU %s: unexpected hold %q", c.dbCpu, held)
+			}
+			continue
+		}
+		want := "message\twarning: main connect holds beta, g1, g2, g3, g4 on their current build: the wave waited 60 min: database primary CPU at or above 0.80 (api over 5 s 0.01%, PgBouncer waiting 10, oldest debit 120 s, database primary CPU " + c.dbCpu + ", 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)."
+		if len(held) != 1 || !strings.HasPrefix(held[0], want) {
+			t.Fatalf("database primary CPU %s: hold messages = %q, want %q...", c.dbCpu, held, want)
+		}
+	}
+}
+
+// A busy database primary holds the next wave, which says why, until the
+// primary's CPU falls under the limit; then the wave opens and the rest follow.
+func TestConnectWaveWaitsForTheDatabasePrimaryCpuToFall(t *testing.T) {
+	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_DB_CPU=0.88", "FAKE_DB_CPU_FOR=1800")
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	waves := connectWaves(t, result)
+	logConnectWaves(t, waves)
+	if len(waves) != len(connectWaveBlocks) || waves[0].block != "beta" || waves[0].at < 1800 {
+		t.Fatalf("waves = %+v, want every block, beta's after the primary's CPU falls at 1800 s", waves)
+	}
+	waiting := messagesContaining(result, "main[beta] connect: waiting: ")
+	want := "main[beta] connect: waiting: database primary CPU at or above 0.80 (api over 5 s 0.01%, PgBouncer waiting 10, oldest debit 120 s, database primary CPU 0.88, "
+	if len(waiting) != 1 || !strings.Contains(waiting[0], want) {
+		t.Fatalf("beta's wait was announced as %q, want %q...", waiting, want)
+	}
+	if opens := messagesContaining(result, "main[beta] connect: wave opens after "); len(opens) != 1 || !strings.Contains(opens[0], "database primary CPU 0.65") {
+		t.Fatalf("beta's opening was announced as %q", opens)
+	}
+	if held := messagesContaining(result, "warning:"); len(held) != 0 {
+		t.Fatalf("unexpected warnings %q", held)
 	}
 }
 
@@ -322,6 +396,7 @@ func TestConnectWaveFailsClosedWithoutAUsableReading(t *testing.T) {
 		{health: "fail", reason: "Main's health is unreadable (Grafana curl exit 22)"},
 		{health: "nan", reason: "Main's health is unreadable (no usable api_slow_percent)"},
 		{health: "partial", reason: "Main's health is unreadable (no usable debit_oldest_seconds)"},
+		{health: "nodbcpu", reason: "Main's health is unreadable (no usable db_cpu)"},
 	}
 	for _, test := range tests {
 		result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_HEALTH="+test.health)

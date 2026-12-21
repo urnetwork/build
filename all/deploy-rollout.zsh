@@ -411,8 +411,23 @@ warp_rollout_sample() {
 #     minutes; the emptied old process can linger for a while);
 #   - Main is healthy over the last 5 minutes: under
 #     CONNECT_WAVE_API_SLOW_PERCENT of api requests over 5 s, PgBouncer's
-#     waiting clients under CONNECT_WAVE_PGBOUNCER_WAITING on average, and the
-#     oldest pending debit under CONNECT_WAVE_DEBIT_OLDEST_SECONDS.
+#     waiting clients under CONNECT_WAVE_PGBOUNCER_WAITING on average, the
+#     oldest pending debit under CONNECT_WAVE_DEBIT_OLDEST_SECONDS, and the
+#     database primary's CPU busy under CONNECT_WAVE_DB_CPU (below).
+#
+# The database primary's CPU (2026-12-21). A block's drain moves its clients
+# to the other blocks, and each reconnect's admission and contracts write to
+# the database: a block adds about 0.08-0.10 to the primary's CPU busy while
+# it drains. On 2026-12-21 the primary was at 0.85-0.90 before blocks g2 and
+# g4 restarted, and each drain took it to 0.94-0.97, past the knee where the
+# pools queue: the api's p95 sat at 2-5 s for about five minutes a block,
+# though api latency, PgBouncer and the debits had read healthy just before.
+# Block g1, restarted from 0.82-0.83, reached a p95 of 2.4 s. So a wave
+# starts only while the primary's CPU over the last 5 minutes is under
+# CONNECT_WAVE_DB_CPU, which leaves room for a block's drain under the knee.
+# The primary is the host whose Postgres exporter reads
+# pg_replication_is_replica 0, so no host is named here.
+#
 # Then come the validator-idle gate and the epoch freeze, as for every
 # promotion. The reads come from Mimir through Grafana with the validator
 # gate's credential, and a reading that cannot be used waits like a bad one.
@@ -429,6 +444,7 @@ CONNECT_WAVE_DRAINED_PERCENT=1
 CONNECT_WAVE_API_SLOW_PERCENT=0.5
 CONNECT_WAVE_PGBOUNCER_WAITING=200
 CONNECT_WAVE_DEBIT_OLDEST_SECONDS=300
+CONNECT_WAVE_DB_CPU=0.80
 # Releases before 2026.12.18 keep connect in the cumulative waves: the
 # 2026.12.17 release rolls on 2026-12-18, the morning of SN25 epoch 10's
 # close, with the rollout it was built with. Remove this after that rollout.
@@ -493,7 +509,7 @@ connect_wave_promoted() {
 connect_wave_query() {
     local promoted="$1"
     local env="env=\"${BUILD_ENV}\""
-    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\")"
+    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(1 - avg(rate(node_cpu_seconds_total{${env},job=\"node\",mode=\"idle\"}[5m]) and on (host) (pg_replication_is_replica{${env},job=\"postgres\"} == 0)), \"check\", \"db_cpu\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\")"
 }
 
 # One reading before a connect wave at unix time $1. Sets connect_wave_state
@@ -506,7 +522,7 @@ connect_wave_check() {
     local -a fields waits
     local -A values
     local -i code
-    local api pgbouncer debit clients old reading
+    local api pgbouncer debit dbcpu clients old reading
     connect_wave_state=wait
     connect_wave_signal=window
     if (( since < CONNECT_WAVE_MIN_SECONDS )); then
@@ -535,7 +551,7 @@ connect_wave_check() {
         [[ -n "${fields[1]:-}" ]] || continue
         values[${fields[1]}]="${fields[2]:-}"
     done
-    for name in api_slow_percent pgbouncer_waiting debit_oldest_seconds connect_clients old_clients; do
+    for name in api_slow_percent pgbouncer_waiting debit_oldest_seconds db_cpu connect_clients old_clients; do
         value="${values[$name]:-}"
         if [[ ! "$value" =~ '^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' ]]; then
             connect_wave_reason="Main's health is unreadable (no usable ${name})"
@@ -545,17 +561,19 @@ connect_wave_check() {
     api="${values[api_slow_percent]}"
     pgbouncer="${values[pgbouncer_waiting]}"
     debit="${values[debit_oldest_seconds]}"
+    dbcpu="${values[db_cpu]}"
     clients="${values[connect_clients]}"
     old="${values[old_clients]}"
     if (( clients <= 0 )); then
         connect_wave_reason="Main's health is unreadable (no connect clients reported)"
         return 0
     fi
-    reading="api over 5 s $(printf '%.2f' "$api")%, PgBouncer waiting $(printf '%.0f' "$pgbouncer"), oldest debit $(printf '%.0f' "$debit") s, $(printf '%.0f' "$old") of $(printf '%.0f' "$clients") connect clients ($(printf '%.1f' $(( old * 100.0 / clients )))%) still on older processes of the promoted blocks"
+    reading="api over 5 s $(printf '%.2f' "$api")%, PgBouncer waiting $(printf '%.0f' "$pgbouncer"), oldest debit $(printf '%.0f' "$debit") s, database primary CPU $(printf '%.2f' "$dbcpu"), $(printf '%.0f' "$old") of $(printf '%.0f' "$clients") connect clients ($(printf '%.1f' $(( old * 100.0 / clients )))%) still on older processes of the promoted blocks"
     (( old * 100.0 <= CONNECT_WAVE_DRAINED_PERCENT * clients )) || waits+=("the previous wave has not drained")
     (( api < CONNECT_WAVE_API_SLOW_PERCENT )) || waits+=("api requests over 5 s at or above ${CONNECT_WAVE_API_SLOW_PERCENT}%")
     (( pgbouncer < CONNECT_WAVE_PGBOUNCER_WAITING )) || waits+=("PgBouncer waiting at or above ${CONNECT_WAVE_PGBOUNCER_WAITING}")
     (( debit < CONNECT_WAVE_DEBIT_OLDEST_SECONDS )) || waits+=("oldest debit at or above ${CONNECT_WAVE_DEBIT_OLDEST_SECONDS} s")
+    (( dbcpu < CONNECT_WAVE_DB_CPU )) || waits+=("database primary CPU at or above ${CONNECT_WAVE_DB_CPU}")
     if (( ${#waits} )); then
         connect_wave_reason="${(j:; :)waits} (${reading})"
         return 0
