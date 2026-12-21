@@ -8,7 +8,7 @@ A traditional VPN asks you to trust it with your traffic. URnetwork splits that 
 
 With URnetwork you get:
 
-- Anonymous access through community providers in a large selection of countries.
+- Access through community providers in a large selection of countries.
 
 - Post-Quantum Encryption between you and decentralized providers.
 
@@ -20,11 +20,11 @@ With URnetwork you get:
 
 - Independently audited. Cure53 audited the connect protocol, data plane, session encryption and peer identity in November 2026, and all findings were fixed and verified by Cure53: https://ur.io/audit
 
-URnetwork is free with a daily data allowance. UR Pro adds more data, hosted proxies, WireGuard profiles and a SOCKS proxy.
+URnetwork is free with a daily data allowance. UR Pro adds more data, hosted proxies, WireGuard and OpenVPN profiles, and a SOCKS proxy.
 
 URnetwork uses VpnService to route your device traffic through the network. Sharing your own connection as a provider is optional and stays off unless you turn it on.
 
-URnetwork links an external Solana wallet. We do not have custody of your wallet or facilitate swaps within the app.
+Providers who choose to earn link an external Bittensor wallet under Earnings, where earnings are paid as SN25 stake. We do not have custody of your wallet or facilitate swaps within the app.
 
 Terms of Use: https://ur.io/terms
 Privacy Policy: https://ur.io/privacy

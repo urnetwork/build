@@ -1,5 +1,7 @@
 # build
 
+Build code and releases for URnetwork (https://ur.io), the privacy network. Releases: https://github.com/urnetwork/build/releases
+
 This repo contains the build code used for production releases. The goal is to publish reproducible builds so that anyone can build and verify the code in production.
 
 The `main` branch of all repos is the latest production-ready code.
