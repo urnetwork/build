@@ -343,6 +343,39 @@ executable links only through Xcode's external linker.
 Fix a break with a build constraint or file name that matches the platforms
 the symbol exists on.
 
+## Android binding state gate
+
+Every full nightly run checks that the android app keeps no value in state
+that the sdk binding's equals cannot tell from the one before, whether
+`BUILD_TEST` is set or not (owner, 2026-12-21). Compose state and Kotlin's
+state flows keep the value they hold when the next one is equal, and the
+binding's equals is blind to a list and to a type with no exported field, so
+such a holder keeps drawing the value before. The check was an sdk test that
+read the android checkout beside the sdk. It is now the sdk's
+`tools/androidstatescan`, with its allowlist, `binding-state-allowed.txt`, in
+the android repository, so an android change fails android's build and the
+nightly, never the sdk's suite.
+
+The step runs right after the license list gate, before version allocation
+and before the sdk's module fork moves the tool under `sdk/v<N>`. android's
+`build.sh` runs the same check beside its license check; `run.sh` builds
+android with gradle directly, so it runs the check itself. A holder the
+allowlist does not name, or an entry no holder needs any more, stops the
+release at `android binding state scan`, each named on a line of its own in
+the build log. The tool exits 2 when it cannot read the sdk, the sources or
+the allowlist; `go run` reports that as 1, and either stops the release. A
+resumed release does not run it.
+
+To run it by hand, from the sdk repository with android beside it:
+
+```sh
+go run ./tools/androidstatescan ../android/app/app/src ../android/binding-state-allowed.txt
+```
+
+Fix a finding in android: give the holder a policy of its own
+(`referentialEqualityPolicy()`) or a value of the app's that compares what it
+shows, or, when its blind part never changes alone, list it with that reason.
+
 ## Passwordless sudo (required when tests are enabled)
 
 When `BUILD_TEST` is set, `run.sh` brings up a local test environment

@@ -1261,6 +1261,20 @@ builder_message "checking the license list against every app's dependencies"
     done)
 error_trap 'license list check'
 
+# android binding state gate: Compose state and state flows keep the value they
+# hold when the next one is equal, and the sdk binding's equals is blind to a
+# list and to a type with no exported field, so such a holder keeps drawing the
+# value before. The sdk's tools/androidstatescan fails on a holder of such a
+# value that android's binding-state-allowed.txt does not name with its reason,
+# and on an entry no holder needs any more. android's build.sh runs the same
+# check; this script builds android with gradle directly, so it runs here, with
+# the other checks of the apps, before the sdk's module fork moves the tool under
+# sdk/v<N>. It reads only Kotlin sources, which nothing after the pull changes.
+builder_message "checking android's state against the sdk binding's equals"
+(cd $BUILD_HOME/sdk &&
+    go run ./tools/androidstatescan "$BUILD_HOME/android/app/app/src" "$BUILD_HOME/android/binding-state-allowed.txt")
+error_trap 'android binding state scan'
+
 # Dependency vulnerability gate. osv-scanner reports what the OSV database knows
 # about every module in the dependency graph; this fails the build on CRITICAL or
 # HIGH findings and reports the rest.

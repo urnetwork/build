@@ -14,7 +14,7 @@ import (
 func TestRunBootstrapsWarpctlBeforeLicenseGate(t *testing.T) {
 	// Keep the actual bootstrap and license blocks; intervening site checks
 	// have their own fatal-gate tests and now follow the early deploy preflight.
-	source := componentRegion(t, "# Gradle and deployment guard planning", "# Build both sites") + componentRegion(t, "# license list gate:", "# Dependency vulnerability gate.")
+	source := componentRegion(t, "# Gradle and deployment guard planning", "# Build both sites") + componentRegion(t, "# license list gate:", "# android binding state gate:")
 	setup := `
 WARP_HOME="$BUILD_HOME/workspace"
 mkdir -p "$BUILD_HOME/warp/warpctl"
@@ -90,6 +90,7 @@ func TestRunAllocatesReleaseVersionAfterLicenseAndTestGates(t *testing.T) {
 	for _, stage := range []string{
 		"error_trap 'build bootstrap warpctl'",
 		"error_trap 'license list check'",
+		"error_trap 'android binding state scan'",
 		`builder_message "Build all test candidate passed. A version number can now be assigned."`,
 		`warpctl stage version next release --message="$HOST build all"`,
 		"error_trap 'build warpctl'",
