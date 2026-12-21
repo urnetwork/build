@@ -97,12 +97,17 @@ warpctl() {
 # 2026-12-15 (one block: about 3.5%, 340 waiting) and 2026-12-17 (every block
 # within 10 minutes: about 13%, 900-1700 waiting) rollouts. For the first
 # FAKE_DB_BUSY_FOR seconds Main is busy whatever connect does.
+# A client counts as fake_connect_residents_percent/100 residents, which its
+# block's drain moves within 270 s. The FAKE_CONNECT_PACED blocks run builds
+# whose six processes publish and keep a pace of 40 residents a second at
+# most, so their drains take longer and load Main in proportion to the rate.
 # The database primary's CPU busy is FAKE_DB_CPU (a quiet night's 0.65 when
 # unset; with FAKE_DB_CPU_FOR, only for that many seconds from the rollout's
-# start, then 0.65), plus 0.4 for the share of all clients reconnecting: one
-# block of about a quarter of them added 0.08-0.10 on 2026-12-21. A busy Main
-# (FAKE_DB_BUSY_FOR) is at 0.90 or more.
+# start, then 0.65), plus 0.16 for 570 residents a second moving, what a block
+# of 154k residents added on 2026-12-21. A busy Main (FAKE_DB_BUSY_FOR) is at
+# 0.90 or more.
 fake_connect_blocks=(beta g1 g2 g3 g4)
+fake_connect_residents_percent=173
 typeset -A fake_connect_clients
 for entry in ${=FAKE_CONNECT_CLIENTS:-beta:2700 g1:63000 g2:68000 g3:68500 g4:67000}; do
     fake_connect_clients[${entry%%:*}]=${entry#*:}
@@ -137,12 +142,26 @@ fake_connect_promoted() {
     REPLY="${(j:|:)promoted}"
 }
 
+# reply: how fast block $1's drain moves its residents (a second), and over how
+# many seconds.
+fake_connect_drain() {
+    local residents=$(( fake_connect_clients[$1] * fake_connect_residents_percent / 100.0 )) rate
+    local -i seconds=${FAKE_DRAIN_SECONDS:-300}
+    rate=$(( residents / 270.0 ))
+    if [[ " ${FAKE_CONNECT_PACED:-} " = *" $1 "* ]] && (( rate > 240 )); then
+        rate=240.0
+        seconds=$(( residents / rate ))
+    fi
+    reply=("$rate" "$seconds")
+}
+
 # Main's health at the fake now, with the blocks in the alternation $1 as the
 # promoted ones: sets sim_api, sim_pgbouncer, sim_debit, sim_db_cpu,
 # sim_clients, sim_old and sim_pressure.
 fake_connect_model() {
-    local promoted="|$1|" block t n
-    local -i now age total=0 drain=${FAKE_DRAIN_SECONDS:-300}
+    local promoted="|$1|" block t n rate
+    local -a reply
+    local -i now age total=0 drain wave
     local pressure=0.0 old=0.0 db_cpu=0.65
     now=$(fake_now)
     if [[ -n "${FAKE_DB_CPU:-}" ]] && { [[ -z "${FAKE_DB_CPU_FOR:-}" ]] || (( now < fake_start + FAKE_DB_CPU_FOR )); }; then
@@ -154,6 +173,10 @@ fake_connect_model() {
     while read block t; do
         n=${fake_connect_clients[$block]}
         age=$(( now - t ))
+        fake_connect_drain "$block"
+        rate=$reply[1]
+        drain=$reply[2]
+        wave=${FAKE_WAVE_SECONDS:-$(( drain + 120 ))}
         if [[ "$promoted" = *"|$block|"* ]]; then
             if [[ " ${FAKE_STUCK_DRAIN:-} " = *" $block "* ]]; then
                 old=$(( old + n ))
@@ -161,14 +184,16 @@ fake_connect_model() {
                 old=$(( old + n * (1.0 - age * 1.0 / drain) ))
             fi
         fi
-        if (( age < ${FAKE_WAVE_SECONDS:-420} )); then
-            pressure=$(( pressure + n * 1.0 / total ))
+        if (( age < wave )); then
+            # the share of all clients reconnecting, less when paced
+            pressure=$(( pressure + rate * 270.0 * 100.0 / fake_connect_residents_percent / total ))
+            db_cpu=$(( db_cpu + 0.16 * rate / 570.0 ))
         fi
     done < "$connect_deploys_file"
     sim_api=$(( 0.01 + 15.0 * pressure ))
     sim_pgbouncer=$(( 10.0 + 1300.0 * pressure ))
     sim_debit=$(( 120.0 + 500.0 * pressure ))
-    sim_db_cpu=$(( db_cpu + 0.4 * pressure ))
+    sim_db_cpu=$db_cpu
     if (( now < fake_start + ${FAKE_DB_BUSY_FOR:-0} )); then
         (( sim_api < 3.0 )) && sim_api=3.0
         (( sim_pgbouncer < 600.0 )) && sim_pgbouncer=600.0
@@ -184,7 +209,7 @@ fake_connect_model() {
 # release or a newer build stays. Each restart prints a SIM line: the block,
 # the seconds since the rollout began, Main's health and the share of clients
 # still on older processes of the promoted blocks when it restarts, and the
-# share of all clients reconnecting once it has.
+# share of all clients reconnecting and the database primary's CPU once it has.
 fake_connect_deploy() {
     local version="$1" target="$2" block current before line
     local -a targets
@@ -214,17 +239,18 @@ fake_connect_deploy() {
         print -r -- "$block $(fake_now)" >> "$connect_deploys_file"
         fake_connect_promoted
         fake_connect_model "$REPLY"
-        printf 'SIM\twave\t%s\t%d\t%s\t%.4f\n' "$block" $(( $(fake_now) - fake_start )) "$before" "$sim_pressure"
+        printf 'SIM\twave\t%s\t%d\t%s\t%.4f\t%.3f\n' "$block" $(( $(fake_now) - fake_start )) "$before" "$sim_pressure" "$sim_db_cpu"
     done
 }
 
 # The connect waves' reading of Main's health. FAKE_HEALTH: ok, fail (every
-# read), nan (no usable api share), partial (no debit series) or nodbcpu (no
-# database primary CPU series). As Prometheus does, it answers only the checks
-# the query asks for: the database primary's CPU only to a query that asks
-# for it.
+# read), nan (no usable api share), partial (no debit series), nodbcpu (no
+# database primary CPU series) or noresidents (the block reports none). As
+# Prometheus does, it answers only the checks the query asks for: the database
+# primary's CPU and a block's reconnects only to a query that asks for them.
 fake_health() {
-    local query="$1" promoted
+    local query="$1" promoted block residents pace rate
+    local -a reply
     local -i now
     if [[ ! "$query" =~ 'block=~"([^"]*)",version!="([^"]*)"' || "${match[2]}" != "$WARP_VERSION" || "$query" != *'pgbouncer_pool_clients_waiting{env="main"}'* ]]; then
         record_event curl health bad-query
@@ -258,6 +284,22 @@ fake_health() {
     fi
     if [[ "${FAKE_HEALTH:-ok}" != nodbcpu && "$query" = *'"check", "db_cpu"'* ]]; then
         printf '{"metric":{"check":"db_cpu"},"value":[%d,"%s"]},' "$now" "$sim_db_cpu"
+    fi
+    if [[ "$query" = *'"check", "reconnects"'* ]]; then
+        # what each of the block's running processes moves a second: its
+        # residents within 270 s, but no more than the pace it publishes
+        [[ "$query" =~ 'urnetwork_connect_resident_clients\{env="main",job="connect",block="([^"]*)"\}' ]] && block="${match[1]}"
+        residents="sum by (host, block, instance) (urnetwork_connect_resident_clients{env=\"main\",job=\"connect\",block=\"$block\"})"
+        pace="(max by (host, block, instance) (urnetwork_connect_drain_migrations_per_second{env=\"main\",job=\"connect\",block=\"$block\"}) > 0)"
+        rate="$residents / 270"
+        if [[ -z "${fake_connect_clients[$block]:-}" || "$query" != *"label_replace(sum(($rate < $pace) or ($pace and $residents) or ($rate)), \"check\", \"reconnects\", \"\", \"\")"* ]]; then
+            record_event curl health bad-query
+            return 22
+        fi
+        if [[ "${FAKE_HEALTH:-ok}" != noresidents ]]; then
+            fake_connect_drain "$block"
+            printf '{"metric":{"check":"reconnects"},"value":[%d,"%.6g"]},' "$now" "$reply[1]"
+        fi
     fi
     printf '{"metric":{"check":"pgbouncer_waiting"},"value":[%d,"%s"]},{"metric":{"check":"api_slow_percent"},"value":[%d,"%s"]}]}}\n' \
         "$now" "$sim_pgbouncer" "$now" "$sim_api"
@@ -546,6 +588,18 @@ elif [[ -n "${FREEZE_GATE:-}" ]]; then
     # label:scope, as run.sh gates its Main migration
     epoch_freeze_gate "${FREEZE_GATE%%:*}" "${FREEZE_GATE#*:}" || exit $?
     record_event passed
+elif [[ -n "${CONNECT_WAVE_READINGS:-}" ]]; then
+    # block:clients:paced or unpaced:database primary CPU readings, in order
+    connect_wave_list || exit $?
+    for reading in ${(s: :)CONNECT_WAVE_READINGS}; do
+        fields=("${(@s.:.)reading}")
+        fake_connect_clients[$fields[1]]=$fields[2]
+        FAKE_CONNECT_PACED=""
+        [[ "$fields[3]" = paced ]] && FAKE_CONNECT_PACED="$fields[1]"
+        FAKE_DB_CPU=$fields[4]
+        connect_wave_check "$(validator_idle_now)" "$fields[1]"
+        printf 'READING\t%s\t%s\n' "$connect_wave_state" "$connect_wave_reason"
+    done
 elif [[ -n "${SINGLE_SERVICE:-}" ]]; then
     warp_rollout_deploy "$SINGLE_SERVICE" "${SINGLE_PERCENT:-25}"
 else

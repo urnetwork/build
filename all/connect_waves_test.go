@@ -40,9 +40,15 @@ type connectWave struct {
 	debitOldest       float64
 	dbCpu             float64
 	oldClientsPercent float64
-	// the share of all clients reconnecting once it had
-	pressure float64
+	// the share of all clients reconnecting and the database primary's CPU
+	// once it had
+	pressure      float64
+	dbCpuDraining float64
 }
+
+// The database primary's 5-minute CPU busy past which the pools queue
+// (CONNECT_WAVE_DB_CPU_PEAK): no wave may take it there.
+const connectWaveDbCpuPeak = 0.91
 
 func connectWaves(t *testing.T, result rolloutResult) []connectWave {
 	t.Helper()
@@ -52,7 +58,7 @@ func connectWaves(t *testing.T, result rolloutResult) []connectWave {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) != 10 {
+		if len(fields) != 11 {
 			t.Fatalf("bad SIM line %q", line)
 		}
 		numbers := []float64{}
@@ -72,6 +78,7 @@ func connectWaves(t *testing.T, result rolloutResult) []connectWave {
 			dbCpu:             numbers[4],
 			oldClientsPercent: numbers[5],
 			pressure:          numbers[6],
+			dbCpuDraining:     numbers[7],
 		})
 	}
 	return waves
@@ -79,10 +86,10 @@ func connectWaves(t *testing.T, result rolloutResult) []connectWave {
 
 func logConnectWaves(t *testing.T, waves []connectWave) {
 	t.Helper()
-	t.Logf("%-5s %8s %9s %8s %7s %6s %9s %9s", "block", "at", "api>5s%", "pgb wait", "debit", "db cpu", "old cli%", "reconnect")
+	t.Logf("%-5s %8s %9s %8s %7s %6s %9s %9s %8s", "block", "at", "api>5s%", "pgb wait", "debit", "db cpu", "old cli%", "reconnect", "draining")
 	for _, wave := range waves {
 		t.Logf(
-			"%-5s %5d min %9.2f %8.0f %7.0f %6.2f %9.2f %8.0f%%",
+			"%-5s %5d min %9.2f %8.0f %7.0f %6.2f %9.2f %8.0f%% %8.2f",
 			wave.block,
 			wave.at/60,
 			wave.apiSlowPercent,
@@ -91,6 +98,7 @@ func logConnectWaves(t *testing.T, waves []connectWave) {
 			wave.dbCpu,
 			wave.oldClientsPercent,
 			100*wave.pressure,
+			wave.dbCpuDraining,
 		)
 	}
 }
@@ -224,7 +232,7 @@ func TestConnectWavesNeverOverlapTheirReconnects(t *testing.T) {
 		if share := connectWaveShare(wave.block); wave.pressure > share+1e-4 {
 			t.Errorf("wave %d (%s): %.0f%% of clients reconnecting, want only its own %.0f%%", index+1, wave.block, 100*wave.pressure, 100*share)
 		}
-		if wave.apiSlowPercent >= 0.5 || wave.pgbouncerWaiting >= 200 || wave.debitOldest >= 300 || wave.dbCpu >= 0.80 || wave.oldClientsPercent > 1 {
+		if wave.apiSlowPercent >= 0.5 || wave.pgbouncerWaiting >= 200 || wave.debitOldest >= 300 || wave.dbCpuDraining >= connectWaveDbCpuPeak || wave.oldClientsPercent > 1 {
 			t.Errorf("wave %d (%s) started on an unhealthy Main: %+v", index+1, wave.block, wave)
 		}
 		if index > 0 && wave.at-waves[index-1].at < 600 {
@@ -287,7 +295,7 @@ func TestConnectWaveWaitsForMainToRecover(t *testing.T) {
 		t.Fatalf("waves = %+v, want every block, the first after Main recovers at 2400 s", waves)
 	}
 	waiting := messagesContaining(result, "main[beta] connect: waiting: ")
-	if len(waiting) != 1 || !strings.Contains(waiting[0], "api requests over 5 s at or above 0.5%; PgBouncer waiting at or above 200; oldest debit at or above 300 s; database primary CPU at or above 0.80 (api over 5 s 3.00%, PgBouncer waiting 600, oldest debit 400 s, database primary CPU 0.90, 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)") {
+	if len(waiting) != 1 || !strings.Contains(waiting[0], "api requests over 5 s at or above 0.5%; PgBouncer waiting at or above 200; oldest debit at or above 300 s (api over 5 s 3.00%, PgBouncer waiting 600, oldest debit 400 s, database primary CPU 0.90 and 0.90 with this block's 17 reconnects a second, 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)") {
 		t.Fatalf("beta's wait was announced as %q", waiting)
 	}
 	if opens := messagesContaining(result, "main[beta] connect: wave opens after "); len(opens) != 1 {
@@ -295,56 +303,136 @@ func TestConnectWaveWaitsForMainToRecover(t *testing.T) {
 	}
 }
 
-// Root cause of the 2026-12-21 stalls: blocks g2 and g4 restarted while the
-// database primary was at 0.85-0.90 CPU busy, with api latency, PgBouncer and
-// the debits reading healthy, and each block's drain took the primary past
-// its knee (0.94-0.97): the api's p95 sat at 2-5 s for about five minutes a
-// block. A wave starts only while the primary's 5-minute CPU busy is under
-// 0.80: at 0.85 no block restarts and, after the wave's hour, the rest hold;
-// at 0.75 every block restarts, one per wave.
-func TestConnectWaveStartsABlockOnlyWhileTheDatabasePrimaryCpuIsUnderItsLimit(t *testing.T) {
-	cases := []struct {
-		dbCpu string
-		waves []string
-	}{
-		{dbCpu: "0.85", waves: []string{}},
-		{dbCpu: "0.75", waves: connectWaveBlocks},
+// One reading before a block's wave, as the rollout decides on it.
+type connectWaveReading struct {
+	open   bool
+	reason string
+}
+
+// Reads before the waves of blocks, each "block:clients:paced:cpu" or
+// "block:clients:unpaced:cpu": the clients the block holds, whether the build
+// it runs paces its drain, and the database primary's CPU busy.
+func connectWaveReadings(t *testing.T, blocks ...string) []connectWaveReading {
+	t.Helper()
+	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "CONNECT_WAVE_READINGS="+strings.Join(blocks, " "))
+	if result.exitCode != 0 {
+		t.Fatalf("readings exit = %d, want 0; output=%s", result.exitCode, result.output)
 	}
+	readings := []connectWaveReading{}
+	for _, line := range strings.Split(result.output, "\n") {
+		if fields := strings.SplitN(line, "\t", 3); fields[0] == "READING" {
+			readings = append(readings, connectWaveReading{open: fields[1] == "open", reason: fields[2]})
+		}
+	}
+	if len(readings) != len(blocks) {
+		t.Fatalf("readings = %d, want %d; output=%s", len(readings), len(blocks), result.output)
+	}
+	return readings
+}
+
+// Root cause of the 2026-12-21 stalls: four connect blocks restarted when the
+// database primary had no room for their drains, with api latency, PgBouncer
+// and the debits reading healthy, and the api's p95 sat at 1.7-5 s for up to
+// six minutes a block. Their builds kept no drain pace, so each drain added
+// 0.10-0.17 to the primary's CPU. One started from 0.78: a limit of 0.80 on
+// the primary's present CPU started it. Every such restart waits, as do the
+// readings taken once two of the stalls had begun; the restarts of the same
+// days that left the api under 1 s, but two that also came close, start.
+func TestConnectWaveHoldsABlockWhoseDrainWouldStallTheDatabase(t *testing.T) {
+	cases := []struct {
+		block string
+		open  bool
+		// what the block's drain did
+		note string
+	}{
+		{block: "g1:86800:unpaced:0.846", note: "stalled at 0.92"},
+		{block: "g2:93900:unpaced:0.887", note: "stalled at 0.94"},
+		{block: "g3:89700:unpaced:0.807", note: "stalled at 0.91"},
+		{block: "g4:88900:unpaced:0.777", note: "stalled at 0.94"},
+		{block: "g2:93900:unpaced:0.900", note: "g2's stall under way"},
+		{block: "g4:88900:unpaced:0.835", note: "g4's stall under way"},
+		{block: "g2:79000:unpaced:0.863", note: "api p95 0.7 s at 0.92"},
+		{block: "g4:80500:unpaced:0.823", note: "api p95 0.8 s at 0.92"},
+		{block: "g1:73200:unpaced:0.772", open: true, note: "no stall"},
+		{block: "g3:80800:unpaced:0.766", open: true, note: "no stall"},
+		{block: "g1:72900:unpaced:0.696", open: true, note: "no stall"},
+		{block: "g2:72600:unpaced:0.746", open: true, note: "no stall"},
+		{block: "g3:73200:unpaced:0.637", open: true, note: "no stall"},
+		{block: "g4:65400:unpaced:0.611", open: true, note: "no stall"},
+		{block: "beta:3900:unpaced:0.760", open: true, note: "no stall"},
+	}
+	blocks := []string{}
 	for _, c := range cases {
-		result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_DB_CPU="+c.dbCpu)
-		if result.exitCode != 0 {
-			t.Fatalf("database primary CPU %s: rollout exit = %d, want 0; output=%s", c.dbCpu, result.exitCode, result.output)
+		blocks = append(blocks, c.block)
+	}
+	for index, reading := range connectWaveReadings(t, blocks...) {
+		c := cases[index]
+		if reading.open != c.open {
+			t.Errorf("%s (%s): open = %t, want %t: %s", c.block, c.note, reading.open, c.open, reading.reason)
 		}
-		waves := connectWaves(t, result)
-		logConnectWaves(t, waves)
-		blocks := []string{}
-		for _, wave := range waves {
-			blocks = append(blocks, wave.block)
-			if wave.dbCpu >= 0.80 {
-				t.Errorf("database primary CPU %s: %s restarted with the primary at %.2f", c.dbCpu, wave.block, wave.dbCpu)
-			}
+		if !c.open && !strings.HasPrefix(reading.reason, "database primary CPU at or above 0.91 once this block drains (") {
+			t.Errorf("%s (%s): waits for %q", c.block, c.note, reading.reason)
 		}
-		if strings.Join(blocks, " ") != strings.Join(c.waves, " ") {
-			t.Fatalf("database primary CPU %s: waves restart %q, want %q", c.dbCpu, blocks, c.waves)
+	}
+}
+
+// What a block's drain adds is read from the build the block runs. At 0.84, a
+// busy night with a backup copy reading the primary, a full block whose build
+// paces its drain starts, and the same block on a build without a pace waits.
+// A paced block waits too once the primary is busier than its drain leaves
+// room for, and a small block starts nearly up to the limit.
+func TestConnectWaveReadsTheDrainPaceOfTheBuildTheBlockRuns(t *testing.T) {
+	blocks := []string{"g1:93900:paced:0.84", "g1:93900:unpaced:0.84", "g1:93900:paced:0.85", "beta:3500:unpaced:0.90", "beta:3500:paced:0.90", "beta:3500:unpaced:0.91"}
+	open := []bool{true, false, false, true, true, false}
+	readings := connectWaveReadings(t, blocks...)
+	for index, reading := range readings {
+		if reading.open != open[index] {
+			t.Errorf("%s: open = %t, want %t: %s", blocks[index], reading.open, open[index], reading.reason)
 		}
-		held := messagesContaining(result, "warning: main connect holds ")
-		if len(c.waves) == len(connectWaveBlocks) {
-			if len(held) != 0 {
-				t.Fatalf("database primary CPU %s: unexpected hold %q", c.dbCpu, held)
-			}
-			continue
+	}
+	for index, want := range map[int]string{
+		0: "database primary CPU 0.84 and 0.90 with this block's 240 reconnects a second, ",
+		1: "database primary CPU 0.84 and 1.00 with this block's 602 reconnects a second, ",
+	} {
+		if !strings.Contains(readings[index].reason, want) {
+			t.Errorf("%s: reads %q, want %q", blocks[index], readings[index].reason, want)
 		}
-		want := "message\twarning: main connect holds beta, g1, g2, g3, g4 on their current build: the wave waited 60 min: database primary CPU at or above 0.80 (api over 5 s 0.01%, PgBouncer waiting 10, oldest debit 120 s, database primary CPU " + c.dbCpu + ", 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)."
-		if len(held) != 1 || !strings.HasPrefix(held[0], want) {
-			t.Fatalf("database primary CPU %s: hold messages = %q, want %q...", c.dbCpu, held, want)
+	}
+}
+
+// A whole rollout on that night, the blocks at 2026-12-21's sizes: every
+// block on a paced build restarts, one per wave, without its drain taking the
+// primary past its limit; the first full block on a build without a pace
+// waits its hour, then it and the rest hold.
+func TestConnectWavesRollPacedBlocksOnABusyDatabase(t *testing.T) {
+	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_DB_CPU=0.84",
+		"FAKE_CONNECT_CLIENTS=beta:3500 g1:86800 g2:93900 g3:89700 g4:88900", "FAKE_CONNECT_PACED=beta g1 g2")
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	waves := connectWaves(t, result)
+	logConnectWaves(t, waves)
+	blocks := []string{}
+	for _, wave := range waves {
+		blocks = append(blocks, wave.block)
+		if wave.dbCpuDraining >= connectWaveDbCpuPeak {
+			t.Errorf("%s's drain took the database primary to %.2f", wave.block, wave.dbCpuDraining)
 		}
+	}
+	if strings.Join(blocks, " ") != "beta g1 g2" {
+		t.Fatalf("waves restart %q, want the paced beta, g1 and g2", blocks)
+	}
+	held := messagesContaining(result, "warning: main connect holds ")
+	want := "message\twarning: main connect holds g3, g4 on their current build: the wave waited 60 min: database primary CPU at or above 0.91 once this block drains ("
+	if len(held) != 1 || !strings.HasPrefix(held[0], want) {
+		t.Fatalf("hold messages = %q, want %q...", held, want)
 	}
 }
 
 // A busy database primary holds the next wave, which says why, until the
 // primary's CPU falls under the limit; then the wave opens and the rest follow.
 func TestConnectWaveWaitsForTheDatabasePrimaryCpuToFall(t *testing.T) {
-	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_DB_CPU=0.88", "FAKE_DB_CPU_FOR=1800")
+	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_DB_CPU=0.92", "FAKE_DB_CPU_FOR=1800")
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
 	}
@@ -354,11 +442,11 @@ func TestConnectWaveWaitsForTheDatabasePrimaryCpuToFall(t *testing.T) {
 		t.Fatalf("waves = %+v, want every block, beta's after the primary's CPU falls at 1800 s", waves)
 	}
 	waiting := messagesContaining(result, "main[beta] connect: waiting: ")
-	want := "main[beta] connect: waiting: database primary CPU at or above 0.80 (api over 5 s 0.01%, PgBouncer waiting 10, oldest debit 120 s, database primary CPU 0.88, "
+	want := "main[beta] connect: waiting: database primary CPU at or above 0.91 once this block drains (api over 5 s 0.01%, PgBouncer waiting 10, oldest debit 120 s, database primary CPU 0.92 and 0.92 with this block's 17 reconnects a second, "
 	if len(waiting) != 1 || !strings.Contains(waiting[0], want) {
 		t.Fatalf("beta's wait was announced as %q, want %q...", waiting, want)
 	}
-	if opens := messagesContaining(result, "main[beta] connect: wave opens after "); len(opens) != 1 || !strings.Contains(opens[0], "database primary CPU 0.65") {
+	if opens := messagesContaining(result, "main[beta] connect: wave opens after "); len(opens) != 1 || !strings.Contains(opens[0], "database primary CPU 0.65 and 0.65 with this block's 17 reconnects a second") {
 		t.Fatalf("beta's opening was announced as %q", opens)
 	}
 	if held := messagesContaining(result, "warning:"); len(held) != 0 {
@@ -397,6 +485,7 @@ func TestConnectWaveFailsClosedWithoutAUsableReading(t *testing.T) {
 		{health: "nan", reason: "Main's health is unreadable (no usable api_slow_percent)"},
 		{health: "partial", reason: "Main's health is unreadable (no usable debit_oldest_seconds)"},
 		{health: "nodbcpu", reason: "Main's health is unreadable (no usable db_cpu)"},
+		{health: "noresidents", reason: "Main's health is unreadable (no usable reconnects)"},
 	}
 	for _, test := range tests {
 		result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_HEALTH="+test.health)
