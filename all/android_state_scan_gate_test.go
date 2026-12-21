@@ -12,7 +12,7 @@ import (
 // before any build (the version allocation follows it:
 // TestRunAllocatesReleaseVersionAfterLicenseAndTestGates).
 func TestRunStopsOnAnAndroidBindingStateFinding(t *testing.T) {
-	source := componentRegion(t, "# android binding state gate:", "# Dependency vulnerability gate.")
+	source := componentRegion(t, "# android binding state gate:", "# local routes copy gate:")
 	setup := `
 go() {
     [[ "$PWD" == "$BUILD_HOME/sdk" && "$#" == 4 && "$1 $2" == 'run ./tools/androidstatescan' ]] || return 52

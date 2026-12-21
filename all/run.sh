@@ -1275,6 +1275,27 @@ builder_message "checking android's state against the sdk binding's equals"
     go run ./tools/androidstatescan "$BUILD_HOME/android/app/app/src" "$BUILD_HOME/android/binding-state-allowed.txt")
 error_trap 'android binding state scan'
 
+# local routes copy gate: the sdk keeps one list of the destinations the tunnel
+# never captures (sdk tunnel_local_routes.go), and each app keeps a copy of it,
+# or of its complement, which must be the sdk's list in the sdk's order:
+# android's Always-on guard, which runs before first unlock, where the sdk
+# cannot load; windows' and linux's compiled route tables and firewall permits;
+# apple's route test fixtures. The sdk's tools/localroutescopy fails on a copy
+# that differs, naming it. Each app's build.sh runs the same check; this script
+# builds the apps without those scripts (gradle, xcodebuild, all/build-windows.sh,
+# all/build-linux.sh), so it runs here for every app, with the other checks of
+# the apps, before the sdk's module fork moves the tool under sdk/v<N>. Every app
+# is checked before a difference stops the release. It reads only the copies'
+# sources, which nothing after the pull changes.
+builder_message "checking every app's copy of the sdk's local destinations"
+local_routes_copy_failed=()
+for local_routes_app in android apple windows linux; do
+    go -C "$BUILD_HOME/sdk" run ./tools/localroutescopy "$local_routes_app" "$BUILD_HOME/$local_routes_app" ||
+        local_routes_copy_failed+=("$local_routes_app")
+done
+(( ${#local_routes_copy_failed} == 0 ))
+error_trap "local routes copy check: ${(j:, :)local_routes_copy_failed}"
+
 # Dependency vulnerability gate. osv-scanner reports what the OSV database knows
 # about every module in the dependency graph; this fails the build on CRITICAL or
 # HIGH findings and reports the rest.

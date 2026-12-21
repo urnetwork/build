@@ -91,6 +91,7 @@ func TestRunAllocatesReleaseVersionAfterLicenseAndTestGates(t *testing.T) {
 		"error_trap 'build bootstrap warpctl'",
 		"error_trap 'license list check'",
 		"error_trap 'android binding state scan'",
+		`error_trap "local routes copy check: ${(j:, :)local_routes_copy_failed}"`,
 		`builder_message "Build all test candidate passed. A version number can now be assigned."`,
 		`warpctl stage version next release --message="$HOST build all"`,
 		"error_trap 'build warpctl'",
