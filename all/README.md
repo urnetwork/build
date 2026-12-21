@@ -242,6 +242,45 @@ full window, it resubmits the same immutable version once and proves readiness
 again. Hard failures are not resubmitted; `NPM_PUBLISH_READY_MAX_ATTEMPTS`
 changes the accepted-publication bound only for controlled testing.
 
+## Cross-platform build guards
+
+Every nightly vets connect, sdk and server for every platform target, whether
+`BUILD_TEST` is set or not (owner, 2026-12-21). The step runs after the
+dependency scan and before the test phase and version allocation, against the
+checkouts the run pulled. A native run type-checks only the host's files, so a
+test or file that reaches a symbol another platform lacks (`syscall.Dup2` on
+linux/arm64, a macOS-only constant) breaks that platform's suite or build while
+every run on the build Mac passes. The repositories' own suites leave the
+guards off, since a cold run compiles every package once per target.
+
+Each repository has `TestPlatformTestPackagesCompile` in a package of its own,
+`internal/platformtargets`, so it builds on the Mac even when a Linux-only root
+test file does not. With `URNETWORK_TEST_PLATFORM_TARGETS=1`, it runs
+`go vet -buildtag ./...` with cgo off in every module the repository tracks
+(the root and each nested `go.mod` outside `testdata`, less the few a guard
+excludes and logs with its reason) for linux/amd64, linux/arm64, darwin/arm64,
+darwin/amd64 and android/arm64. sdk also vets its root module with the gomobile
+builds' tags: `sdk_mobile_bind` and `sdk_mobile_bind,ios_extension` on
+darwin/arm64 (the macOS app and its network extension, which carry the ios
+builds' tags), and `sdk_mobile_bind` on android/arm64. ios itself is not
+vetted: vet plans a binary for each test package, which on ios must link with
+cgo, and that needs Xcode's ios toolchain. Each guard logs one
+`platform target <target>: ok` or `failed` line per target, and the step posts
+those lines for each repository. A failed guard, or one that reports no target,
+stops the release once all three have reported. The vet output is in the build
+log.
+
+To run one guard by hand, from the repository's root:
+
+```sh
+URNETWORK_TEST_PLATFORM_TARGETS=1 go test -count=1 -timeout 0 -v \
+    -run '^TestPlatformTestPackagesCompile$' ./internal/platformtargets
+```
+
+`-count=1` is required: go vet reads packages the test binary does not, so a
+cached pass can hide a break. Fix a break with a build constraint or file name
+that matches the platforms the symbol exists on.
+
 ## Passwordless sudo (required when tests are enabled)
 
 When `BUILD_TEST` is set, `run.sh` brings up a local test environment

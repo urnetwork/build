@@ -1272,6 +1272,39 @@ if [ ! "$BUILD_SKIP_VULN_SCAN" ]; then
     builder_message "dependency vulnerability scan passed."
 fi
 
+# Cross-platform build guards (owner 2026-12-21). A native run type-checks only
+# the host's files, so a test or file in connect, sdk or server that reaches a
+# symbol another platform lacks (syscall.Dup2 on linux/arm64, a macOS-only
+# constant) breaks that platform's suite or build while every run on this Mac
+# passes. In each repository, TestPlatformTestPackagesCompile
+# (internal/platformtargets) with URNETWORK_TEST_PLATFORM_TARGETS=1 runs go vet
+# -buildtag in every module the repository tracks for linux and macOS on both
+# architectures and android/arm64 (sdk adds the gomobile builds' tag sets) and
+# logs one line per target, which this step reports. The repositories' suites
+# leave the guard off. It runs on
+# every nightly, BUILD_TEST or not, against the checkouts pulled above, and all
+# three repositories report before a failure stops the release. -count=1: go
+# vet reads packages the test binary does not, so a cached pass could hide a
+# break. A guard that reports no target has not run, and fails too.
+builder_message "vetting connect, sdk and server for every platform target"
+platform_targets_failed=()
+for platform_targets_repo in connect sdk server; do
+    platform_targets_output=$(cd "$BUILD_HOME/$platform_targets_repo" &&
+        URNETWORK_TEST_PLATFORM_TARGETS=1 go test -count=1 -timeout 0 -v \
+            -run '^TestPlatformTestPackagesCompile$' ./internal/platformtargets 2>&1)
+    platform_targets_status=$?
+    print -r -- "$platform_targets_output"
+    platform_targets_report=$(print -r -- "$platform_targets_output" | grep -o 'platform target .*')
+    if [[ $platform_targets_status != 0 || -z "$platform_targets_report" ]]; then
+        platform_targets_failed+=("$platform_targets_repo")
+        builder_message "error: $platform_targets_repo does not build for every platform target (exit $platform_targets_status):\n${platform_targets_report:-no target reported; see the build log}"
+    else
+        builder_message "$platform_targets_repo builds for every platform target:\n$platform_targets_report"
+    fi
+done
+(( ${#platform_targets_failed} == 0 ))
+error_trap "platform target guards: ${platform_targets_failed[*]}"
+
 if [ "$BUILD_TEST" ]; then
     builder_message "Build all test candidate"
 
