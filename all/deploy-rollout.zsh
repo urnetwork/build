@@ -408,25 +408,40 @@ warp_rollout_sample() {
 #   - the earlier waves have drained: clients still on an older connect in the
 #     blocks already on this release are at most CONNECT_WAVE_DRAINED_PERCENT
 #     of all connect clients (connect moves its clients off in about 5
-#     minutes; the emptied old process can linger for a while);
+#     minutes, or at its drain's pace, about 11 for a full block; the emptied
+#     old process can linger for a while);
 #   - Main is healthy over the last 5 minutes: under
 #     CONNECT_WAVE_API_SLOW_PERCENT of api requests over 5 s, PgBouncer's
-#     waiting clients under CONNECT_WAVE_PGBOUNCER_WAITING on average, the
-#     oldest pending debit under CONNECT_WAVE_DEBIT_OLDEST_SECONDS, and the
-#     database primary's CPU busy under CONNECT_WAVE_DB_CPU (below).
+#     waiting clients under CONNECT_WAVE_PGBOUNCER_WAITING on average, and
+#     the oldest pending debit under CONNECT_WAVE_DEBIT_OLDEST_SECONDS;
+#   - the block's drain would keep the database primary's CPU busy under
+#     CONNECT_WAVE_DB_CPU_PEAK (below).
 #
 # The database primary's CPU (2026-12-21). A block's drain moves its clients
 # to the other blocks, and each reconnect's admission and contracts write to
-# the database: a block adds about 0.08-0.10 to the primary's CPU busy while
-# it drains. On 2026-12-21 the primary was at 0.85-0.90 before blocks g2 and
-# g4 restarted, and each drain took it to 0.94-0.97, past the knee where the
-# pools queue: the api's p95 sat at 2-5 s for about five minutes a block,
-# though api latency, PgBouncer and the debits had read healthy just before.
-# Block g1, restarted from 0.82-0.83, reached a p95 of 2.4 s. So a wave
-# starts only while the primary's CPU over the last 5 minutes is under
-# CONNECT_WAVE_DB_CPU, which leaves room for a block's drain under the knee.
-# The primary is the host whose Postgres exporter reads
-# pg_replication_is_replica 0, so no host is named here.
+# the database. Past about 0.91 busy over 5 minutes the pools queue: of the 15
+# blocks restarted from 2026-12-19 to 2026-12-21, the four whose drains took
+# the primary to 0.91-0.94 held the api's p95 at 1.7-5 s, for up to six
+# minutes, though api latency, PgBouncer and the debits had read healthy just
+# before; the other eleven kept it under 1 s. What a drain adds follows how
+# fast it moves its clients: about CONNECT_WAVE_DB_CPU_PER_RECONNECT for each
+# one a second, so 0.10-0.17 for a full block of about 150k residents moved
+# within 4 min 30 s. One of the four started from 0.78, so no limit on the
+# primary's present CPU alone both holds such a block and lets a gentler one
+# start on a busy night.
+#
+# So a wave starts only while the primary's CPU over the last 5 minutes plus
+# what this block's drain will add is under CONNECT_WAVE_DB_CPU_PEAK. The
+# drain runs the code of the build the block runs now, not the release's, so
+# its rate is read from the block's running processes: each moves its clients
+# within CONNECT_WAVE_DRAIN_SECONDS, however many it holds, but one that
+# publishes its drain's pace (urnetwork_connect_drain_migrations_per_second)
+# moves no more than that many a second. A full block then starts under about
+# 0.76 on a build without a pace and under about 0.84 on one of six processes
+# at 40 a second. (A process of a few thousand clients moves them in two
+# minutes instead, which for beta's six adds under 0.01.) The primary is the
+# host whose Postgres exporter reads pg_replication_is_replica 0, so no host
+# is named here.
 #
 # Then come the validator-idle gate and the epoch freeze, as for every
 # promotion. The reads come from Mimir through Grafana with the validator
@@ -444,7 +459,9 @@ CONNECT_WAVE_DRAINED_PERCENT=1
 CONNECT_WAVE_API_SLOW_PERCENT=0.5
 CONNECT_WAVE_PGBOUNCER_WAITING=200
 CONNECT_WAVE_DEBIT_OLDEST_SECONDS=300
-CONNECT_WAVE_DB_CPU=0.80
+CONNECT_WAVE_DB_CPU_PEAK=0.91
+CONNECT_WAVE_DB_CPU_PER_RECONNECT=0.00027
+CONNECT_WAVE_DRAIN_SECONDS=270
 # Releases before 2026.12.18 keep connect in the cumulative waves: the
 # 2026.12.17 release rolls on 2026-12-18, the morning of SN25 epoch 10's
 # close, with the rollout it was built with. Remove this after that rollout.
@@ -505,24 +522,43 @@ connect_wave_promoted() {
     REPLY="${(j:|:)promoted}"
 }
 
-# The one query a reading makes: each check is a series labeled by its name.
-connect_wave_query() {
-    local promoted="$1"
-    local env="env=\"${BUILD_ENV}\""
-    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(1 - avg(rate(node_cpu_seconds_total{${env},job=\"node\",mode=\"idle\"}[5m]) and on (host) (pg_replication_is_replica{${env},job=\"postgres\"} == 0)), \"check\", \"db_cpu\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\")"
+# REPLY: the clients a second that restarting block $1 moves to the other
+# blocks, as a Prometheus expression: the sum over the block's running
+# processes of what each one's drain moves (see The database primary's CPU). A
+# process's clients are its residents, the ones its drain moves. A block that
+# reports no residents has no value, and the reading waits.
+connect_wave_reconnects() {
+    local series="{env=\"${BUILD_ENV}\",job=\"connect\",block=\"$1\"}"
+    local residents="sum by (host, block, instance) (urnetwork_connect_resident_clients${series})"
+    local pace="(max by (host, block, instance) (urnetwork_connect_drain_migrations_per_second${series}) > 0)"
+    local rate="${residents} / ${CONNECT_WAVE_DRAIN_SECONDS}"
+    # the lesser of the two for a process with a pace, then the rate alone for
+    # the others
+    REPLY="sum((${rate} < ${pace}) or (${pace} and ${residents}) or (${rate}))"
 }
 
-# One reading before a connect wave at unix time $1. Sets connect_wave_state
+# The one query a reading makes before block $2's wave, with the blocks in the
+# alternation $1 promoted: each check is a series labeled by its name.
+connect_wave_query() {
+    local promoted="$1"
+    connect_wave_reconnects "$2"
+    local reconnects="$REPLY"
+    local env="env=\"${BUILD_ENV}\""
+    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(1 - avg(rate(node_cpu_seconds_total{${env},job=\"node\",mode=\"idle\"}[5m]) and on (host) (pg_replication_is_replica{${env},job=\"postgres\"} == 0)), \"check\", \"db_cpu\", \"\", \"\") or label_replace(${reconnects}, \"check\", \"reconnects\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\")"
+}
+
+# One reading before block $2's wave at unix time $1. Sets connect_wave_state
 # (open, wait), connect_wave_reason, and connect_wave_signal: window while
 # the previous wave's minimum time runs, health once Main was read.
 connect_wave_check() {
     local -i now="$1"
+    local block="$2"
     local -i since=$(( now - CONNECT_WAVE_LAST ))
     local answer lines line name value
     local -a fields waits
     local -A values
     local -i code
-    local api pgbouncer debit dbcpu clients old reading
+    local api pgbouncer debit dbcpu reconnects dbcpu_peak clients old reading
     connect_wave_state=wait
     connect_wave_signal=window
     if (( since < CONNECT_WAVE_MIN_SECONDS )); then
@@ -531,7 +567,7 @@ connect_wave_check() {
     fi
     connect_wave_signal=health
     connect_wave_promoted
-    answer=$(validator_idle_prometheus "$(connect_wave_query "$REPLY")")
+    answer=$(validator_idle_prometheus "$(connect_wave_query "$REPLY" "$block")")
     code=$?
     if (( code == 64 )); then
         connect_wave_reason="Main's health is unreadable: the Grafana admin credential is unreadable"
@@ -551,7 +587,7 @@ connect_wave_check() {
         [[ -n "${fields[1]:-}" ]] || continue
         values[${fields[1]}]="${fields[2]:-}"
     done
-    for name in api_slow_percent pgbouncer_waiting debit_oldest_seconds db_cpu connect_clients old_clients; do
+    for name in api_slow_percent pgbouncer_waiting debit_oldest_seconds db_cpu reconnects connect_clients old_clients; do
         value="${values[$name]:-}"
         if [[ ! "$value" =~ '^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' ]]; then
             connect_wave_reason="Main's health is unreadable (no usable ${name})"
@@ -562,18 +598,20 @@ connect_wave_check() {
     pgbouncer="${values[pgbouncer_waiting]}"
     debit="${values[debit_oldest_seconds]}"
     dbcpu="${values[db_cpu]}"
+    reconnects="${values[reconnects]}"
+    dbcpu_peak=$(( dbcpu + reconnects * CONNECT_WAVE_DB_CPU_PER_RECONNECT ))
     clients="${values[connect_clients]}"
     old="${values[old_clients]}"
     if (( clients <= 0 )); then
         connect_wave_reason="Main's health is unreadable (no connect clients reported)"
         return 0
     fi
-    reading="api over 5 s $(printf '%.2f' "$api")%, PgBouncer waiting $(printf '%.0f' "$pgbouncer"), oldest debit $(printf '%.0f' "$debit") s, database primary CPU $(printf '%.2f' "$dbcpu"), $(printf '%.0f' "$old") of $(printf '%.0f' "$clients") connect clients ($(printf '%.1f' $(( old * 100.0 / clients )))%) still on older processes of the promoted blocks"
+    reading="api over 5 s $(printf '%.2f' "$api")%, PgBouncer waiting $(printf '%.0f' "$pgbouncer"), oldest debit $(printf '%.0f' "$debit") s, database primary CPU $(printf '%.2f' "$dbcpu") and $(printf '%.2f' "$dbcpu_peak") with this block's $(printf '%.0f' "$reconnects") reconnects a second, $(printf '%.0f' "$old") of $(printf '%.0f' "$clients") connect clients ($(printf '%.1f' $(( old * 100.0 / clients )))%) still on older processes of the promoted blocks"
     (( old * 100.0 <= CONNECT_WAVE_DRAINED_PERCENT * clients )) || waits+=("the previous wave has not drained")
     (( api < CONNECT_WAVE_API_SLOW_PERCENT )) || waits+=("api requests over 5 s at or above ${CONNECT_WAVE_API_SLOW_PERCENT}%")
     (( pgbouncer < CONNECT_WAVE_PGBOUNCER_WAITING )) || waits+=("PgBouncer waiting at or above ${CONNECT_WAVE_PGBOUNCER_WAITING}")
     (( debit < CONNECT_WAVE_DEBIT_OLDEST_SECONDS )) || waits+=("oldest debit at or above ${CONNECT_WAVE_DEBIT_OLDEST_SECONDS} s")
-    (( dbcpu < CONNECT_WAVE_DB_CPU )) || waits+=("database primary CPU at or above ${CONNECT_WAVE_DB_CPU}")
+    (( dbcpu_peak < CONNECT_WAVE_DB_CPU_PEAK )) || waits+=("database primary CPU at or above ${CONNECT_WAVE_DB_CPU_PEAK} once this block drains")
     if (( ${#waits} )); then
         connect_wave_reason="${(j:; :)waits} (${reading})"
         return 0
@@ -582,13 +620,14 @@ connect_wave_check() {
     connect_wave_reason="$reading"
 }
 
-# Wait for the next connect wave, labeled $1; $2 set when this reads again
+# Wait for block $2's connect wave, labeled $1; $3 set when this reads again
 # after a validator or freeze wait. Sets connect_wave_held to why the
 # remaining blocks hold, or empty to go on. Returns nonzero only when a wait is
 # interrupted.
 connect_wave_gate() {
     local label="$1"
-    local again="${2:-}"
+    local block="$2"
+    local again="${3:-}"
     local -i started now waited announced=0 remaining
     connect_wave_held=""
     started=$(validator_idle_now)
@@ -599,7 +638,7 @@ connect_wave_gate() {
             connect_wave_held="the connect rollout has run $(( (now - CONNECT_WAVE_STARTED) / 60 )) min, past its $(( CONNECT_WAVE_BUDGET_SECONDS / 60 )) min budget"
             return 0
         fi
-        connect_wave_check "$now"
+        connect_wave_check "$now" "$block"
         if [[ "$connect_wave_state" = open ]]; then
             if [[ -n "$again" ]]; then
                 print -r -- "${label}: Main still healthy: ${connect_wave_reason}"
@@ -645,14 +684,14 @@ warp_rollout_connect() {
             continue
         fi
         label="${BUILD_ENV}[${block}] connect"
-        connect_wave_gate "$label" || return $?
+        connect_wave_gate "$label" "$block" || return $?
         while [[ -z "$connect_wave_held" ]]; do
             gate_started=$(validator_idle_now)
             warp_rollout_gates connect "$block" "$label" || return $?
             # the gates opened at once, or a validator or freeze wait may
             # have outlasted the reading, so Main is read again
             (( $(validator_idle_now) - gate_started < 2 * CONNECT_WAVE_POLL_SECONDS )) && break
-            connect_wave_gate "$label" again || return $?
+            connect_wave_gate "$label" "$block" again || return $?
         done
         if [[ -n "$connect_wave_held" ]]; then
             remaining=()
