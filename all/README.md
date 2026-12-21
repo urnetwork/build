@@ -376,6 +376,43 @@ Fix a finding in android: give the holder a policy of its own
 (`referentialEqualityPolicy()`) or a value of the app's that compares what it
 shows, or, when its blind part never changes alone, list it with that reason.
 
+## Local routes copy gate
+
+Every full nightly run checks that each app's copy of the sdk's local
+destinations is the sdk's list, whether `BUILD_TEST` is set or not (owner,
+2026-12-21). The sdk keeps one list of the destinations the tunnel never
+captures (`tunnel_local_routes.go`), and the apps that cannot ask the sdk for
+it keep a copy of it, or of its complement, in the sdk's order: android's
+Always-on guard (`VpnLocalRoutes.kt`), which runs before first unlock, where
+the sdk cannot load; windows' route table, firewall permits and selftest
+capture set (`NetPolicy.h`, `SelfTest.cpp`); linux's route and ruleset tables
+(`TunnelPolicy.hpp`); apple's route test fixtures. The check was an sdk test
+that read the app checkouts beside the sdk. It is now the sdk's
+`tools/localroutescopy`, so an app's change fails that app's build and the
+nightly, never the sdk's suite.
+
+The step runs right after the android binding state gate, before version
+allocation and before the sdk's module fork moves the tool under `sdk/v<N>`.
+Each app's `build.sh` runs the same check for that app; `run.sh` builds the
+apps without those scripts (gradle, xcodebuild, `all/build-windows.sh`,
+`all/build-linux.sh`), so it runs the check itself, for android, apple,
+windows and linux. Every app is checked, then a copy that differs stops the
+release at `local routes copy check: <apps>`, each copy named on a line of its
+own in the build log with what it holds and what the sdk exports. The tool
+exits 2 when it cannot read the sdk's list, the checkout or a copy; `go run`
+reports that as 1, and either stops the release. A resumed release does not
+run it.
+
+To run it by hand, from the sdk repository with the app beside it:
+
+```sh
+go run ./tools/localroutescopy android ../android
+```
+
+Fix a difference in the app: change its copy to the sdk's list. When the
+sdk's list changes, every app's copy changes with it, and the apps land after
+the sdk.
+
 ## Passwordless sudo (required when tests are enabled)
 
 When `BUILD_TEST` is set, `run.sh` brings up a local test environment
