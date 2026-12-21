@@ -1029,6 +1029,93 @@ if [[ "${BUILD_IP_DATABASES_ONLY:-}" = 1 ]]; then
     exit 0
 fi
 
+# sdk server route pin drift (owner 2026-12-21: a drift report goes to Slack,
+# and no suite fails). The sdk's route tests compare the sdk with the server's
+# route table at the commit sdk testdata/server-route-pin.txt pins, never with a
+# server checkout, so nothing fails when server main moves past the pin (sdk
+# AUTHZ-CLIENT.md, "The server route pin"). sdk tools/serverroutepin check reads
+# server api/route_authz.go at the server checkout's HEAD with git show and
+# compares it with the pin. It exits 0 in step: nothing is posted, and its line
+# is in the build log. It exits 1 when the server differs: the report is
+# posted, trimmed for Slack, with the count of each kind of difference and of
+# those the sdk decides first, which the report lists first. Any other exit
+# (2) means it cannot tell, and that is posted with why. go run turns every
+# failure into exit 1, so the tool is built first, and a build that fails is
+# posted as cannot tell. The step runs here, right after the pulls, when the
+# sdk and server checkouts are on the main commits this release cuts its
+# version branches from, and before any step that can stop the release, so the
+# report goes out on a night the release fails too. The IP-database-only run
+# has exited above, and a resumed release skips this block, so neither posts
+# it. The step never stops the release and leaves no failed status behind.
+#
+# sdk_route_pin_block: the text as a Slack code block of at most 2400
+# characters (a section's text is at most 3000), its backslashes doubled for
+# builder_message's echo.
+sdk_route_pin_block () {
+    local text="$1"
+    if (( ${#text} > 2400 )); then
+        text="${text[1,2400]}"$'\n'"... cut here; the whole output is in the build log"
+    fi
+    print -rn -- "\`\`\`\n${text//\\/\\\\}\n\`\`\`"
+}
+report_sdk_route_pin_drift () {
+    local cannot_tell="sdk server route pin: could not tell whether server main has moved past the sdk's pin"
+    local work output line decide=0
+    local -a lines kept
+    integer code i differences=0 added=0 removed=0 reclassified=0
+    work=$(mktemp -d "${TMPDIR:-/tmp}/sdk-route-pin.XXXXXXXX")
+    if [[ $? != 0 || -z "$work" ]]; then
+        builder_message "$cannot_tell (no temporary directory for the check). Nothing fails."
+        return 0
+    fi
+    # GOFLAGS empty: a builder -mod=mod would rewrite the sdk's go.sum
+    output=$(cd "$BUILD_HOME/sdk" && GOWORK=off GOFLAGS= go build -o "$work/serverroutepin" ./tools/serverroutepin 2>&1)
+    code=$?
+    if (( code != 0 )); then
+        rm -rf -- "$work"
+        print -r -- "$output"
+        lines=("${(@f)output}")
+        builder_message "$cannot_tell (the check did not build, go build exit $code). Nothing fails. Why:\n$(sdk_route_pin_block "${(F)lines[1,12]}")"
+        return 0
+    fi
+    output=$(cd "$BUILD_HOME/sdk" && "$work/serverroutepin" -server "$BUILD_HOME/server" check HEAD 2>&1)
+    code=$?
+    rm -rf -- "$work"
+    print -r -- "$output"
+    lines=("${(@f)output}")
+    case $code in
+        (0) ;;
+        (1)
+            # the report's first 20 differences, the ones the sdk decides first,
+            # between its first line and its last (what to do)
+            for (( i = 1; i <= ${#lines}; i++ )); do
+                line=$lines[i]
+                if [[ "$line" == '  '[-+~]' '* ]]; then
+                    (( differences += 1 ))
+                    case $line[3] in
+                        (+) (( added += 1 )) ;;
+                        (-) (( removed += 1 )) ;;
+                        (*) (( reclassified += 1 )) ;;
+                    esac
+                    if (( differences <= 20 || i == ${#lines} )); then kept+=("$line"); fi
+                else
+                    if [[ "$line" == <->' the sdk decides '* ]]; then decide=${line%% *}; fi
+                    if (( i == ${#lines} && differences > 20 )); then
+                        kept+=("  ... and $(( differences - 20 )) more, in the build log")
+                    fi
+                    if (( differences < 20 || i == ${#lines} )); then kept+=("$line"); fi
+                fi
+            done
+            builder_message "sdk server route pin: server main has moved past the sdk's pin. Differences: $differences ($added added, $removed removed, $reclassified reclassified), $decide of them for the sdk to decide first. Nothing fails: the sdk's route tests read only the pin. Move the pin in an sdk commit (sdk AUTHZ-CLIENT.md, \"The server route pin\").\n$(sdk_route_pin_block "${(F)kept}")"
+            ;;
+        (*)
+            builder_message "$cannot_tell (check exit $code). Nothing fails. Why:\n$(sdk_route_pin_block "${(F)lines[1,12]}")"
+            ;;
+    esac
+    return 0
+}
+report_sdk_route_pin_drift
+
 # Read pins from the selected component recipes, including the manager service,
 # before generators, candidates, version allocation or any image publication.
 python3 -B "$BUILD_HOME/all/check-node-versions.py" "$BUILD_HOME" "$WARP_HOME/mmm"

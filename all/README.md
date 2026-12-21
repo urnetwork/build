@@ -242,6 +242,41 @@ full window, it resubmits the same immutable version once and proves readiness
 again. Hard failures are not resubmitted; `NPM_PUBLISH_READY_MAX_ATTEMPTS`
 changes the accepted-publication bound only for controlled testing.
 
+## sdk server route pin drift
+
+Every nightly posts to Slack when server main has moved past the sdk's server
+route pin, and the post fails nothing (owner, 2026-12-21). The sdk's route
+tests compare the sdk with the server's route table at the server commit that
+`sdk/testdata/server-route-pin.txt` pins, never with a server checkout, so a
+server merge alone cannot break the sdk suite and nothing there fails when the
+pin falls behind (sdk `AUTHZ-CLIENT.md`, "The server route pin"). The sdk's
+`test.sh` prints the same report, but the nightly leaves `BUILD_TEST` empty, so
+the suites do not run there.
+
+The step runs right after the pulls, before any step that can stop the
+release. At that point the sdk and server checkouts are on the main commits
+the release cuts its version branches from. `run.sh` builds
+`sdk/tools/serverroutepin` and runs its `check` against the server checkout's
+`HEAD`. The tool reads the server with git alone and never fetches. It is
+built rather than run with `go run`, which turns every failure into exit 1.
+What is posted depends on the tool's exit code:
+
+- 0, in step: nothing. The tool's line is in the build log.
+- 1, the server differs: one post with the number of differences (added,
+  removed, reclassified) and how many of them the sdk must decide first,
+  then the tool's report. The report lists those first, and the post keeps
+  its first 20 differences and what to do, in at most 2400 characters (Slack
+  takes at most 3000 in a section). The build log has the whole report.
+- 2, or any other code, cannot tell: one post that says so, with the first 12
+  lines of the tool's output. A tool that does not build is posted the same
+  way, with go's output.
+
+The step never stops the release. The IP-database-only run exits before it,
+and a resumed release does not run it. To clear the report, move the pin in an
+sdk commit, as sdk `AUTHZ-CLIENT.md` says. To see the report by hand, run
+`go run ./tools/serverroutepin check origin/main` in the sdk repository, with
+the server repository beside it.
+
 ## Passwordless sudo (required when tests are enabled)
 
 When `BUILD_TEST` is set, `run.sh` brings up a local test environment
