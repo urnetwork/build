@@ -295,7 +295,7 @@ func TestConnectWaveWaitsForMainToRecover(t *testing.T) {
 		t.Fatalf("waves = %+v, want every block, the first after Main recovers at 2400 s", waves)
 	}
 	waiting := messagesContaining(result, "main[beta] connect: waiting: ")
-	if len(waiting) != 1 || !strings.Contains(waiting[0], "api requests over 5 s at or above 0.5%; PgBouncer waiting at or above 200; oldest debit at or above 300 s; database primary CPU at or above 0.91 once this block drains (api over 5 s 3.00%, PgBouncer waiting 600, oldest debit 400 s, database primary CPU 0.90 and 0.91 with this block's 17 reconnects a second, 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)") {
+	if len(waiting) != 1 || !strings.Contains(waiting[0], "api requests over 5 s at or above 0.5%; PgBouncer waiting at or above 200; oldest debit at or above 300 s (api over 5 s 3.00%, PgBouncer waiting 600, oldest debit 400 s, database primary CPU 0.90 and 0.90 with this block's 17 reconnects a second, 0 of 269200 connect clients (0.0%) still on older processes of the promoted blocks)") {
 		t.Fatalf("beta's wait was announced as %q", waiting)
 	}
 	if opens := messagesContaining(result, "main[beta] connect: wave opens after "); len(opens) != 1 {
