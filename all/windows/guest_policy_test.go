@@ -181,7 +181,13 @@ func TestProvisioningInstallsAndExportsCMake(t *testing.T) {
 func TestWindowsImageSmokeCoversSdkCompilers(t *testing.T) {
 	provision := readBuildFile(t, "packer/scripts/provision.ps1")
 	smoke := readBuildFile(t, "smoke-test.ps1")
-	buildSdk, err := os.ReadFile(filepath.Join(windowsBuildRoot(t), "..", "..", "windows", "build-sdk.ps1"))
+	// the windows checkout the suite runs beside (URNETWORK_ROOT, as RUN-ALL
+	// lays it out), else this repository's windows submodule
+	windowsDir := filepath.Join(windowsBuildRoot(t), "..", "..", "windows")
+	if root := os.Getenv("URNETWORK_ROOT"); root != "" {
+		windowsDir = filepath.Join(root, "windows")
+	}
+	buildSdk, err := os.ReadFile(filepath.Join(windowsDir, "build-sdk.ps1"))
 	if err != nil {
 		t.Fatalf("read Windows SDK build script: %v", err)
 	}
