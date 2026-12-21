@@ -1359,6 +1359,85 @@ if [ ! "$BUILD_SKIP_VULN_SCAN" ]; then
     builder_message "dependency vulnerability scan passed."
 fi
 
+# Cross-platform build guards (owner 2026-12-21). A native run type-checks only
+# the host's files, so a test or file in connect, sdk or server that reaches a
+# symbol another platform lacks (syscall.Dup2 on linux/arm64, a macOS-only
+# constant) breaks that platform's suite or build while every run on this Mac
+# passes. In each repository, TestPlatformTestPackagesCompile
+# (internal/platformtargets) with URNETWORK_TEST_PLATFORM_TARGETS=1 runs go vet
+# -buildtag in every module the repository tracks for linux and macOS on both
+# architectures and android/arm64 (sdk adds the gomobile builds' tag sets) and
+# logs one line per target, which this step reports. The repositories' suites
+# leave the guard off. It runs on
+# every nightly, BUILD_TEST or not, against the checkouts pulled above, and all
+# three repositories report before a failure stops the release. -count=1: go
+# vet reads packages the test binary does not, so a cached pass could hide a
+# break. A guard that reports no target has not run, and fails too.
+builder_message "vetting connect, sdk and server for every platform target"
+platform_targets_failed=()
+for platform_targets_repo in connect sdk server; do
+    platform_targets_output=$(cd "$BUILD_HOME/$platform_targets_repo" &&
+        URNETWORK_TEST_PLATFORM_TARGETS=1 go test -count=1 -timeout 0 -v \
+            -run '^TestPlatformTestPackagesCompile$' ./internal/platformtargets 2>&1)
+    platform_targets_status=$?
+    print -r -- "$platform_targets_output"
+    platform_targets_report=$(print -r -- "$platform_targets_output" | grep -o 'platform target .*')
+    if [[ $platform_targets_status != 0 || -z "$platform_targets_report" ]]; then
+        platform_targets_failed+=("$platform_targets_repo")
+        builder_message "error: $platform_targets_repo does not build for every platform target (exit $platform_targets_status):\n${platform_targets_report:-no target reported; see the build log}"
+    else
+        builder_message "$platform_targets_repo builds for every platform target:\n$platform_targets_report"
+    fi
+done
+
+# The guards cannot vet ios: an ios/arm64 binary links only with cgo, through
+# Xcode's toolchain, which this Mac has (the Xcode check above). So connect's
+# root module, and sdk's root module with each tag set the apple binding builds
+# (sdk_mobile_bind for the app, sdk_mobile_bind,ios_extension for the packet
+# tunnel extension; sdk/build/Makefile), are vetted with their tests, and the
+# root package the binding wraps is built, for ios/arm64 with cgo on and Xcode's
+# clang, with the
+# flags gomobile gives the binding: the iphoneos SDK, arm64 and the binding's
+# -iosversion 16.0. Commands are vetted, not linked: none ships on ios, and an
+# ios executable links only through Xcode's external linker, so a command that
+# cannot would stop the release for nothing. Each reports one line like the
+# guards, and a failure stops the release with theirs.
+builder_message "vetting and building connect and sdk for ios/arm64 with Xcode's clang"
+ios_sdk_path=$(xcrun --sdk iphoneos --show-sdk-path) &&
+    ios_clang=$(xcrun --sdk iphoneos --find clang)
+if [[ $? != 0 || -z "$ios_sdk_path" || -z "$ios_clang" ]]; then
+    platform_targets_failed+=("ios/arm64")
+    builder_message "error: xcrun gives no iphoneos SDK or clang, so connect and sdk are not built for ios/arm64"
+else
+    ios_cflags="-isysroot $ios_sdk_path -miphoneos-version-min=16.0 -arch arm64"
+    for ios_check in connect: sdk:sdk_mobile_bind sdk:sdk_mobile_bind,ios_extension; do
+        ios_repo=${ios_check%%:*}
+        ios_tags=${ios_check#*:}
+        ios_target="ios/arm64${ios_tags:+ tags $ios_tags}"
+        ios_tag_args=()
+        if [[ -n "$ios_tags" ]]; then
+            ios_tag_args=(-tags "$ios_tags")
+        fi
+        ios_start=$SECONDS
+        ios_output=$({ cd "$BUILD_HOME/$ios_repo" &&
+            export GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC="$ios_clang" CXX="$ios_clang++" \
+                CGO_CFLAGS="$ios_cflags" CGO_CXXFLAGS="$ios_cflags" CGO_LDFLAGS="$ios_cflags" &&
+            go vet "${ios_tag_args[@]}" ./... &&
+            go build "${ios_tag_args[@]}" .; } 2>&1)
+        ios_status=$?
+        ios_elapsed=$(( SECONDS - ios_start ))
+        print -r -- "$ios_output"
+        if [[ $ios_status != 0 ]]; then
+            platform_targets_failed+=("$ios_repo $ios_target")
+            builder_message "error: $ios_repo does not build for $ios_target (exit $ios_status):\nplatform target $ios_target: failed in ${ios_elapsed}s; see the build log"
+        else
+            builder_message "$ios_repo builds for $ios_target:\nplatform target $ios_target: ok in ${ios_elapsed}s (vet and build)"
+        fi
+    done
+fi
+(( ${#platform_targets_failed} == 0 ))
+error_trap "platform target guards: ${(j:, :)platform_targets_failed}"
+
 if [ "$BUILD_TEST" ]; then
     builder_message "Build all test candidate"
 
