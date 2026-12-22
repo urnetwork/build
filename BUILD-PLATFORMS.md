@@ -214,6 +214,97 @@ SRC_HOME=/Users/you/urnetwork \
   ungoogle gradle settings + `local.properties` (staging copies it AS-IS).
 - Output: APKs in `$BUILD_HOME/android/app/app/build/outputs/apk/github/release/`.
 
+## iOS and macOS on a Linux host — xtool (compile check, not proven yet)
+
+[xtool](https://github.com/xtool-org/xtool) is an open source replacement for
+Xcode's build. Version 2 (beta) reads our `app.xcodeproj` as it is, synchronized
+folders and system extensions included. **No URnetwork app has been built with
+it yet.** Everything up to the compiler was run on 2026-12-22 with
+2.0.0-beta.5: it resolves the Swift packages, plans the `URnetwork` scheme for
+iOS and macOS and `URnetworkDirect` for macOS, and stops because there is no
+Xcode. What needs Xcode is marked **not run**. Released apps are built, signed
+and uploaded on a Mac by `run.sh`; this never replaces that.
+
+> ### Read the licence before you download Xcode.
+>
+> The SDKs exist only inside Xcode, and the
+> [Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)
+> sets the terms. It lets you install on **Apple-branded computers** that you own
+> or control, and prohibits running any part of it on other hardware. Its opening
+> note also says use is "authorized only for execution on an Apple-branded product
+> **running macOS**". So a PC is out, and a Mac that runs Linux meets the hardware
+> terms but not that note. Whoever holds the Apple account decides.
+
+### What you need
+
+- **Swift 6.4 for Linux** from [swift.org](https://www.swift.org/install/linux/)
+  (3.5 GB; run with 6.4.1).
+- **xtool 2.0.0-beta.5.** Version 1 builds SwiftPM packages only.
+- **`rsvg-convert`** (`librsvg2-bin`) for the SVG images.
+- **`Xcode_27.1.xip`** (27A9275), the version xtool's guide names: 2.0 GB, sha1
+  `d8b1d16397e6f2faab34bd48b19692a3f7797b9d` according to xcodereleases.com. Get it
+  signed in, from <https://developer.apple.com/download/all/?q=Xcode>. Our
+  releases are built with 27.3 (27C47). Allow 15 GB while it installs (an
+  estimate).
+- An x86-64 host; xtool also ships for arm64, not tried here. AVX2 is not needed:
+  its linker, archiver and macro server start on a Xeon E5-2697 v2.
+
+### Setup
+
+```bash
+mkdir -p ~/xtool && cd ~/xtool
+curl -fLO https://github.com/xtool-org/xtool/releases/download/2.0.0-beta.5/xtool-x86_64.AppImage
+echo "40f3e09574912254486c3f27456618409e7cb305b1997e59ddbe09b4f42f14b9  xtool-x86_64.AppImage" | sha256sum -c
+chmod +x xtool-x86_64.AppImage && ./xtool-x86_64.AppImage --appimage-extract
+export XTOOL=~/xtool/squashfs-root/usr/bin/xtool
+export CFFIXED_USER_HOME=~/xtool/home   # else it writes ~/.config/xtool and ~/.swiftpm; HOME alone is ignored
+"$XTOOL" xcode status
+```
+
+Then, **not run**: `"$XTOOL" xcode install --slim <path>/Xcode_27.1.xip`. An
+unsigned build needs no `xtool auth`.
+
+### The sdk framework
+
+The app links `sdk/build/apple/URnetworkSdk.xcframework`, and its VPN extensions
+`URnetworkExtensionSdk.xcframework`. `make build_apple` makes both and needs a
+Mac. Without one, each release has `URnetworkSdk-<version>.xcframework.zip`; check
+it against `BUILDER-SHA256SUMS`. It holds the API of that release only, and the
+extension framework is not published.
+
+### Build
+
+The app has parts xtool cannot take, so build from a copy. `stage-xtool.py`
+makes the copy, changes only that, and prints each change:
+
+```bash
+build/all/stage-xtool.py apple /tmp/xtool-ios ios <dir with the xcframeworks>
+build/all/stage-xtool.py apple /tmp/xtool-macos macos <dir with the xcframeworks>
+```
+
+The next two run up to "Xcode is not installed"; the rest is **not run**:
+
+```bash
+(cd /tmp/xtool-ios/apple/app && "$XTOOL" dev build --scheme URnetwork --triple arm64-apple-ios)
+(cd /tmp/xtool-macos/apple/app && "$XTOOL" dev build --scheme URnetwork --triple arm64-apple-macosx)
+```
+
+### What it cannot do
+
+| Part of our app | With xtool on Linux |
+|---|---|
+| Asset catalogs | iOS only, without HEIC: the copy has grey placeholders for the login carousel. None for macOS |
+| `LaunchScreen.storyboard` | no `ibtool`; left out of the copy |
+| `ProPixellate.metal` | needs Wine and Apple's Metal Developer Tools for Windows; left out |
+| Plural strings with two numbers | refused, though Apple's tool takes them; the copy keeps one form |
+| App Intents | no metadata, so Shortcuts are missing |
+| VPN extensions | compile against stand-in headers; no link without the extension framework |
+| Signing | none for Mac apps; network extension provisioning is an open pull request (511) |
+| Tests, simulator | need a Mac |
+
+So the most it can give is a compile check of the Swift code against Apple's SDKs.
+For an app that runs, use `apple/build.sh` (unsigned) or `run.sh` on a Mac.
+
 ## Common env vars
 
 | Var | Applies to | Meaning |
