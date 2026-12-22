@@ -89,7 +89,7 @@ func TestLinuxHostExpectsAnAmd64Guest(t *testing.T) {
 func TestLinuxHostConfinesQEMU(t *testing.T) {
 	directory := t.TempDir()
 	for name, content := range map[string]string{
-		"docker": "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGUMENTS\"\n", "stat": "#!/bin/sh\necho 994\n",
+		"docker": "#!/bin/sh\n[ \"$1\" = container ] && exec test -n \"$VM_IS_UP\"\nprintf '%s\\n' \"$@\" > \"$ARGUMENTS\"\n", "stat": "#!/bin/sh\necho 994\n",
 	} {
 		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o700); err != nil {
 			t.Fatal(err)
@@ -128,6 +128,11 @@ wait "$WIN_QEMU_PID"`, "DIRECTORY="+directory, "ARGUMENTS="+recorded, "PATH="+di
 		if got := strings.Join(after[flag], " "); got != want {
 			t.Errorf("%s = %q, want %q", flag, got, want)
 		}
+	}
+	output, err = runVMHost(t, "linux-kvm", `WIN_RUN_DIR="$DIRECTORY"; win_start_qemu "$IMAGE"`, "DIRECTORY="+directory, "VM_IS_UP=1",
+		"PATH="+directory+":"+os.Getenv("PATH"))
+	if err == nil || !strings.Contains(output, "is up already") {
+		t.Errorf("a second VM was started beside the first: %v: %s", err, output)
 	}
 	if !strings.Contains(string(data), "--volume=/isos:/isos\n") {
 		t.Errorf("the folder of the ISO is not mounted:\n%s", data)

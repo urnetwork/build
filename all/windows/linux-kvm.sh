@@ -99,6 +99,11 @@ win_iso_probe() {  # win_iso_probe ISO
 win_start_qemu() {
   local disk="$1" file volumes=() argument
   shift
+  # a second VM would find its ports taken, and ssh would then reach the first one
+  if docker container inspect "$WIN_QEMU_CONTAINER" >/dev/null 2>&1; then
+    echo "the VM $WIN_QEMU_CONTAINER is up already; wait for it to shut down" >&2
+    return 1
+  fi
   for file in "$IMAGE" "$disk" "$UEFI_CODE" "$WIN_RUN_DIR/x"; do volumes+=(-v "$(dirname "$file"):$(dirname "$file")"); done
   for argument in "$@"; do
     case "$argument" in *,file=/*.iso) file="${argument##*,file=}"; volumes+=(-v "$(dirname "$file"):$(dirname "$file")") ;; esac
