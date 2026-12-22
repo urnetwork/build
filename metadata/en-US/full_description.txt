@@ -2,7 +2,7 @@ Privacy rebuilt
 
 Whole-internet encryption, powered by people, available on all major platforms.
 
-Your traffic is encrypted on your device and routed through a mesh of community nodes. No single node sees the full path. We keep no logs.
+Your traffic is encrypted on your device and routed through a mesh of community nodes. No single node sees the full path. No traffic logs. We never record the sites you visit, what you send or your DNS queries; our service logs, kept 7 days to run the service and fix problems, drop IP addresses and replace account and device IDs with keyed hashes.
 
 A traditional VPN asks you to trust it with your traffic. URnetwork splits that trust between two relay parties. By default, the community-run exit never sees your IP. URnetwork's server knows your account, but with the seal on, it can't read your traffic.
 
@@ -16,7 +16,7 @@ With URnetwork you get:
 
 - Blocking of ads, trackers, and known malware and botnet addresses.
 
-- No ads. No logs. App and server source on GitHub.
+- No ads. No traffic logs. App and server source on GitHub.
 
 - Independently audited. Cure53 audited the connect protocol, data plane, session encryption and peer identity in November 2026, and all findings were fixed and verified by Cure53: https://ur.io/audit
 
