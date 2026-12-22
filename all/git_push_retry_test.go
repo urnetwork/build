@@ -16,7 +16,7 @@ import (
 // onto a copy.
 func releasePushFunctions(t *testing.T) string {
 	t.Helper()
-	return componentFunctions(t, "error_trap", "git_push_with_rebase_retry", "git_index_take_main") + generatedPushFunction(t)
+	return componentFunctions(t, "error_trap", "git_index_take_main") + generatedPushFunction(t)
 }
 
 func runGit(t *testing.T, directory string, args ...string) string {
@@ -151,65 +151,79 @@ const (
 	buildRestorePushEnd    = "# Upload releases to testing channels"
 )
 
-// A push to build main before each of the release's own pushes, of another file
-// and of the same android pin. None stops the release or changes its checkout,
-// none is lost, and a pin someone else set stays theirs on main.
+// A push to build main before one of the release's own pushes, or before every
+// one, of another file or of the same android pin. None stops the release or
+// changes its checkout, none is lost, and a pin someone else set stays theirs
+// on main.
 func TestRunBuildRepositoryPushesIntegrateConcurrentMainCommits(t *testing.T) {
-	for _, scenario := range []struct{ name, android string }{{"other-file", ""}, {"same-pin", "other"}} {
-		t.Run(scenario.name, func(t *testing.T) {
-			fixture := newBuildRepositoryPushFixture(t)
-			var concurrent []string
-			head := runGit(t, fixture.buildHome, "rev-parse", "HEAD")
-			for _, stage := range []struct{ name, start, end, android, pushed string }{
-				{"version", buildStampPushStart, buildStampPushEnd, "release", "release"},
-				{"ungoogle", buildUngooglePushStart, buildUngooglePushEnd, "ungoogle", "ungoogle"},
-				{"restore", buildRestorePushStart, buildRestorePushEnd, "ungoogle", "release"},
-			} {
-				concurrent = append(concurrent, fixture.pushConcurrently(t, scenario.android))
-				output, err := fixture.push(t, stage.start, stage.end, stage.android, "")
-				if err != nil || !strings.Contains(string(output), "push-region-continued") {
-					t.Fatalf("%s: a concurrent push to main stopped the release: %v\n%s", stage.name, err, output)
-				}
-				if !strings.Contains(string(output), "[rejected]") {
-					t.Fatalf("%s: the fixture did not reject the first push: %s", stage.name, output)
-				}
-
-				parent, previous := runGit(t, fixture.buildHome, "rev-parse", "HEAD^"), head
-				head = runGit(t, fixture.buildHome, "rev-parse", "HEAD")
-				if parent != previous {
-					t.Fatalf("%s: the release checkout took in a commit it never checked: %s on %s, want on %s", stage.name, head, parent, previous)
-				}
-				if script, err := os.ReadFile(filepath.Join(fixture.buildHome, "script")); err != nil || string(script) != "checked\n" {
-					t.Fatalf("%s: the release checkout's script changed: %q, %v", stage.name, script, err)
-				}
-				if pin := runGit(t, fixture.buildHome, "rev-parse", "HEAD:android"); pin != fixture.androids[stage.pushed] {
-					t.Fatalf("%s: release pin = %s, want %s", stage.name, pin, stage.pushed)
-				}
-				if stage.name == "version" && !strings.Contains(string(output), "tagged "+head) {
-					t.Fatalf("the release tag is not on the checked commit %s: %s", head, output)
-				}
-				for _, commit := range append(concurrent, head) {
-					runGit(t, fixture.remote, "merge-base", "--is-ancestor", commit, "main")
-				}
-				if script := runGit(t, fixture.remote, "show", "main:script"); !strings.HasPrefix(script, "unchecked") {
-					t.Fatalf("%s: main lost the concurrent change: %q", stage.name, script)
-				}
-				want := stage.pushed
-				if scenario.android != "" {
-					want = scenario.android
-					if !strings.Contains(string(output), "message: note: `build` main changed android") {
-						t.Fatalf("%s: no message about the pin that main keeps: %s", stage.name, output)
-					}
-				}
-				if pin := runGit(t, fixture.remote, "rev-parse", "main:android"); pin != fixture.androids[want] {
-					t.Fatalf("%s: main's android pin = %s, want %s", stage.name, pin, want)
-				}
-				// from the seal on
-				fixture.release = buildPushTestVersion
-			}
-			requireNextPullFastForwards(t, fixture.buildHome)
-		})
+	for _, change := range []struct{ name, android string }{{"other-file", ""}, {"same-pin", "other"}} {
+		for _, before := range []string{"version", "ungoogle", "restore", "every"} {
+			t.Run(change.name+"/"+before, func(t *testing.T) {
+				testBuildRepositoryPushes(t, change.android, before)
+			})
+		}
 	}
+}
+
+func testBuildRepositoryPushes(t *testing.T, android string, before string) {
+	fixture := newBuildRepositoryPushFixture(t)
+	var concurrent []string
+	head := runGit(t, fixture.buildHome, "rev-parse", "HEAD")
+	for _, stage := range []struct{ name, start, end, android, pushed string }{
+		{"version", buildStampPushStart, buildStampPushEnd, "release", "release"},
+		{"ungoogle", buildUngooglePushStart, buildUngooglePushEnd, "ungoogle", "ungoogle"},
+		{"restore", buildRestorePushStart, buildRestorePushEnd, "ungoogle", "release"},
+	} {
+		if before == stage.name || before == "every" {
+			concurrent = append(concurrent, fixture.pushConcurrently(t, android))
+		}
+		// main stays ahead of the checkout from the first concurrent push on
+		mainMoved := len(concurrent) > 0
+		output, err := fixture.push(t, stage.start, stage.end, stage.android, "")
+		if err != nil || !strings.Contains(string(output), "push-region-continued") {
+			t.Fatalf("%s: a concurrent push to main stopped the release: %v\n%s", stage.name, err, output)
+		}
+		if strings.Contains(string(output), "[rejected]") != mainMoved {
+			t.Fatalf("%s: first push rejected = %t, want %t: %s", stage.name, !mainMoved, mainMoved, output)
+		}
+
+		parent, previous := runGit(t, fixture.buildHome, "rev-parse", "HEAD^"), head
+		head = runGit(t, fixture.buildHome, "rev-parse", "HEAD")
+		if parent != previous {
+			t.Fatalf("%s: the release checkout took in a commit it never checked: %s on %s, want on %s", stage.name, head, parent, previous)
+		}
+		if script, err := os.ReadFile(filepath.Join(fixture.buildHome, "script")); err != nil || string(script) != "checked\n" {
+			t.Fatalf("%s: the release checkout's script changed: %q, %v", stage.name, script, err)
+		}
+		if pin := runGit(t, fixture.buildHome, "rev-parse", "HEAD:android"); pin != fixture.androids[stage.pushed] {
+			t.Fatalf("%s: release pin = %s, want %s", stage.name, pin, stage.pushed)
+		}
+		if stage.name == "version" && !strings.Contains(string(output), "tagged "+head) {
+			t.Fatalf("the release tag is not on the checked commit %s: %s", head, output)
+		}
+		for _, commit := range append(concurrent, head) {
+			runGit(t, fixture.remote, "merge-base", "--is-ancestor", commit, "main")
+		}
+		wantScript, wantPin := "checked", stage.pushed
+		if mainMoved {
+			wantScript = fmt.Sprintf("unchecked %d", len(concurrent))
+		}
+		if mainMoved && android != "" {
+			wantPin = android
+			if !strings.Contains(string(output), "message: note: `build` main changed android") {
+				t.Fatalf("%s: no message about the pin that main keeps: %s", stage.name, output)
+			}
+		}
+		if script := runGit(t, fixture.remote, "show", "main:script"); script != wantScript {
+			t.Fatalf("%s: main's script = %q, want %q", stage.name, script, wantScript)
+		}
+		if pin := runGit(t, fixture.remote, "rev-parse", "main:android"); pin != fixture.androids[wantPin] {
+			t.Fatalf("%s: main's android pin = %s, want %s", stage.name, pin, wantPin)
+		}
+		// from the seal on
+		fixture.release = buildPushTestVersion
+	}
+	requireNextPullFastForwards(t, fixture.buildHome)
 }
 
 // A commit that an earlier run made and never pushed reaches main with the next
@@ -230,8 +244,8 @@ func TestRunBuildRepositoryPushCarriesAnEarlierRunsCommit(t *testing.T) {
 	}
 }
 
-// Main moves again between the fetch and each push. The release tries five
-// times, then fails instead of trying forever, and never rewrites main.
+// Main moves again between the fetch and each push. The release pushes up to
+// five more times, then fails instead of trying forever, and never rewrites main.
 func TestRunBuildRepositoryPushTriesAgainWhenMainKeepsMoving(t *testing.T) {
 	for _, scenario := range []struct {
 		name  string

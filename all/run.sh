@@ -832,8 +832,8 @@ git_index_take_main () {
 # release uses the generated one. For what the next run generates again (connect's
 # tables, the apps' strings) or what is a pin of this release (the build
 # repository's own commits). So a push to main while a release runs neither stops
-# it nor gets into it. Other work in the checkout is left alone, and a main that
-# moves again is tried again, five times in all.
+# it nor gets into it. Other work in the checkout is left alone. When main moves
+# again before the merge is pushed, a new one is made, up to five.
 git_push_generated_paths () (
     local generated_head generated_base remote_head integration_tree integration_head
     local temporary_index_dir='' temporary_index generated_path message
