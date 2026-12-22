@@ -218,6 +218,29 @@ After 80 minutes of waiting it gives up with a warning and does not wait again
 until the validator reads idle. `grafana-curl-auth.py` hands the credential to
 curl on stdin. The operator guide (`xops/builder/BUILD.md`) has the details.
 
+Connect rolls last, one block per wave, and its waves begin only from 07:00Z to
+08:15Z or from 20:00Z to 21:30Z, when the database primary has room for a
+block's drain. A rollout that comes to connect at another time waits for the
+next window with every other service deployed, and the log says every 15 minutes
+what it waits for and until when. To begin the waves without waiting, run the
+command the log prints, on the builder:
+
+    touch /Users/builder/urnetwork/connect-waves-now
+
+That skips the window only. Each block still waits for the database, the
+validator and the epoch freeze, and no wave starts from 23:30Z to 04:50Z, when
+the day's data grant and the night's exports use the primary.
+
+A wave that cannot start within an hour, or once the waves have run 3 hours,
+holds the remaining blocks on their old build with a warning. The next release
+promotes them. To finish them sooner, run the command the warning prints, on
+the builder with no build running:
+
+    zsh -l /Users/builder/urnetwork/build/all/finish-connect-rollout.zsh <version>
+
+It rolls the held blocks one per wave through the same checks. Do not name
+several connect blocks in one `warpctl deploy`: that restarts them all at once.
+
 The extension consumes the exact localizations version published by the same
 release. It has no npm SDK dependency: it builds against this run's `sdk/js`
 checkout. Before editing its lockfile, `run.sh` uses a new empty npm cache on

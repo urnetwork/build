@@ -37,7 +37,9 @@ fi
 clock_file="$fake_home/clock"
 rpc_count_file="$fake_home/rpc-count"
 grafana_count_file="$fake_home/grafana-count"
-fake_start="${FAKE_CLOCK_START:-1796800000}"
+# A release that rolls connect in waves starts at 20:00Z on 2026-12-09, so it
+# comes to connect inside a window; every other one at 07:06:40Z.
+fake_start="${FAKE_CLOCK_START:-${${FAKE_WARP_VERSION:+1796846400}:-1796800000}}"
 print -r -- "$fake_start" > "$clock_file"
 print -r -- 0 > "$rpc_count_file"
 print -r -- 0 > "$grafana_count_file"
@@ -316,9 +318,25 @@ fake_now() {
     print -r -- "$now"
 }
 
+# FAKE_CONNECT_NOW_AT seconds in, someone asks a waiting rollout to begin
+# connect's waves; FAKE_HOTFIX is "seconds:block", a block that goes to a newer
+# build meanwhile.
 sleep() {
     record_event sleep "$1"
-    print -r -- $(( $(fake_now) + $1 )) > "$clock_file"
+    local -i now
+    read now < "$clock_file"
+    (( now += $1 ))
+    print -r -- $now > "$clock_file"
+    if [[ -n "${FAKE_CONNECT_NOW_AT:-}" ]] && (( now >= fake_start + FAKE_CONNECT_NOW_AT )); then
+        : > "$WARP_HOME/connect-waves-now"
+        FAKE_CONNECT_NOW_AT=""
+        CONNECT_WAVE_WAIT_POLL_SECONDS=300
+    fi
+    if [[ -n "${FAKE_HOTFIX:-}" ]] && (( now >= fake_start + ${FAKE_HOTFIX%%:*} )); then
+        local listed="$(sed "s/^${FAKE_HOTFIX#*:} .*/${FAKE_HOTFIX#*:} 2099.1.1+1/" "$connect_versions_file")"
+        print -r -- "$listed" > "$connect_versions_file"
+        FAKE_HOTFIX=""
+    fi
 }
 
 date() {
@@ -588,6 +606,19 @@ elif [[ -n "${FREEZE_GATE:-}" ]]; then
     # label:scope, as run.sh gates its Main migration
     epoch_freeze_gate "${FREEZE_GATE%%:*}" "${FREEZE_GATE#*:}" || exit $?
     record_event passed
+elif [[ -n "${CONNECT_ONLY:-}" ]]; then
+    # the rollout comes to connect at FAKE_CLOCK_START, with whatever the
+    # gates remember of the services before it
+    [[ -n "${FAKE_CONNECT_NOW_LEFTOVER:-}" ]] && : > "$WARP_HOME/connect-waves-now"
+    # nobody asks to skip the wait, so it may step faster than in production
+    [[ -n "${FAKE_CONNECT_NOW_AT:-}" ]] || CONNECT_WAVE_WAIT_POLL_SECONDS=300
+    VALIDATOR_IDLE_GAVE_UP="${FAKE_GAVE_UP_BEFORE:-}"
+    VALIDATOR_IDLE_UNUSABLE_SINCE="${FAKE_UNUSABLE_SINCE:-}"
+    warp_rollout_connect || exit $?
+elif [[ -n "${FINISH_CONNECT:-}" ]]; then
+    # the script the hold message names, run as it prints it
+    set -- "$WARP_VERSION"
+    source "$build_home/all/finish-connect-rollout.zsh"
 elif [[ -n "${CONNECT_WAVE_READINGS:-}" ]]; then
     # block:clients:paced or unpaced:database primary CPU readings, in order
     connect_wave_list || exit $?
