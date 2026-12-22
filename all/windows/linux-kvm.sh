@@ -94,7 +94,8 @@ win_iso_probe() {  # win_iso_probe ISO
 
 # Start QEMU in its container on the disk $1; the rest are more QEMU arguments. The container sees /dev/kvm, the folders of the
 # files it is given, and a network of its own; ssh and VNC are published on this host's loopback alone. The docker client is
-# WIN_QEMU_PID: it ends with QEMU, and passes a TERM on.
+# WIN_QEMU_PID: it ends with QEMU, and passes a TERM on. cache=unsafe ignores the guest's flushes, which take most of the time
+# on a slow disk: a crash of the host can cost the image, which setup.sh makes again, or an overlay, which is thrown away.
 win_start_qemu() {
   local disk="$1" file volumes=() argument
   shift
@@ -117,7 +118,7 @@ win_start_qemu() {
     -drive if=pflash,format=raw,file="$WIN_RUN_DIR/efivars.fd" \
     -vga std -device qemu-xhci -device usb-kbd -device usb-tablet \
     -device nvme,drive=sysdisk,serial=urnvme \
-    -drive if=none,id=sysdisk,file="$disk",format=qcow2,cache=writeback,discard=unmap \
+    -drive if=none,id=sysdisk,file="$disk",format=qcow2,cache=unsafe,discard=unmap \
     -device virtio-net-pci,netdev=net0 \
     -netdev "user,id=net0,hostfwd=tcp::2222-:22" \
     -object secret,id=vncpw,data=windows -vnc 0.0.0.0:1,password-secret=vncpw \
