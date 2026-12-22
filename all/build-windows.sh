@@ -46,6 +46,8 @@ win_windows_build_plan
 # sidecar with local paths. Stage the complete dependency closure together.
 source "$here/stage-local-repos.sh"
 stage_local_repos sdk connect gvisor glog quic-go goidenticons sidecar windows
+# shellcheck disable=SC2086 # a list of names
+[ -z "${WIN_EXTRA_SOURCE_REPOS:-}" ] || stage_local_repos $WIN_EXTRA_SOURCE_REPOS
 
 # Say plainly WHICH tree is about to be built. This script builds
 # $BUILD_HOME/windows — a release-staged checkout — and stage_local_repos is a

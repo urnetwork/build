@@ -36,6 +36,7 @@ win_init() {
   UEFI_CODE="${UEFI_CODE:-/opt/homebrew/share/qemu/edk2-aarch64-code.fd}"
   UEFI_VARS_TEMPLATE="${UEFI_VARS_TEMPLATE:-/opt/homebrew/share/qemu/edk2-arm-vars.fd}"
   MEM="${MEM:-8192}"
+  WIN_VNC_PORT="${WIN_VNC_PORT:-5901}"
   DISK_SIZE="${DISK_SIZE:-90G}"
   # The Windows ISO this VM stack REQUIRES: 11 24H2 == build 26100, Pro edition.
   # 25H2 (26200) installs fine and then hangs forever at the first boot of the
@@ -100,10 +101,13 @@ win_sync_source() {
   # (build-sdk.ps1 passes -buildvcs=false, so Go doesn't need it) + node_modules.
   # --delete only ever touches the VM, never $src; --progress shows per-file
   # activity so the sync isn't a silent wait. To add a repo, list it here.
+  local repo extra=()
+  for repo in ${WIN_EXTRA_SOURCE_REPOS:-}; do extra+=("$src/$repo"); done
   rsync -a --delete --delete-excluded --progress \
     "${WIN_SOURCE_RSYNC_EXCLUDES[@]}" \
     -e "ssh -i $SSH_KEY -p $SSH_PORT ${WIN_SSH_OPTS[*]}" \
     "$src/windows" "$src/sdk" "$src/connect" "$src/gvisor" "$src/glog" "$src/quic-go" "$src/goidenticons" "$src/sidecar" \
+    ${extra[@]+"${extra[@]}"} \
     "builder@127.0.0.1:$WIN_DIR_UNIX/"
 }
 
@@ -116,6 +120,14 @@ win_require_tools() {
   done
   return $missing
 }
+
+win_require_host_tools() {
+  win_require_tools qemu-system-aarch64 qemu-img ssh scp ssh-keygen nc hdiutil \
+    rsync timeout node go shasum
+}
+
+# A guest-side file as this host's guest gets it: for the Mac's ARM64 guest, as it is.
+win_guest_file() { cat "$1"; }
 
 # Select the exact compiler pinned by provisioning, and check it satisfies the
 # selected SDK's minimum Go version. A go directive is a minimum, not a reason
@@ -130,7 +142,7 @@ win_sdk_go_version() {
   }
   provision="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/packer/scripts/provision.ps1"
   [ -f "$provision" ] || { echo "Windows provisioning script is missing: $provision" >&2; return 1; }
-  version="$(awk -F '"' '$1 == "$goVersion = " { print $2 }' "$provision")"
+  version="$(win_guest_file "$provision" | awk -F '"' '$1 == "$goVersion = " { print $2 }')"
   printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
     echo "Windows provisioning script has no valid exact Go pin: $provision" >&2
     return 1
@@ -155,7 +167,7 @@ win_provision_contract_fingerprint() {
   for relative in \
     disable-auto-servicing.ps1 \
     packer/scripts/provision.ps1 \
-    smoke-test.ps1; do
+    smoke-test.ps1 ${WIN_PROVISION_EXTRA_INPUT:-}; do
     filename="$WIN_HERE/$relative"
     [ -f "$filename" ] || {
       echo "Windows provisioning contract input is missing: $filename" >&2
@@ -237,7 +249,7 @@ win_record_image_provision_contract() {
 win_assert_guest_go_version() {
   local expected="$1" actual expected_line
   actual="$(win_ssh 'C:\go\bin\go.exe version' | tr -d '\r')" || return
-  expected_line="go version go${expected} windows/arm64"
+  expected_line="go version go${expected} windows/${WIN_GUEST_GOARCH:-arm64}"
   if [ "$actual" != "$expected_line" ]; then
     echo "Windows base image Go mismatch: expected '$expected_line', got '$actual'." >&2
     echo "Run $WIN_HERE/setup.sh --reprovision before building." >&2
@@ -363,6 +375,7 @@ win_press_any_key() {  # win_press_any_key MON_SOCK
 # Map a Windows build number to its marketing release name, for readable errors.
 win_build_release() {
   case "$1" in
+    26300) echo "26H2" ;;
     26200) echo "25H2" ;;
     26100) echo "24H2" ;;
     22631) echo "23H2" ;;
@@ -605,3 +618,13 @@ win_shutdown_vm() {
   WIN_RUN_DIR=""
   WIN_MON_SOCK=""
 }
+
+# The host that runs the VM: an Apple-Silicon Mac, as above, or an x86-64 Linux machine with KVM.
+case "${WINDOWS_VM_HOST:-mac}" in
+  mac) ;;
+  linux-kvm)
+    # shellcheck source=linux-kvm.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/linux-kvm.sh"
+    ;;
+  *) win_die "WINDOWS_VM_HOST must be mac or linux-kvm (got '$WINDOWS_VM_HOST')" ;;
+esac
