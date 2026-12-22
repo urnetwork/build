@@ -450,7 +450,28 @@ warp_rollout_sample() {
 # connect rollout has run CONNECT_WAVE_BUDGET_SECONDS, holds the remaining
 # blocks on their current build and says so. The rollout then ends without
 # them: nothing is rolled back, and the next release's rollout promotes them
-# (--only-older), unless they are promoted by hand first.
+# (--only-older), unless finish-connect-rollout.zsh does by hand first, one
+# block per wave through these checks. (One warpctl deploy naming several
+# blocks restarts them all at once.)
+#
+# The windows (2026-12-22). The primary has room for a full block's drain at
+# some hours only. Replayed on 2026-12-15 and 2026-12-19 to 2026-12-21, this
+# gate restarted every block on each day when the waves began from 07:00Z to
+# 08:15Z or from 20:00Z to 21:30Z, and as few as one of five from 10:00Z to
+# 19:00Z. So a nightly starts at any hour, for its other services, and
+# connect's waves begin only inside CONNECT_WAVE_WINDOWS. A rollout that comes
+# to connect outside them waits for the next one, 11 h 45 min at most, and
+# says every 15 minutes what it waits for and until when. Creating the file
+# $WARP_HOME/connect-waves-now while it waits begins the waves at once; every
+# check above still holds each block. After a wait nothing read before it is
+# used.
+#
+# No wave starts in CONNECT_WAVE_NIGHT, whoever began the waves. At 00:00Z the
+# day's data grant writes about 5 million rows in one transaction, 21-22
+# minutes long, and must commit before 01:00Z or the networks on the free plan
+# have no data; the api is slowest then too. From 01:00Z the night's exports
+# read the primary. The clock is read at every check and again right before
+# each deploy. The blocks left when the night comes wait for the next window.
 CONNECT_WAVE_MIN_SECONDS=600
 CONNECT_WAVE_POLL_SECONDS=60
 CONNECT_WAVE_CAP_SECONDS=3600
@@ -462,6 +483,13 @@ CONNECT_WAVE_DEBIT_OLDEST_SECONDS=300
 CONNECT_WAVE_DB_CPU_PEAK=0.91
 CONNECT_WAVE_DB_CPU_PER_RECONNECT=0.00027
 CONNECT_WAVE_DRAIN_SECONDS=270
+# UTC: when connect's waves may begin, each window's first and last minute,
+# and the hours no wave starts in, the last minute excepted
+typeset -ga CONNECT_WAVE_WINDOWS=(07:00 08:15 20:00 21:30)
+typeset -ga CONNECT_WAVE_NIGHT=(23:30 04:50)
+CONNECT_WAVE_NIGHT_WHY="no wave starts from 23:30Z to 04:50Z, while the day's data grant and the night's exports use the database primary"
+CONNECT_WAVE_REPORT_SECONDS=900
+CONNECT_WAVE_WAIT_POLL_SECONDS=60
 # Releases before 2026.12.18 keep connect in the cumulative waves: the
 # 2026.12.17 release rolls on 2026-12-18, the morning of SN25 epoch 10's
 # close, with the rollout it was built with. Remove this after that rollout.
@@ -472,7 +500,9 @@ typeset -gA connect_wave_versions
 # when the connect rollout and its latest wave started
 CONNECT_WAVE_STARTED=0
 CONNECT_WAVE_LAST=0
-# set by connect_wave_gate to why the remaining blocks hold
+# set by connect_wave_gate to why the remaining blocks hold, and to yes when
+# only the night holds them, so they wait for the next window
+connect_wave_night=""
 connect_wave_held=""
 
 # Whether this release rolls connect in waves (see CONNECT_WAVES_FROM). A
@@ -630,10 +660,16 @@ connect_wave_gate() {
     local again="${3:-}"
     local -i started now waited announced=0 remaining
     connect_wave_held=""
+    connect_wave_night=""
     started=$(validator_idle_now)
     while true; do
         now=$(validator_idle_now)
         waited=$(( now - started ))
+        if connect_wave_night_ends "$now"; then
+            connect_wave_night=yes
+            connect_wave_held="$CONNECT_WAVE_NIGHT_WHY"
+            return 0
+        fi
         if (( now - CONNECT_WAVE_STARTED >= CONNECT_WAVE_BUDGET_SECONDS )); then
             connect_wave_held="the connect rollout has run $(( (now - CONNECT_WAVE_STARTED) / 60 )) min, past its $(( CONNECT_WAVE_BUDGET_SECONDS / 60 )) min budget"
             return 0
@@ -668,14 +704,147 @@ connect_wave_gate() {
     done
 }
 
-# Roll connect one block per wave, after the other services (see above).
+# REPLY: the first time at or after unix time $1 that the UTC clock reads $2
+# (HH:MM).
+connect_wave_next() {
+    local -i at=$(( $1 - $1 % 86400 + 10#${2%:*} * 3600 + 10#${2#*:} * 60 ))
+    (( at >= $1 )) || at+=86400
+    REPLY=$at
+}
+
+# reply: the first and last minute of the window unix time $1 is in, or of the
+# next one, and the unix time it opens, no later than $1 when inside.
+connect_wave_next_window() {
+    local -i now="$1" index opens latest best=0
+    reply=()
+    for (( index = 1; index < ${#CONNECT_WAVE_WINDOWS}; index += 2 )); do
+        connect_wave_next "$now" "${CONNECT_WAVE_WINDOWS[index+1]}"
+        latest=$REPLY
+        # the opening before that last minute
+        connect_wave_next $(( latest - 86399 )) "${CONNECT_WAVE_WINDOWS[index]}"
+        opens=$REPLY
+        if (( best == 0 || opens < best )); then
+            best=$opens
+            reply=("${CONNECT_WAVE_WINDOWS[index]}Z" "${CONNECT_WAVE_WINDOWS[index+1]}Z" "$opens")
+        fi
+    done
+}
+
+# Wait until unix time $1, $2 on the clock, for $3: said at the start and
+# every CONNECT_WAVE_REPORT_SECONDS, so a wait never looks like a stuck build.
+# A file $4 created meanwhile ends the wait; $4 empty, nothing does.
+connect_wave_wait() {
+    local -i opens="$1" now left printed
+    local clock="$2" what="$3" skip="$4"
+    local label="${BUILD_ENV} connect"
+    local how="Nothing ends this wait early."
+    [[ -n "$skip" ]] && how="To start them now, with every other check kept, run on the builder: touch ${(q)skip}"
+    now=$(validator_idle_now)
+    left=$(( opens - now ))
+    builder_message "${label}: waiting until ${clock}, $(( left / 3600 )) h $(( left % 3600 / 60 )) min from now: ${what}. Every other service is deployed. ${how}"
+    printed=$now
+    while (( now < opens )); do
+        if [[ -n "$skip" && -e "$skip" ]]; then
+            rm -f -- "$skip"
+            builder_message "${label}: the wait until ${clock} ends now: ${skip} was created"
+            return 0
+        fi
+        left=$(( opens - now ))
+        if (( now - printed >= CONNECT_WAVE_REPORT_SECONDS )); then
+            printed=$now
+            print -r -- "${label}: not stuck, still waiting until ${clock}, $(( left / 3600 )) h $(( left % 3600 / 60 )) min from now: ${what}. ${how}"
+        fi
+        sleep $(( left < CONNECT_WAVE_WAIT_POLL_SECONDS ? left : CONNECT_WAVE_WAIT_POLL_SECONDS )) || return $?
+        now=$(validator_idle_now)
+    done
+    builder_message "${label}: it is ${clock}; the waves begin"
+}
+
+# Wait for the hours connect's waves may begin in (The windows).
+connect_wave_window() {
+    local skip="${WARP_HOME}/connect-waves-now"
+    local -i now
+    now=$(validator_idle_now)
+    connect_wave_next_window "$now"
+    if (( now >= reply[3] )); then
+        print -r -- "${BUILD_ENV} connect: inside the waves' window, ${reply[1]} to ${reply[2]}"
+        return 0
+    fi
+    # only a request made while this rollout waits counts
+    if [[ -e "$skip" ]]; then
+        rm -f -- "$skip"
+        builder_message "${BUILD_ENV} connect: ignored and removed ${skip}, which was there before the wait"
+    fi
+    connect_wave_wait "${reply[3]}" "${reply[1]}" "connect's waves begin only from ${reply[1]} to ${reply[2]}, when the database primary has room for them" "$skip"
+}
+
+# True while unix time $1 is in the night (CONNECT_WAVE_NIGHT). REPLY: the
+# unix time that night ends.
+connect_wave_night_ends() {
+    local -i now="$1" ends
+    connect_wave_next "$(( now + 1 ))" "${CONNECT_WAVE_NIGHT[2]}"
+    ends=$REPLY
+    # in the night when it ends before it next begins
+    connect_wave_next "$(( now + 1 ))" "${CONNECT_WAVE_NIGHT[1]}"
+    local -i begins=$REPLY
+    REPLY=$ends
+    (( ends < begins ))
+}
+
+# Wait until connect's waves may begin: for a window, unless $1 is now, and,
+# as a request to begin at once can come at night, for the night's end. The
+# budget starts after it, with nothing read before the wait.
+connect_wave_begin() {
+    local when="$1"
+    local -i came
+    came=$(validator_idle_now)
+    if [[ "$when" != now ]]; then
+        connect_wave_window || return $?
+    fi
+    if connect_wave_night_ends "$(validator_idle_now)"; then
+        connect_wave_wait "$REPLY" "${CONNECT_WAVE_NIGHT[2]}Z" "$CONNECT_WAVE_NIGHT_WHY" "" || return $?
+    fi
+    CONNECT_WAVE_STARTED=$(validator_idle_now)
+    if (( CONNECT_WAVE_STARTED > came )); then
+        connect_wave_forget
+        connect_wave_list || return $?
+    fi
+}
+
+# Forget what the gates learned before a wait of hours: the validator-idle
+# gate that gave up, or found its gauges unusable, starts over. The epoch
+# freeze and Main's health keep nothing from one reading to the next.
+connect_wave_forget() {
+    VALIDATOR_IDLE_GAVE_UP=""
+    VALIDATOR_IDLE_UNUSABLE_SINCE=""
+    VALIDATOR_IDLE_REPORTED=""
+    VALIDATOR_IDLE_TIMING_ONLY=""
+}
+
+# Say that blocks $@ stay on their current build, why (connect_wave_held), and
+# what finishes them. The command names no block: finish-connect-rollout.zsh
+# takes the held ones itself, one per wave, where one warpctl deploy naming
+# them would restart them all at once.
+connect_wave_hold() {
+    builder_message "warning: ${BUILD_ENV} connect holds ${(j:, :)@} on their current build: ${connect_wave_held}. Nothing is rolled back. The next release's rollout promotes them, or by hand on the builder, one block per wave with the same checks: zsh -l ${(q)BUILD_HOME}/all/finish-connect-rollout.zsh ${WARP_VERSION}"
+}
+
+# Roll connect one block per wave, after the other services (see above). With
+# $1 now (finish-connect-rollout.zsh) the waves do not wait for a window.
 warp_rollout_connect() {
+    local when="${1:-}"
     local block label
     local -a remaining
     local -i index count waves=0 gate_started
-    CONNECT_WAVE_STARTED=$(validator_idle_now)
-    CONNECT_WAVE_LAST=$CONNECT_WAVE_STARTED
+    CONNECT_WAVE_LAST=$(validator_idle_now)
     connect_wave_list || return $?
+    for block in "${connect_wave_blocks[@]}"; do
+        [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || remaining+=("$block")
+    done
+    CONNECT_WAVE_STARTED=$CONNECT_WAVE_LAST
+    if (( ${#remaining} > 0 )); then
+        connect_wave_begin "$when" || return $?
+    fi
     count=${#connect_wave_blocks}
     for (( index = 1; index <= count; index++ )); do
         block="${connect_wave_blocks[index]}"
@@ -689,8 +858,10 @@ warp_rollout_connect() {
             gate_started=$(validator_idle_now)
             warp_rollout_gates connect "$block" "$label" || return $?
             # the gates opened at once, or a validator or freeze wait may
-            # have outlasted the reading, so Main is read again
-            (( $(validator_idle_now) - gate_started < 2 * CONNECT_WAVE_POLL_SECONDS )) && break
+            # have outlasted the reading, so Main is read again; and the
+            # night may have come since that reading
+            (( $(validator_idle_now) - gate_started < 2 * CONNECT_WAVE_POLL_SECONDS )) &&
+                ! connect_wave_night_ends "$(validator_idle_now)" && break
             connect_wave_gate "$label" "$block" again || return $?
         done
         if [[ -n "$connect_wave_held" ]]; then
@@ -698,7 +869,14 @@ warp_rollout_connect() {
             for block in "${(@)connect_wave_blocks[index,-1]}"; do
                 [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || remaining+=("$block")
             done
-            builder_message "warning: ${BUILD_ENV} connect holds ${(j:, :)remaining} on their current build: ${connect_wave_held}. Nothing is rolled back. The next release's rollout promotes them, or by hand: warpctl deploy ${BUILD_ENV} connect ${WARP_VERSION} ${(j: :)remaining} --only-older"
+            if [[ -n "$connect_wave_night" ]]; then
+                builder_message "${BUILD_ENV} connect: ${(j:, :)remaining} wait for the night to pass: ${connect_wave_held}"
+                connect_wave_begin "$when" || return $?
+                # the same block again, as the list now reads
+                (( index -= 1 ))
+                continue
+            fi
+            connect_wave_hold "${remaining[@]}"
             return 0
         fi
         warpctl deploy "$BUILD_ENV" connect "$WARP_VERSION" "$block" --timeout 0 --only-older || return $?

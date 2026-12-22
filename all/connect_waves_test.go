@@ -467,7 +467,7 @@ func TestConnectWaveHoldsTheRestWhenAWaveNeverDrains(t *testing.T) {
 	}
 	held := messagesContaining(result, "warning: main connect holds ")
 	want := "message\twarning: main connect holds g2, g3, g4 on their current build: the wave waited 60 min: the previous wave has not drained ("
-	if len(held) != 1 || !strings.HasPrefix(held[0], want) || !strings.HasSuffix(held[0], "by hand: warpctl deploy main connect "+connectWavesVersion+" g2 g3 g4 --only-older") {
+	if len(held) != 1 || !strings.HasPrefix(held[0], want) || !strings.HasSuffix(held[0], "/all/finish-connect-rollout.zsh "+connectWavesVersion) {
 		t.Fatalf("hold message = %q, want %q...", held, want)
 	}
 	if last := result.events[len(result.events)-1]; last != held[0] {
