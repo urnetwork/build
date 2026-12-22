@@ -346,7 +346,8 @@ func TestConnectWavesWaitForNothingWithEveryBlockOnTheRelease(t *testing.T) {
 func TestConnectHoldNeverNamesBlocksInACommand(t *testing.T) {
 	evening := connectWindowAt(t, 0, "20:00")
 	command := regexp.MustCompile(`warpctl deploy \S+ connect( \S+)*`)
-	for _, environment := range []string{"FAKE_STUCK_DRAIN=beta", "FAKE_STUCK_DRAIN=g3", "FAKE_HEALTH=fail", "FAKE_WAVE_SECONDS=3000"} {
+	// the last: waves of 57 minutes, so the budget ends before the fifth
+	for _, environment := range []string{"FAKE_STUCK_DRAIN=beta", "FAKE_STUCK_DRAIN=g3", "FAKE_HEALTH=fail", "FAKE_WAVE_SECONDS=3400"} {
 		t.Run(environment, func(t *testing.T) {
 			t.Parallel()
 			result := runConnectAt(t, evening, environment)
