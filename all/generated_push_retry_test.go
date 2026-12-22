@@ -10,9 +10,10 @@ import (
 	"testing"
 )
 
-// Exercise the production commit/push regions that rebase against a local bare origin.
-// A second clone advances main after checkout but before the generated commit,
+// Exercise the production commit/push regions against a local bare origin. A
+// second clone advances main after checkout but before the generated commit,
 // reproducing the window between generation/tests and release version staging.
+// Main gets both; the release checkout stays on the source its tests ran on.
 func TestRunGeneratedPushIntegratesConcurrentMainCommit(t *testing.T) {
 	stages := []struct {
 		repository string
@@ -68,6 +69,7 @@ func TestRunGeneratedPushIntegratesConcurrentMainCommit(t *testing.T) {
 			}
 			runGit(t, repository, "remote", "add", "origin", remote)
 			runGit(t, repository, "push", "-u", "origin", "main")
+			checkedCommit := runGit(t, repository, "rev-parse", "HEAD")
 			runGit(t, tempDir, "clone", "-b", "main", remote, concurrent)
 			concurrentCommit := commitTestFile(t, concurrent, "source.go", "concurrent code\n", "concurrent source update")
 			runGit(t, concurrent, "push")
@@ -83,7 +85,7 @@ builder_message() { print -r -- "$1"; }
 eval "$1" || exit $?
 eval "$2" || exit $?
 print -r -- push-region-continued
-`, "generated-push-test", componentFunctions(t, "error_trap")+pushRetryFunction(t), region)
+`, "generated-push-test", releasePushFunctions(t), region)
 			command.Env = environmentWith(
 				"BUILD_HOME="+buildHome,
 				"WARP_HOME="+buildHome,
@@ -107,9 +109,14 @@ print -r -- push-region-continued
 					t.Fatalf("pushed %s contents = %q, want generated", name, contents)
 				}
 			}
-			if head, pushed := runGit(t, repository, "rev-parse", "HEAD"), runGit(t, remote, "rev-parse", "main"); head != pushed {
-				t.Fatalf("release checkout %s differs from pushed main %s", head, pushed)
+			if parent := runGit(t, repository, "rev-parse", "HEAD^"); parent != checkedCommit {
+				t.Fatalf("the release checkout took in a commit its tests never saw: generated commit on %s, want on %s", parent, checkedCommit)
 			}
+			if _, err := os.Stat(filepath.Join(repository, "source.go")); !os.IsNotExist(err) {
+				t.Fatalf("the concurrent source is in the release checkout: %v", err)
+			}
+			runGit(t, remote, "merge-base", "--is-ancestor", runGit(t, repository, "rev-parse", "HEAD"), "main")
+			requireNextPullFastForwards(t, repository)
 			if status := runGit(t, repository, "status", "--porcelain"); status != "" {
 				t.Fatalf("generated push left a dirty release checkout: %s", status)
 			}
