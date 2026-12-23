@@ -27,7 +27,7 @@ smoke() {
       done
       test -x /usr/lib/ur/$version/ur-engine
       $remove
-      for path in /usr/lib/ur/$version /usr/bin/ur /usr/bin/git-credential-ur /usr/bin/git-remote-ur /usr/share/doc/ur; do
+      for path in /usr/lib/ur /usr/bin/ur /usr/bin/git-credential-ur /usr/bin/git-remote-ur /usr/share/doc/ur; do
         if [ -e \"\$path\" ] || [ -L \"\$path\" ]; then echo \"\$path is left after the removal\" >&2; exit 1; fi
       done
     "

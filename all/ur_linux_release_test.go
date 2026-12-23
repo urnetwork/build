@@ -211,7 +211,7 @@ func TestPackageShipsNoUnitOrScript(t *testing.T) {
 		}
 	}
 	base := "/usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@"
-	want := []string{"/usr/share/doc/ur", base, base + "/ur", "/usr/bin/ur", "/usr/bin/git-credential-ur", "/usr/bin/git-remote-ur", base + "/ur-engine", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
+	want := []string{"/usr/share/doc/ur", "/usr/lib/ur", base, base + "/ur", "/usr/bin/ur", "/usr/bin/git-credential-ur", "/usr/bin/git-remote-ur", base + "/ur-engine", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
 	if !slices.Equal(destinations, want) {
 		t.Errorf("the packages install %v, want %v", destinations, want)
 	}
