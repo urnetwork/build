@@ -32,8 +32,9 @@
 #   UR_REQUIRE_RPM         forwarded: make a missing/failed .rpm fatal
 #                          (default false — warn and carry on)
 #   UR_REQUIRE_ARCH_PKG    forwarded: the same for the Arch .pkg.tar.zst
-#   UR_BIN_DIR             a built ur and ur-engine for the daemon packages, at
-#                          <dir>/linux/<arch>/{ur,ur-engine}. Default: built
+#   UR_BIN_DIR             a built ur, ur-engine and ur-unlock for the daemon packages, at
+#                          <dir>/linux/<arch>/{ur,ur-engine} and .../ur-unlock/
+#                          with its four files. Default: built
 #                          here from $BUILD_HOME/sidecar/cli, as build-ur.sh
 #                          builds the separate ur's, at the same version: the
 #                          app attaches to a daemon of its own release alone.
@@ -264,6 +265,15 @@ case " ${ROLES:-daemon gui} " in
       echo ">>> building the app's ur ($WARP_VERSION) for$ur_targets"
       make -C "$BUILD_HOME/sidecar/cli" build TARGETS="$ur_targets" OUT="$ur_work"
       make -C "$BUILD_HOME/sidecar/cli" engine ENGINE_TARGETS="$ur_targets" OUT="$ur_work"
+      # the unlock helper (stage_ur_unlock), with the four files beside its source that the packages install
+      unlock="$BUILD_HOME/sidecar/cli/ur-unlock"
+      for a in ${ARCHES:-amd64 arm64}; do
+        mkdir -p "$ur_work/linux/$a/ur-unlock"
+        env GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH="$a" \
+          go -C "$BUILD_HOME/sidecar/cli" build -trimpath -ldflags "-s -w" -o "$ur_work/linux/$a/ur-unlock/ur-unlock" ./ur-unlock
+        cp "$unlock/network.ur.unlock.policy" "$unlock/network.ur.Unlock1.conf" "$unlock/network.ur.Unlock1.service" \
+          "$unlock/ur-unlock.service" "$ur_work/linux/$a/ur-unlock/"
+      done
       UR_BIN_DIR="$ur_work"
     fi
     if [ -z "${UR_BIN_DIR:-}" ] && [ "$UR_REQUIRE_UR" = true ]; then
