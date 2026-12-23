@@ -4383,6 +4383,18 @@ github_release_upload "ur-release.json" "$UR_SUMS_OUT/ur-release.json"
 github_release_upload "SHA256SUMS" "$UR_SUMS_OUT/SHA256SUMS"
 builder_message "ur \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
+# What this release's ur says to a model, read whole (DESIGN-COMPUTE.md §42.19): the weak harness's prompt
+# counted against its 300 words, the digest of each file read and the findings. The report stays with the
+# release, which names it. A finding is a question for the bench and stops nothing; a missing report does.
+UR_PROMPT_AUDIT="${BUILD_OUT:-$BUILD_HOME/out}/ur-prompt-audit-${EXTERNAL_WARP_VERSION}.json"
+rm -f "$UR_PROMPT_AUDIT"
+(cd "$BUILD_HOME/sidecar" &&
+    GOWORK=off GOFLAGS= make release-audit RELEASE="$EXTERNAL_WARP_VERSION" RELEASE_AUDIT="$UR_PROMPT_AUDIT")
+error_trap 'ur prompt audit'
+[[ -s "$UR_PROMPT_AUDIT" ]] || { builder_message "error: the prompt audit kept no report of \`${EXTERNAL_WARP_VERSION}\`"; exit 1; }
+github_release_upload "ur-prompt-audit-${EXTERNAL_WARP_VERSION}.json" "$UR_PROMPT_AUDIT"
+builder_message "ur prompt audit \`${EXTERNAL_WARP_VERSION}\` kept"
+
 
 github_create_release
 
