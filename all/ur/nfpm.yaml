@@ -36,6 +36,13 @@ contents:
       mode: 0755
       owner: root
       group: root
+  # and the folder of its releases, which rpm leaves where no package owns it
+  - dst: /usr/lib/ur
+    type: dir
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
   - dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@
     type: dir
     file_info:
