@@ -23,6 +23,12 @@
 #   WINDOWS_BUILD_ARCHITECTURES
 #                          amd64, arm64, or amd64,arm64 (default). Acceptance may
 #                          select arm64 without changing the release default.
+#   UR_BIN_DIR             a built ur (and, for amd64, ur-engine) for the MSIs, at
+#                          <dir>/windows/<arch>/{ur.exe,ur-engine.exe}. Default:
+#                          built here from $BUILD_HOME/sidecar/cli, as
+#                          build-ur.sh builds the separate ur's, at the same
+#                          version: the app attaches to a daemon of its own
+#                          release alone (sidecar/DESIGN.md 18.4)
 #   WINDOWS_BUILD_SKIP_CONTRACT_TESTS
 #                          1 skips build-boundary unit tests for a caller whose
 #                          separate unit harness already owns them (default 0).
@@ -116,8 +122,25 @@ fi
 # home in, builds the cgo SDK DLLs natively (windows/build-sdk.ps1, Go +
 # llvm-mingw) and pulls the SDK zip back to sdk/cgo/build/ (so run.sh uploads
 # it), then builds the app MSIs (windows/app/build.ps1). See all/windows/README.md.
+# The app's own ur, which the MSI puts beside URnetwork.exe (windows/app/build.ps1
+# -UrDir). Pure Go, so it is built here and not in the VM; ur-engine has no arm64
+# build (sidecar/cli/Makefile).
+if [ -z "${UR_BIN_DIR:-}" ]; then
+  ur_work="$(mktemp -d)"
+  trap 'rm -rf "$ur_work"' EXIT
+  ur_targets=''
+  for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do ur_targets="$ur_targets windows/$a"; done
+  echo ">>> building the app's ur ($WARP_VERSION) for$ur_targets"
+  make -C "$BUILD_HOME/sidecar/cli" build TARGETS="$ur_targets" OUT="$ur_work"
+  case ",$WIN_BUILD_ARCHITECTURES," in
+    *,amd64,*) make -C "$BUILD_HOME/sidecar/cli" engine ENGINE_TARGETS=windows/amd64 OUT="$ur_work" ;;
+  esac
+  UR_BIN_DIR="$ur_work"
+fi
+
 echo ">>> building the windows cgo SDK + app MSIs in the VM ($EXTERNAL_WARP_VERSION)"
 OUT_DIR="$OUT_DIR" \
+UR_BIN_DIR="$UR_BIN_DIR" \
 VERSION="$EXTERNAL_WARP_VERSION" \
 SDK_VERSION="$WARP_VERSION" \
     "$here/windows/build.sh"

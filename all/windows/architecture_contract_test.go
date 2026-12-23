@@ -157,6 +157,9 @@ func TestWindowsBuildScriptsThreadTheValidatedPlan(t *testing.T) {
 		"$WIN_BUILD_SDK_POWERSHELL_ARGUMENTS",
 		"$WIN_BUILD_APP_POWERSHELL_ARGUMENTS",
 		`win_windows_verify_msi_outputs "$OUT_DIR" "$VERSION"`,
+		// the app's own ur, for the architectures of the plan
+		`for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do`,
+		`-IncludeDriver $ur_arguments $WIN_BUILD_APP_POWERSHELL_ARGUMENTS`,
 	} {
 		if !strings.Contains(lowerBuild, required) {
 			t.Errorf("all/windows/build.sh is missing plan contract %q", required)
