@@ -55,6 +55,14 @@ does not rebase or check out those changes locally. Competing changes to the
 generated version paths fail closed. An interruption before the IP source
 transition and output checkpoint finish still requires a fresh full release.
 
+The same holds for the commits a release makes on other repositories' `main`:
+connect's generated tables, the apps' generated strings, and the build
+repository's version commit, `<host> build ungoogle` and `<version> restore
+android pin`. The checkout stays on the source the run checked, and a push to
+one of those mains while the release runs neither stops it nor gets into it. If
+such a push changes the same file or the same pin, `main` keeps the push, the
+release uses its own, and Slack gets a note.
+
 Private Go module prefixes and Git SSH rewrites are configured process-locally
 before both fresh preparation and the first resume validation. Reapplying this
 setup preserves caller settings and does not append duplicate canonical rules.

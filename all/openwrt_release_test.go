@@ -49,7 +49,7 @@ func TestRunPullsVersionsAndTagsOpenWrt(t *testing.T) {
 	edit := index("(cd $BUILD_HOME/openwrt &&\n    go_mod_edit_gvisor &&\n")
 	editTrap := index("\nerror_trap 'openwrt edit'\n")
 	tag := index("(cd $BUILD_HOME/openwrt &&\n    git_commit &&\n    git_tag)\nerror_trap 'openwrt push branch'\n")
-	releaseCommit := index("    git commit -m \"${EXTERNAL_WARP_VERSION}\" &&\n    git_push_with_rebase_retry &&\n    git_tag)\nerror_trap 'push branch'\n")
+	releaseCommit := index("    git commit -m \"${EXTERNAL_WARP_VERSION}\" &&\n    git_push_generated_paths --main-wins . &&\n    git_tag)\nerror_trap 'push branch'\n")
 	if !(reset < pull && pull < testLoop && testLoop < version && version < branch && branch < edit && edit < editTrap && editTrap < tag && tag < releaseCommit) {
 		t.Fatalf("openwrt order: reset=%d pull=%d test-loop=%d version=%d branch=%d edit=%d edit-trap=%d tag=%d release-commit=%d",
 			reset, pull, testLoop, version, branch, edit, editTrap, tag, releaseCommit)

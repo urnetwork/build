@@ -65,7 +65,7 @@ eval "$1"
 eval "$2"
 print -r -- push-region-continued
 `
-	command := exec.Command("zsh", "-c", harness, "connect-ip-update-test", componentFunctions(t, "error_trap")+pushRetryFunction(t), region)
+	command := exec.Command("zsh", "-c", harness, "connect-ip-update-test", releasePushFunctions(t), region)
 	command.Env = environmentWith(
 		"BUILD_HOME="+buildHome,
 		"CONNECT_IP_UPDATE=1",
@@ -130,16 +130,13 @@ func TestRunConnectIpUpdateRequiresEveryGeneratedTable(t *testing.T) {
 	}
 }
 
-// An overlapping generated update needs a person or a new generator run to
-// resolve it. Keep the rebase conflict and the fatal stage visible; never
-// replace the other writer's tables or continue into version branches.
-func TestRunConnectIpUpdateStopsOnRebaseConflict(t *testing.T) {
+// Someone pushes one of the same tables while the release runs. Main keeps their
+// table and gets the other two, the release goes on with the tables it was
+// tested with, and nothing half finished stays in the checkout that would stop
+// the next run's pull.
+func TestRunConnectIpUpdateKeepsMainsTableOnConflict(t *testing.T) {
 	buildHome, connectDir, remoteDir := connectIpUpdateFixture(t, connectGeneratedTables)
-	// Rebase requires a clean worktree after the generated commit. The fixture's
-	// unrelated hand-written edit is covered by the ordinary push test above.
-	if err := os.WriteFile(filepath.Join(connectDir, "ip_security.go"), []byte("before\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	checkedCommit := runGit(t, connectDir, "rev-parse", "HEAD")
 	concurrent := filepath.Join(t.TempDir(), "concurrent")
 	runGit(t, buildHome, "clone", "-b", "main", remoteDir, concurrent)
 	table := connectGeneratedTables[0]
@@ -147,14 +144,31 @@ func TestRunConnectIpUpdateStopsOnRebaseConflict(t *testing.T) {
 	runGit(t, concurrent, "push")
 
 	output, err := runConnectIpUpdatePush(t, buildHome)
-	if err == nil || strings.Contains(string(output), "push-region-continued") ||
-		!strings.Contains(string(output), "connect ip update push") || !strings.Contains(string(output), "CONFLICT") {
-		t.Fatalf("conflicting push did not fail at the generated push gate: %v\n%s", err, output)
+	if err != nil || !strings.Contains(string(output), "push-region-continued") {
+		t.Fatalf("a concurrent table stopped the release: %v\n%s", err, output)
 	}
-	if after := runGit(t, remoteDir, "rev-parse", "main"); after != concurrentCommit {
-		t.Fatalf("conflicting push changed remote main: %s -> %s", concurrentCommit, after)
+	if !strings.Contains(string(output), "note: `connect` main changed "+table) {
+		t.Fatalf("no message about the table that main keeps: %s", output)
 	}
-	if unmerged := runGit(t, connectDir, "diff", "--name-only", "--diff-filter=U"); unmerged != table {
-		t.Fatalf("conflict was not preserved for resolution: %q, want %q", unmerged, table)
+	runGit(t, remoteDir, "merge-base", "--is-ancestor", concurrentCommit, "main")
+	for _, name := range connectGeneratedTables {
+		want := "after"
+		if name == table {
+			want = "concurrent table"
+		}
+		if contents := runGit(t, remoteDir, "show", "main:"+name); contents != want {
+			t.Errorf("main's %s = %q, want %q", name, contents, want)
+		}
+		if contents := runGit(t, connectDir, "show", "HEAD:"+name); contents != "after" {
+			t.Errorf("the release's %s = %q, want the generated one", name, contents)
+		}
 	}
+	if parent := runGit(t, connectDir, "rev-parse", "HEAD^"); parent != checkedCommit {
+		t.Fatalf("generated commit on %s, want on the checked %s", parent, checkedCommit)
+	}
+	// the hand-written edit of the fixture is still there and still not committed
+	if status := runGit(t, connectDir, "status", "--porcelain"); status != "M ip_security.go" {
+		t.Fatalf("connect status after the push = %q, want only the hand-written change", status)
+	}
+	requireNextPullFastForwards(t, connectDir)
 }

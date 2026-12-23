@@ -807,30 +807,45 @@ git_main () {
     git diff --quiet && git diff --cached --quiet && git checkout $branch_name && git pull --recurse-submodules
 }
 
-# Generated commits can race an unrelated main push during a long release.
-# Integrate that one observed remote advance and retry once; a persistent push
-# or rebase failure remains fatal to the caller. Do not auto-resolve generated
-# conflicts or stash unrelated working-tree edits.
-git_push_with_rebase_retry () {
-    git push && return 0
-    local push_result=$?
-    # Once sealed, integrating any remote advance would change release inputs.
-    # Exact local commits can be retried after external connectivity returns.
-    if [[ -n "${RELEASE_STATE_VERSION:-}" ]]; then return "$push_result"; fi
-    git pull --rebase || return $?
-    git push
+# git_index_take_main <index> <commit> <path>...: in that index, each path is
+# what it is in the commit, or gone if the commit doesn't have it.
+git_index_take_main () {
+    local index="$1" commit="$2" kept_path entry
+    shift 2
+    for kept_path in "$@"; do
+        GIT_INDEX_FILE="$index" git update-index --force-remove -- "$kept_path" || return $?
+        entry=$(git --literal-pathspecs ls-tree "$commit" -- "$kept_path") || return $?
+        [[ -z "$entry" ]] || print -r -- "$entry" | GIT_INDEX_FILE="$index" git update-index --index-info || return $?
+    done
 }
 
-# Publish one generated config commit without incorporating remote changes into
-# the sealed checkout. A temporary index combines disjoint paths on the remote;
-# the two-parent commit retains both histories. Fail on concurrent changes to
-# generated paths and never rewrite main or retry more than once.
+# Push one generated commit to main without taking remote changes into this
+# checkout, which stays on the exact commit the run checked. When main has moved,
+# a temporary index combines the two and a merge commit goes to main; both
+# histories stay and main is never rewritten.
+#
+# Without an option the paths must reach main as generated (config's databases,
+# lists and template ids): the checkout must be clean, a remote change to the same
+# paths fails, and the push is retried once.
+#
+# With --main-wins a remote change to the same path stays on main, and only this
+# release uses the generated one. For what the next run generates again (connect's
+# tables, the apps' strings) or what is a pin of this release (the build
+# repository's own commits). So a push to main while a release runs neither stops
+# it nor gets into it. Other work in the checkout is left alone. When main moves
+# again before the merge is pushed, a new one is made, up to five.
 git_push_generated_paths () (
     local generated_head generated_base remote_head integration_tree integration_head
-    local temporary_index_dir='' generated_path
-    local -a excluded_paths
+    local temporary_index_dir='' temporary_index generated_path message
+    local main_wins='' retries=1 push_result=1
+    local -a excluded_paths kept_paths
+    if [[ "${1:-}" = --main-wins ]]; then
+        main_wins=yes
+        retries=5
+        shift
+    fi
     [[ $# -gt 0 && "$(git symbolic-ref --short HEAD)" = main ]] || return 1
-    [[ -z "$(git status --porcelain)" ]] || return 1
+    [[ -n "$main_wins" || -z "$(git status --porcelain)" ]] || return 1
     generated_head=$(git rev-parse HEAD) || return $?
     generated_base=$(git rev-parse HEAD^) || return $?
     [[ "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2 ]] || return 1
@@ -838,28 +853,54 @@ git_push_generated_paths () (
     for generated_path in "$@"; do excluded_paths+=(":(exclude)$generated_path"); done
     git diff --quiet "$generated_base" "$generated_head" -- . "${excluded_paths[@]}" || return 1
     if git push origin HEAD:refs/heads/main; then return 0; fi
-    git fetch origin main || return $?
-    remote_head=$(git rev-parse FETCH_HEAD) || return $?
-    # A lost successful response is safe to acknowledge without another push.
-    if git merge-base --is-ancestor "$generated_head" "$remote_head"; then
-        git diff --quiet "$generated_head" "$remote_head" -- "$@"
-        return $?
-    fi
-    git merge-base --is-ancestor "$generated_base" "$remote_head" || return 1
-    if ! git diff --quiet "$generated_base" "$remote_head" -- "$@"; then
-        print -u2 -- 'Generated config paths changed remotely; publication requires manual reconciliation'
-        return 1
-    fi
     temporary_index_dir=$(mktemp -d "${TMPDIR:-/tmp}/release-config-index.XXXXXXXX") || return $?
     trap 'rm -rf -- "$temporary_index_dir"' EXIT
-    # read-tree's default trivial merge leaves one-sided deletions unmerged,
-    # even when the other tree equals the base. Resolve those unchanged-side
-    # deletions; competing generated paths were rejected above.
-    GIT_INDEX_FILE="$temporary_index_dir/index" git read-tree -m --aggressive "$generated_base" "$remote_head" "$generated_head" || return $?
-    integration_tree=$(GIT_INDEX_FILE="$temporary_index_dir/index" git write-tree) || return $?
-    integration_head=$(git commit-tree "$integration_tree" -p "$remote_head" -p "$generated_head" \
-        -m 'Merge generated release config with concurrent updates') || return $?
-    git push origin "${integration_head}:refs/heads/main"
+    temporary_index="$temporary_index_dir/index"
+    while (( retries-- > 0 )); do
+        git fetch --no-tags --no-recurse-submodules origin main || return $?
+        remote_head=$(git rev-parse FETCH_HEAD) || return $?
+        # A lost successful response is safe to acknowledge without another push.
+        if git merge-base --is-ancestor "$generated_head" "$remote_head"; then
+            [[ -n "$main_wins" ]] || git diff --quiet "$generated_head" "$remote_head" -- "$@"
+            return $?
+        fi
+        if [[ -n "$main_wins" ]]; then
+            # an earlier run can have left a commit here that main never got
+            generated_base=$(git merge-base "$generated_head" "$remote_head") || return $?
+            message="Merge \"$(git log -1 --format=%s "$generated_head")\" beside newer commits on main"
+        else
+            git merge-base --is-ancestor "$generated_base" "$remote_head" || return 1
+            if ! git diff --quiet "$generated_base" "$remote_head" -- "$@"; then
+                print -u2 -- 'Generated config paths changed remotely; publication requires manual reconciliation'
+                return 1
+            fi
+            message='Merge generated release config with concurrent updates'
+        fi
+        # read-tree's default trivial merge leaves one-sided deletions unmerged,
+        # even when the other tree equals the base. Resolve those unchanged-side
+        # deletions; competing generated paths were rejected above or stay as
+        # main has them.
+        rm -f -- "$temporary_index"
+        GIT_INDEX_FILE="$temporary_index" git read-tree -m --aggressive "$generated_base" "$remote_head" "$generated_head" || return $?
+        if [[ -n "$main_wins" ]]; then
+            kept_paths=(${(0)"$(GIT_INDEX_FILE="$temporary_index" git diff --name-only --diff-filter=U -z --cached)"})
+            if (( ${#kept_paths} > 0 )); then
+                git_index_take_main "$temporary_index" "$remote_head" "${kept_paths[@]}" || return $?
+            fi
+        fi
+        integration_tree=$(GIT_INDEX_FILE="$temporary_index" git write-tree) || return $?
+        integration_head=$(git commit-tree "$integration_tree" -p "$remote_head" -p "$generated_head" \
+            -m "$message") || return $?
+        if git push origin "${integration_head}:refs/heads/main"; then
+            if (( ${#kept_paths} > 0 )); then
+                builder_message "note: \`${PWD:t}\` main changed ${(j:, :)kept_paths} while this release ran. Main keeps that, the release uses its own."
+            fi
+            return 0
+        else
+            push_result=$?
+        fi
+    done
+    return $push_result
 )
 
 # A pull that drops a submodule cannot remove its checkout (git will not rmdir
@@ -1604,7 +1645,7 @@ if [ "$CONNECT_IP_UPDATE" ]; then
         git add ip_security_cfaa_block.go ip_security_messaging_meta.go ip_blocker_block.go &&
         if ! git diff --cached --quiet; then
             git commit -m "${EXTERNAL_WARP_VERSION} ip security and blocker update" &&
-            git_push_with_rebase_retry
+            git_push_generated_paths --main-wins ip_security_cfaa_block.go ip_security_messaging_meta.go ip_blocker_block.go
         fi)
     error_trap 'connect ip update push'
 fi
@@ -1693,28 +1734,28 @@ error_trap 'ur.io content and page dates update push'
     git add 'app/app/src/main/res/values*/strings.xml' $(git ls-files --others --modified --exclude-standard -- app/app/src/main/res/xml/locales_config.xml) &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins 'app/app/src/main/res/values*/strings.xml' app/app/src/main/res/xml/locales_config.xml
     fi)
 error_trap 'android localizations push'
 (cd $BUILD_HOME/apple &&
     git add app/network/Shared/Resources/Localizable.xcstrings $(git ls-files --others --modified --exclude-standard -- 'app/network/Shared/Resources/*.lproj/AppShortcuts.strings') &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins app/network/Shared/Resources/Localizable.xcstrings 'app/network/Shared/Resources/*.lproj/AppShortcuts.strings'
     fi)
 error_trap 'apple localizations push'
 (cd $BUILD_HOME/windows &&
     git add app/src/App/Strings &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins app/src/App/Strings
     fi)
 error_trap 'windows localizations push'
 (cd $BUILD_HOME/linux &&
     git add app/po &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins app/po
     fi)
 error_trap 'linux localizations push'
 
@@ -2753,7 +2794,7 @@ error_trap 'extension push branch'
 (cd $BUILD_HOME &&
     git add . &&
     git commit -m "${EXTERNAL_WARP_VERSION}" &&
-    git_push_with_rebase_retry &&
+    git_push_generated_paths --main-wins . &&
     git_tag)
 error_trap 'push branch'
 # version code variants for the github flavor
@@ -4027,7 +4068,7 @@ error_trap 'android ungoogle push branch'
 (cd $BUILD_HOME &&
     git add . &&
     git commit -m "$HOST build ungoogle" &&
-    git_push_with_rebase_retry)
+    git_push_generated_paths --main-wins android)
 error_trap 'push ungoogle branch'
 (cd $BUILD_HOME && 
     git tag -a v${EXTERNAL_WARP_VERSION}-ungoogle -m "${EXTERNAL_WARP_VERSION}-ungoogle" && 
@@ -4106,7 +4147,7 @@ if [ "$ANDROID_RELEASE_COMMIT" ]; then
         git add android &&
         (git diff --cached --quiet ||
             (git commit -m "${EXTERNAL_WARP_VERSION} restore android pin" &&
-                git_push_with_rebase_retry)))
+                git_push_generated_paths --main-wins android)))
     error_trap 'restore android pin'
     release_transition fdroid-restore
     builder_message "android pin restored to \`${ANDROID_RELEASE_COMMIT}\` (the \`${EXTERNAL_WARP_VERSION}\` release commit); the degoogled tree stays on the \`v${EXTERNAL_WARP_VERSION}-ungoogle\` tag"
