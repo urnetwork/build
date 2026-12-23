@@ -18,6 +18,7 @@
                 "GO-2026-7051"
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044",
                 "GO-2026-7051"
               ],
@@ -28,6 +29,7 @@
                 "GO-2026-7052"
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047",
                 "GO-2026-7052"
               ],
@@ -190,6 +192,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044"
               ],
               "credits": [
@@ -203,7 +206,7 @@
               },
               "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
               "id": "GO-2026-7051",
-              "modified": "2026-12-19T07:12:41.235282941Z",
+              "modified": "2026-12-21T06:40:54.146002910Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -418,6 +421,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047"
               ],
               "credits": [
@@ -431,7 +435,7 @@
               },
               "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
               "id": "GO-2026-7052",
-              "modified": "2026-12-10T22:00:10.303806871Z",
+              "modified": "2026-12-21T06:40:43.651981790Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {

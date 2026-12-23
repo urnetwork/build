@@ -18,6 +18,7 @@
                 "GO-2026-7051"
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044",
                 "GO-2026-7051"
               ],
@@ -28,6 +29,7 @@
                 "GO-2026-7052"
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047",
                 "GO-2026-7052"
               ],
@@ -190,6 +192,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044"
               ],
               "credits": [
@@ -203,7 +206,7 @@
               },
               "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
               "id": "GO-2026-7051",
-              "modified": "2026-12-19T07:12:41.235282941Z",
+              "modified": "2026-12-21T06:40:54.146002910Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -418,6 +421,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047"
               ],
               "credits": [
@@ -431,7 +435,7 @@
               },
               "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
               "id": "GO-2026-7052",
-              "modified": "2026-12-10T22:00:10.303806871Z",
+              "modified": "2026-12-21T06:40:43.651981790Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -484,6 +488,7 @@
                 "GO-2026-7051"
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044",
                 "GO-2026-7051"
               ],
@@ -494,6 +499,7 @@
                 "GO-2026-7052"
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047",
                 "GO-2026-7052"
               ],
@@ -656,6 +662,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044"
               ],
               "credits": [
@@ -669,7 +676,7 @@
               },
               "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
               "id": "GO-2026-7051",
-              "modified": "2026-12-19T07:12:41.235282941Z",
+              "modified": "2026-12-21T06:40:54.146002910Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -884,6 +891,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047"
               ],
               "credits": [
@@ -897,7 +905,7 @@
               },
               "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
               "id": "GO-2026-7052",
-              "modified": "2026-12-10T22:00:10.303806871Z",
+              "modified": "2026-12-21T06:40:43.651981790Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -950,6 +958,7 @@
                 "GO-2026-7051"
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044",
                 "GO-2026-7051"
               ],
@@ -960,6 +969,7 @@
                 "GO-2026-7052"
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047",
                 "GO-2026-7052"
               ],
@@ -1122,6 +1132,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044"
               ],
               "credits": [
@@ -1135,7 +1146,7 @@
               },
               "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
               "id": "GO-2026-7051",
-              "modified": "2026-12-19T07:12:41.235282941Z",
+              "modified": "2026-12-21T06:40:54.146002910Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -1350,6 +1361,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047"
               ],
               "credits": [
@@ -1363,7 +1375,7 @@
               },
               "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
               "id": "GO-2026-7052",
-              "modified": "2026-12-10T22:00:10.303806871Z",
+              "modified": "2026-12-21T06:40:43.651981790Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -1416,6 +1428,7 @@
                 "GO-2026-7051"
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044",
                 "GO-2026-7051"
               ],
@@ -1426,6 +1439,7 @@
                 "GO-2026-7052"
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047",
                 "GO-2026-7052"
               ],
@@ -1588,6 +1602,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044"
               ],
               "credits": [
@@ -1601,7 +1616,7 @@
               },
               "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
               "id": "GO-2026-7051",
-              "modified": "2026-12-19T07:12:41.235282941Z",
+              "modified": "2026-12-21T06:40:54.146002910Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -1816,6 +1831,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047"
               ],
               "credits": [
@@ -1829,7 +1845,7 @@
               },
               "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
               "id": "GO-2026-7052",
-              "modified": "2026-12-10T22:00:10.303806871Z",
+              "modified": "2026-12-21T06:40:43.651981790Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -1859,6 +1875,177 @@
               ],
               "schema_version": "1.9.3",
               "summary": "Excessive CPU usage in ReverseProxy when forwarding many trailers in net/http/httputil"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": {
+        "path": "/Users/builder/urnetwork/build/sdk/js/lag-cli/package-lock.json",
+        "type": "lockfile"
+      },
+      "packages": [
+        {
+          "package": {
+            "name": "hono",
+            "version": "4.13.23",
+            "ecosystem": "npm"
+          },
+          "groups": [
+            {
+              "ids": [
+                "GHSA-fchq-xxfc-3c5m"
+              ],
+              "aliases": [
+                "CVE-2026-154431",
+                "GHSA-fchq-xxfc-3c5m"
+              ],
+              "max_severity": "3.7"
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "affected": [
+                {
+                  "database_specific": {
+                    "last_known_affected_version_range": "\u003c= 1.0.2",
+                    "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-fchq-xxfc-3c5m/GHSA-fchq-xxfc-3c5m.json"
+                  },
+                  "package": {
+                    "ecosystem": "npm",
+                    "name": "@hono/aws-lambda",
+                    "purl": "pkg:npm/%40hono/aws-lambda"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "1.0.3"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                },
+                {
+                  "database_specific": {
+                    "last_known_affected_version_range": "\u003c= 1.0.2",
+                    "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-fchq-xxfc-3c5m/GHSA-fchq-xxfc-3c5m.json"
+                  },
+                  "package": {
+                    "ecosystem": "npm",
+                    "name": "@hono/lambda-edge",
+                    "purl": "pkg:npm/%40hono/lambda-edge"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "1.0.3"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                },
+                {
+                  "database_specific": {
+                    "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-fchq-xxfc-3c5m/GHSA-fchq-xxfc-3c5m.json"
+                  },
+                  "package": {
+                    "ecosystem": "npm",
+                    "name": "hono",
+                    "purl": "pkg:npm/hono"
+                  },
+                  "ranges": [
+                    {
+                      "events": [
+                        {
+                          "introduced": "0"
+                        },
+                        {
+                          "fixed": "4.13.26"
+                        }
+                      ],
+                      "type": "SEMVER"
+                    }
+                  ]
+                }
+              ],
+              "aliases": [
+                "CVE-2026-154431"
+              ],
+              "database_specific": {
+                "cwe_ids": [
+                  "CWE-1286",
+                  "CWE-20"
+                ],
+                "github_reviewed": true,
+                "github_reviewed_at": "2026-12-22T18:47:27Z",
+                "nvd_published_at": null,
+                "severity": "LOW"
+              },
+              "details": "### Summary\n\nThe AWS Lambda adapter joined the `Host` header and the path as text to build the request URL, and did not check the `Host` value. A value such as `x/admin#` changed the path that Hono routes on.\n\n### Details\n\nWhen the event has no `requestContext.domainName`, the adapter takes the host from the `Host` header. Events from an Application Load Balancer are like this. With `Host: x/admin#`, a request to `/public` got the URL `https://x/admin#/public` and was handled as `/admin`.\n\nThe adapters now answer `400` for such a host. The Lambda@Edge adapter had the same code and gets the same fix. Applications behind API Gateway are not affected.\n\nFor Hono v4, the fix is in `hono` 4.13.26. `@hono/aws-lambda` and `@hono/lambda-edge` also work with Hono v4.13.9 or later.\n\n### Impact\n\nA client may make Hono route a request with a different path from the one in the request line. This matters when a component in front of the application, such as a path rule of the load balancer, restricts access by path. Middleware inside Hono runs for the changed path, so routes protected by it stay protected.",
+              "id": "GHSA-fchq-xxfc-3c5m",
+              "modified": "2026-12-22T19:01:00.315424240Z",
+              "published": "2026-12-22T18:47:27Z",
+              "references": [
+                {
+                  "type": "WEB",
+                  "url": "https://github.com/honojs/hono/security/advisories/GHSA-fchq-xxfc-3c5m"
+                },
+                {
+                  "type": "ADVISORY",
+                  "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-154431"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://github.com/honojs/hono/commit/1639ded0ea69a47cf157c768c6f179c479e69015"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://github.com/honojs/hono/commit/dac2420fa00e7fdc586e739b9e31ad7ad0267896"
+                },
+                {
+                  "type": "PACKAGE",
+                  "url": "https://github.com/honojs/hono"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://github.com/honojs/hono/blob/44b51ce9995b297365f7808f5c3bf47d52973ecb/src/adapter/aws-lambda/handler.ts#L347-L352"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://github.com/honojs/hono/releases/tag/%40hono/aws-lambda%401.0.3"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://github.com/honojs/hono/releases/tag/%40hono/lambda-edge%401.0.3"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://github.com/honojs/hono/releases/tag/v4.13.26"
+                },
+                {
+                  "type": "WEB",
+                  "url": "https://www.vulncheck.com/advisories/hono-before-4.13.26-aws-lambda-adapter-path-confusion-via-host-header"
+                }
+              ],
+              "schema_version": "1.9.3",
+              "severity": [
+                {
+                  "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                  "type": "CVSS_V3"
+                }
+              ],
+              "summary": "Hono: AWS Lambda adapters put the `Host` header into the request URL without a check, leading to path confusion behind an Application Load Balancer"
             }
           ]
         }
