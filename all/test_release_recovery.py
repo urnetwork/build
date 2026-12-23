@@ -492,18 +492,19 @@ refresh_crypto_sanctions() {
         with self.assertRaisesRegex(publication.state.Refusal, "output changed or is missing"):
             publication.state.candidate_gate_snapshot(self.workspace, VERSION, SIDECAR)
 
-    def test_a_receipt_written_before_ww_dev_was_listed_still_seals_and_resumes(self):
-        directory, ww = self.candidate_receipts("preview.ur.io", "lag.dev")
+    def test_a_release_sealed_without_ww_dev_still_resumes(self):
+        # A resume reads the sealed manifest, never the receipt again.
+        directory, _ = self.candidate_receipts("preview.ur.io", "lag.dev")
         path = directory / "manifest.json"
-        path.unlink()
-        with mock.patch.object(state, "candidate_gate_snapshot", publication.state.candidate_gate_snapshot):
-            with mock.patch.dict(self.sources, SIDECAR):
-                self.assertEqual(self.invoke("seal", self.evidence), 0)
-                self.assertEqual(len(self.manifest()["candidate_gates"]["mmm"]["outputs"]), 2)
-                self.assertEqual(self.invoke("validate"), 0)
+        value = json.loads(path.read_text())
+        value["candidate_gates"] = {"mmm": {"outputs": state.retained_outputs(
+            directory, "candidate-mmm", [str(self.workspace / "mmm/mmm/build" / site) for site in ("preview.ur.io", "lag.dev")])}}
+        state.atomic_json(path, value)
+        self.assertEqual(self.invoke("validate"), 0)
+        self.assertEqual(len(self.manifest()["candidate_gates"]["mmm"]["outputs"]), 2)
 
-    def test_no_other_shortened_or_reordered_candidate_receipt_is_accepted(self):
-        for sites in (("preview.ur.io",), ("preview.ur.io", "ww.dev"), ("lag.dev", "ww.dev"),
+    def test_no_shortened_or_reordered_candidate_receipt_is_accepted(self):
+        for sites in (("preview.ur.io",), ("preview.ur.io", "lag.dev"), ("preview.ur.io", "ww.dev"), ("lag.dev", "ww.dev"),
                       ("lag.dev", "preview.ur.io"), ("preview.ur.io", "ww.dev", "lag.dev")):
             with self.subTest(sites=sites):
                 self.candidate_receipts(*sites)

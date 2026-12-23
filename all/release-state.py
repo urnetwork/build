@@ -512,7 +512,6 @@ CANDIDATE_SITES = {
     "web": ("build/web/web/build/preview.ur.xyz",),
     "mmm": ("mmm/mmm/build/preview.ur.io", "mmm/mmm/build/lag.dev", "mmm/mmm/build/ww.dev"),
 }
-LATER_CANDIDATE_SITE = "mmm/mmm/build/ww.dev"
 
 
 def candidate_gate_snapshot(workspace, version, sources):
@@ -533,13 +532,7 @@ def candidate_gate_snapshot(workspace, version, sources):
             sidecar_source not in sources or checked_sources.get(sidecar_source) != sources[sidecar_source]
         ):
             raise Refusal("Sidecar source is missing or changed after the MMM candidate gate")
-        checked = [item["path"] for item in receipt.get("outputs", [])]
-        if name == "mmm" and checked == [path for path in paths if path != str(root / LATER_CANDIDATE_SITE)]:
-            # A run takes in commits pushed to main meanwhile, so a receipt
-            # from before this site was listed can reach the seal here. Its
-            # gate checked the site all the same; keep what the receipt names.
-            paths = checked
-        if checked != paths:
+        if [item["path"] for item in receipt.get("outputs", [])] != paths:
             raise Refusal("candidate-gate outputs differ from the canonical site contract")
         verify_outputs(receipt)
         result[name] = {"outputs": retained_outputs(directory, "candidate-" + name, paths),
