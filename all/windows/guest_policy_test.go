@@ -53,6 +53,7 @@ func TestGuestPolicyStopsAndVerifiesUpdateServices(t *testing.T) {
 		"start= disabled",
 		"WaitForStatus(",
 		"ServiceControllerStatus]::Stopped",
+		"$stopExitCode -in 1052, 1061",
 		`CurrentControlSet\Services\$Name`,
 		"expected 4 (Disabled)",
 		"DoNotConnectToWindowsUpdateInternetLocations",
