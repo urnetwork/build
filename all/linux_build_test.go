@@ -116,6 +116,8 @@ func runLinuxBuildFixture(t *testing.T, roles string, overrides ...string) linux
 		"ROLES=" + roles,
 		"UR_REQUIRE_RPM=",
 		"UR_REQUIRE_ARCH_PKG=",
+		"UR_BIN_DIR=",
+		"UR_REQUIRE_UR=",
 		"FAKE_DOCKER_LOG=" + dockerLog,
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
@@ -161,6 +163,36 @@ func TestLinuxBuildForwardsRequireKnobsToTheDaemonContainer(t *testing.T) {
 		if !slices.Contains(run.containerLogLines, knob) {
 			t.Errorf("the daemon container did not get %s; it got %v", knob, run.containerLogLines)
 		}
+	}
+}
+
+// The daemon packages carry the app's own ur (sidecar DESIGN.md 18.4), so its folder and the release's demand for it reach
+// the daemon container, and the GUI's gets neither: an AppImage is the person's to change, and ur approves for them.
+func TestLinuxBuildGivesUrToTheDaemonContainerAlone(t *testing.T) {
+	urBinDir := t.TempDir()
+	writeUr := func(name string) {
+		path := filepath.Join(urBinDir, "linux", "arm64", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("binary\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeUr("ur")
+	run := runLinuxBuildFixture(t, "daemon", "UR_BIN_DIR="+urBinDir, "UR_REQUIRE_UR=true")
+	if run.exitCode == 0 || !strings.Contains(run.output, "linux/arm64/ur-engine is missing") || len(run.containerLogLines) != 0 {
+		t.Fatalf("a build without ur-engine: exit %d, containers %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
+	}
+
+	writeUr("ur-engine")
+	run = runLinuxBuildFixture(t, "daemon", "UR_BIN_DIR="+urBinDir, "UR_REQUIRE_UR=true")
+	if run.exitCode != 0 || !slices.Contains(run.containerLogLines, "UR_BIN_DIR=/ur") || !slices.Contains(run.containerLogLines, "UR_REQUIRE_UR=true") {
+		t.Fatalf("the daemon container: exit %d, got %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
+	}
+	run = runLinuxBuildFixture(t, "gui", "UR_BIN_DIR="+urBinDir, "UR_REQUIRE_UR=true")
+	if run.exitCode != 0 || slices.Contains(run.containerLogLines, "UR_BIN_DIR=/ur") {
+		t.Fatalf("the gui container: exit %d, got %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
 	}
 }
 

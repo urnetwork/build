@@ -32,6 +32,16 @@
 #   UR_REQUIRE_RPM         forwarded: make a missing/failed .rpm fatal
 #                          (default false — warn and carry on)
 #   UR_REQUIRE_ARCH_PKG    forwarded: the same for the Arch .pkg.tar.zst
+#   UR_BIN_DIR             a built ur and ur-engine for the daemon packages, at
+#                          <dir>/linux/<arch>/{ur,ur-engine}. Default: built
+#                          here from $BUILD_HOME/sidecar/cli, as build-ur.sh
+#                          builds the separate ur's, at the same version: the
+#                          app attaches to a daemon of its own release alone.
+#                          With UR_SKIP_SDK_BUILD=1, which promises no Go,
+#                          nothing is built and the packages carry none.
+#   UR_REQUIRE_UR          1 or true: a daemon package without the app's ur is
+#                          an error (default false — warn and carry on;
+#                          run.sh sets it)
 #   UR_SKIP_SDK_BUILD      1 = the cgo SDK output is ALREADY in
 #                          sdk/cgo/build/ (linux/<arch>/libURnetworkSdk.so +
 #                          URnetworkSdkLinux.zip); do not rebuild it. Default
@@ -237,6 +247,32 @@ if [ ! -s "$SDK_ZIP" ]; then
   echo "ERROR: $SDK_ZIP is missing or empty — the sdk zip step did not run" >&2
   exit 1
 fi
+
+# The app's own ur (sidecar/DESIGN.md 18.4), which the daemon packages put beside
+# urnetworkd (linux/packaging/lib/common.sh stage_ur): sidecar/cli's own release
+# recipe, for the arches of this build. CGO_ENABLED=0, so the glibc floor does
+# not concern it. Into a scratch directory: this script never writes a source tree.
+case "${UR_REQUIRE_UR:-false}" in 1|true) UR_REQUIRE_UR=true ;; *) UR_REQUIRE_UR=false ;; esac
+export UR_REQUIRE_UR
+case " ${ROLES:-daemon gui} " in
+  *" daemon "*)
+    if [ -z "${UR_BIN_DIR:-}" ] && [ "${UR_SKIP_SDK_BUILD:-0}" != 1 ]; then
+      ur_work="$(mktemp -d)"
+      trap 'rm -rf "$ur_work"' EXIT
+      ur_targets=''
+      for a in ${ARCHES:-amd64 arm64}; do ur_targets="$ur_targets linux/$a"; done
+      echo ">>> building the app's ur ($WARP_VERSION) for$ur_targets"
+      make -C "$BUILD_HOME/sidecar/cli" build TARGETS="$ur_targets" OUT="$ur_work"
+      make -C "$BUILD_HOME/sidecar/cli" engine ENGINE_TARGETS="$ur_targets" OUT="$ur_work"
+      UR_BIN_DIR="$ur_work"
+    fi
+    if [ -z "${UR_BIN_DIR:-}" ] && [ "$UR_REQUIRE_UR" = true ]; then
+      echo "ERROR: UR_REQUIRE_UR=true and no UR_BIN_DIR: the daemon packages would have no ur" >&2
+      exit 1
+    fi
+    ;;
+esac
+export UR_BIN_DIR="${UR_BIN_DIR:-}"
 
 # Deb + install tarball + rpm + Arch package + AppImage — built per arch in the
 # Ubuntu containers (meson build + the linux repo's packaging scripts); arm64

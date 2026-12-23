@@ -99,6 +99,28 @@ exclude_check() {
   fi
 }
 
+# ur_check <label> <cmd...> — check the app's own ur, or say why not when this
+# build was given none (build-arch.sh's UR_BIN_DIR)
+ur_check() {
+  local label="$1"; shift
+  if [ -n "${UR_BIN_DIR:-}" ]; then
+    check "${label}" "$@"
+  else
+    skip "${label}" "this build was given no ur (UR_BIN_DIR)"
+  fi
+}
+
+# app_ur_answers — the installed ur runs, and tells the app that no daemon runs
+# without starting one: the app's own question, on a home of its own.
+app_ur_answers() {
+  local version out
+  version="$(/usr/lib/urnetwork/ur --version)" || return 1
+  mkdir -p "${WORK}/ur-home" "${WORK}/ur-run" && chmod 0700 "${WORK}/ur-run"
+  out="$(env -i HOME="${WORK}/ur-home" XDG_RUNTIME_DIR="${WORK}/ur-run" PATH=/usr/bin:/bin \
+    /usr/lib/urnetwork/ur app-daemon look --app-version="${version#ur }")" || return 1
+  case "${out}" in *'"result":"none"'*) return 0 ;; *) return 1 ;; esac
+}
+
 # exclude_launcher_runs — the installed launcher executes and prints its usage.
 # --help returns before it looks at cgroups or systemd, so this runs anywhere.
 exclude_launcher_runs() {
@@ -384,6 +406,9 @@ else
 
   check "installed: /usr/lib/urnetwork/urnetworkd"          test -x /usr/lib/urnetwork/urnetworkd
   check "installed: /usr/lib/urnetwork/libURnetworkSdk.so"  test -f /usr/lib/urnetwork/libURnetworkSdk.so
+  ur_check "installed: /usr/lib/urnetwork/ur (the app's own)"  test -x /usr/lib/urnetwork/ur
+  ur_check "installed: /usr/lib/urnetwork/ur-engine"        test -x /usr/lib/urnetwork/ur-engine
+  ur_check "the installed ur answers the app"               app_ur_answers
   check "installed: /usr/bin/urnetwork (launcher)"          test -x /usr/bin/urnetwork
   exclude_check "installed: ${EXCLUDE_LAUNCHER} (split tunnel launcher)" test -x "${EXCLUDE_LAUNCHER}"
   exclude_check "split tunnel launcher runs (--help prints its usage)"   exclude_launcher_runs
@@ -430,6 +455,7 @@ else
     tail -20 "${WORK}/dpkg-P.log" | sed 's/^/       /' >&2
   fi
   check "purge removed /usr/lib/urnetwork/urnetworkd"  test ! -e /usr/lib/urnetwork/urnetworkd
+  ur_check "purge removed /usr/lib/urnetwork/ur"       test ! -e /usr/lib/urnetwork/ur
   check "purge removed /usr/bin/urnetwork"             test ! -e /usr/bin/urnetwork
   exclude_check "purge removed ${EXCLUDE_LAUNCHER}"    test ! -e "${EXCLUDE_LAUNCHER}"
 fi
@@ -485,6 +511,7 @@ else
     fail "rpm arch tag is ${RPM_ARCH} (got '${rpm_pkg_arch:-unreadable}') — an rpm from the other arch's leg?"
   fi
 
+  ur_check "rpm ships /usr/lib/urnetwork/ur, executable" rpm_ships_executable "${RPM}" /usr/lib/urnetwork/ur
   exclude_check "rpm ships ${EXCLUDE_LAUNCHER}, executable" rpm_ships_executable "${RPM}" "${EXCLUDE_LAUNCHER}"
 fi
 
@@ -521,6 +548,8 @@ else
     fail "Arch package arch tag is ${PKG_ARCH} (got '${pkg_tag_arch:-unreadable}') — a package from the other arch's leg?"
   fi
 
+  ur_check "Arch package ships /usr/lib/urnetwork/ur, executable" \
+    arch_pkg_ships_executable "${ARCH_PKG}" usr/lib/urnetwork/ur
   exclude_check "Arch package ships ${EXCLUDE_LAUNCHER}, executable" \
     arch_pkg_ships_executable "${ARCH_PKG}" "${EXCLUDE_LAUNCHER#/}"
 fi
@@ -575,6 +604,8 @@ else
     tail -25 "${WORK}/install.log" | sed 's/^/       /' >&2
   fi
   check "install.sh placed the daemon"   test -x /usr/lib/urnetwork/urnetworkd
+  ur_check "install.sh placed the app's ur" test -x /usr/lib/urnetwork/ur
+  ur_check "the ur install.sh placed answers the app" app_ur_answers
   check "install.sh placed the launcher" test -x /usr/bin/urnetwork
   exclude_check "install.sh placed the split tunnel launcher" test -x "${EXCLUDE_LAUNCHER}"
   check "install.sh wrote the tarball manifest" test -s /usr/lib/urnetwork/.install-manifest
@@ -638,6 +669,7 @@ else
     tail -25 "${WORK}/uninstall.log" | sed 's/^/       /' >&2
   fi
   check "purge removed the daemon"   test ! -e /usr/lib/urnetwork/urnetworkd
+  ur_check "purge removed the app's ur" test ! -e /usr/lib/urnetwork/ur
   check "purge removed the launcher" test ! -e /usr/bin/urnetwork
   exclude_check "purge removed the split tunnel launcher" test ! -e "${EXCLUDE_LAUNCHER}"
 fi
