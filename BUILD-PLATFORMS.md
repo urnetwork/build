@@ -275,14 +275,14 @@ binary in which every function stops the program. From the workspace folder, abo
 3 minutes:
 
 ```bash
-export DEVELOPER_DIR=$CFFIXED_USER_HOME/.config/xtool/components/xcode/Xcode.app/Contents/Developer
+xcode=$CFFIXED_USER_HOME/.config/xtool/components/xcode/Xcode.app/Contents/Developer
 fw=/tmp/xtool-sdk; mkdir -p $fw
 (cd sdk/build && go build -o $fw/gobind golang.org/x/mobile/cmd/gobind
  export GOOS=ios GOARCH=arm64 CGO_ENABLED=0
  $fw/gobind -lang=objc -outdir=$fw/app -tags=ios,sdk_mobile_bind github.com/urnetwork/sdk
  $fw/gobind -lang=objc -outdir=$fw/ext -tags=ios,sdk_mobile_bind,ios_extension github.com/urnetwork/sdk github.com/urnetwork/sdk/hotspot)
-build/all/stub-apple-sdk.py $fw/app/src/gobind URnetworkSdk $fw
-build/all/stub-apple-sdk.py $fw/ext/src/gobind URnetworkExtensionSdk $fw
+DEVELOPER_DIR=$xcode build/all/stub-apple-sdk.py $fw/app/src/gobind URnetworkSdk $fw
+DEVELOPER_DIR=$xcode build/all/stub-apple-sdk.py $fw/ext/src/gobind URnetworkExtensionSdk $fw
 ```
 
 Released frameworks do not do: `URnetworkSdk-<version>.xcframework.zip` has the API
@@ -291,7 +291,8 @@ of that release only, and the extension framework is not published.
 ### Build
 
 The app has parts xtool cannot take, so build from a copy. `stage-xtool.py`
-makes the copy, changes only that, and prints each change:
+makes the copy, changes only that, and prints each change. `DEVELOPER_DIR` must not
+be set here: xtool then ends with "Could not initialize build system".
 
 ```bash
 build/all/stage-xtool.py apple /tmp/xtool-ios ios $fw
