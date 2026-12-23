@@ -86,6 +86,21 @@ def project(app):
     path = os.path.join(app, "app.xcodeproj/project.pbxproj")
     with open(path) as f:
         text = f.read()
+    # a target that names its platforms but no SDK gets the builder's own: an Apple SDK on a Mac, Linux here
+    fixed = []
+
+    def sdk(m):
+        if "SDKROOT" in m[0] or "SUPPORTED_PLATFORMS" not in m[0]:
+            return m[0]
+        fixed.append(1)
+        return m[0].replace("SUPPORTED_PLATFORMS", "SDKROOT = auto;\n\t\t\t\tSUPPORTED_PLATFORMS", 1)
+
+    text = re.sub(r"(?ms)^\t\t\tbuildSettings = \{.*?^\t\t\t\};", sdk, text)
+    if fixed:
+        say(f"SDKROOT = auto added to {len(fixed)} configurations that name no SDK")
+    # macOS targets write .strings files as UTF-16 text; the copier on Linux can only write them the way iOS has them, binary
+    text, n = re.subn(r"(?m)^(\t+)buildSettings = \{$", r'\g<0>\n\1\tSTRINGS_FILE_OUTPUT_ENCODING = binary;\n\1\tCODE_SIGNING_ALLOWED = NO;', text)
+    say(f"in {n} configurations: .strings files written as binary (xtool cannot write text), and no signing, as in build.sh")
     kept = [l for l in text.split("\n") if "LaunchScreen.storyboard" not in l and "UILaunchStoryboardName" not in l]
     with open(path, "w") as f:
         f.write("\n".join(kept))
@@ -116,11 +131,11 @@ def frameworks(source, dest):
     os.makedirs(dest, exist_ok=True)
     for name in ("URnetworkSdk", "URnetworkExtensionSdk"):
         src, dst = f"{source}/{name}.xcframework", f"{dest}/{name}.xcframework"
-        shutil.rmtree(dst, ignore_errors=True)
         if os.path.isdir(src):
-            subprocess.run(["cp", "-al", src, dst], check=True)
+            subprocess.run(["rsync", "-a", "--delete", f"{src}/", f"{dst}/"], check=True)
             say(f"{name}.xcframework from {source}")
             continue
+        shutil.rmtree(dst, ignore_errors=True)
         # Swift files import the extension's framework by name, so give the project its headers; nothing can link against it
         base = f"{source}/URnetworkSdk.xcframework"
         with open(base + "/Info.plist", "rb") as f:
@@ -147,12 +162,15 @@ def main():
     if len(sys.argv) != 5 or sys.argv[3] not in ("ios", "macos"):
         sys.exit(__doc__)
     tree, stage, platform, source = sys.argv[1:5]
-    app = f"{stage}/apple/app"
-    os.makedirs(app, exist_ok=True)
-    subprocess.run(["rsync", "-a", "--delete", "--exclude", "/xtool", "--exclude", ".git", f"{tree}/app/", f"{app}/"], check=True)
-    images(app), strings(app), project(app)
+    # the changes are made beside the copy, which then takes only files whose content differs: an unchanged file keeps its
+    # time, so the next build compiles just what was edited
+    work, app = f"{stage}/next", f"{stage}/apple/app"
+    os.makedirs(work, exist_ok=True), os.makedirs(app, exist_ok=True)
+    subprocess.run(["rsync", "-a", "--delete", "--exclude", ".git", f"{tree}/app/", f"{work}/"], check=True)
+    images(work), strings(work), project(work)
     if platform == "macos":
-        mac_assets(app)
+        mac_assets(work)
+    subprocess.run(["rsync", "-rlpc", "--delete", "--exclude", "/xtool", f"{work}/", f"{app}/"], check=True)
     frameworks(source, f"{stage}/sdk/build/apple")
 
 

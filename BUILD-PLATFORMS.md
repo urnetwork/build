@@ -214,16 +214,16 @@ SRC_HOME=/Users/you/urnetwork \
   ungoogle gradle settings + `local.properties` (staging copies it AS-IS).
 - Output: APKs in `$BUILD_HOME/android/app/app/build/outputs/apk/github/release/`.
 
-## iOS and macOS on a Linux host — xtool (compile check, not proven yet)
+## iOS and macOS on a Linux host — xtool (compile check)
 
 [xtool](https://github.com/xtool-org/xtool) is an open source replacement for
 Xcode's build. Version 2 (beta) reads our `app.xcodeproj` as it is, synchronized
-folders and system extensions included. **No URnetwork app has been built with
-it yet.** Everything up to the compiler was run on 2026-12-22 with
-2.0.0-beta.5: it resolves the Swift packages, plans the `URnetwork` scheme for
-iOS and macOS and `URnetworkDirect` for macOS, and stops because there is no
-Xcode. What needs Xcode is marked **not run**. Released apps are built, signed
-and uploaded on a Mac by `run.sh`; this never replaces that.
+folders and system extensions included. On 2026-12-22, 2.0.0-beta.5 with Xcode
+27.1 compiled and linked the `URnetwork` scheme for iOS and for macOS, and
+`URnetworkDirect` for macOS, with 0 errors. The result is a **check of the code,
+not an app to run**: it is built from a changed copy, unsigned, and on an sdk
+without code. Released apps are built, signed and uploaded on a Mac by `run.sh`;
+this never replaces that.
 
 > ### Read the licence before you download Xcode.
 >
@@ -233,21 +233,21 @@ and uploaded on a Mac by `run.sh`; this never replaces that.
 > or control, and prohibits running any part of it on other hardware. Its opening
 > note also says use is "authorized only for execution on an Apple-branded product
 > **running macOS**". So a PC is out, and a Mac that runs Linux meets the hardware
-> terms but not that note. Whoever holds the Apple account decides.
+> terms but not that note. Whoever holds the Apple account decides. Keep the files
+> on that machine: out of git, images and shared storage.
 
 ### What you need
 
 - **Swift 6.4 for Linux** from [swift.org](https://www.swift.org/install/linux/)
-  (3.5 GB; run with 6.4.1).
+  (3.5 GB; run with 6.4.1), its `usr/bin` first in `PATH`.
 - **xtool 2.0.0-beta.5.** Version 1 builds SwiftPM packages only.
-- **`rsvg-convert`** (`librsvg2-bin`) for the SVG images.
+- **`rsvg-convert`** (`librsvg2-bin`) for the SVG images, and Go for the sdk.
 - **`Xcode_27.1.xip`** (27A9275), the version xtool's guide names: 2.0 GB, sha1
-  `d8b1d16397e6f2faab34bd48b19692a3f7797b9d` according to xcodereleases.com. Get it
-  signed in, from <https://developer.apple.com/download/all/?q=Xcode>. Our
-  releases are built with 27.3 (27C47). Allow 15 GB while it installs (an
-  estimate).
+  `d8b1d16397e6f2faab34bd48b19692a3f7797b9d`. Get it signed in, from
+  <https://developer.apple.com/download/all/?q=Xcode>. Our releases are built with
+  27.3 (27C47), so the Mac build has the last word.
 - An x86-64 host; xtool also ships for arm64, not tried here. AVX2 is not needed:
-  its linker, archiver and macro server start on a Xeon E5-2697 v2.
+  all of this ran on a Xeon E5-2697 v2.
 
 ### Setup
 
@@ -258,19 +258,35 @@ echo "40f3e09574912254486c3f27456618409e7cb305b1997e59ddbe09b4f42f14b9  xtool-x8
 chmod +x xtool-x86_64.AppImage && ./xtool-x86_64.AppImage --appimage-extract
 export XTOOL=~/xtool/squashfs-root/usr/bin/xtool
 export CFFIXED_USER_HOME=~/xtool/home   # else it writes ~/.config/xtool and ~/.swiftpm; HOME alone is ignored
+"$XTOOL" xcode install --slim ~/Downloads/Xcode_27.1.xip
 "$XTOOL" xcode status
 ```
 
-Then, **not run**: `"$XTOOL" xcode install --slim <path>/Xcode_27.1.xip`. An
-unsigned build needs no `xtool auth`.
+The install takes half a minute and 1.8 GB, and keeps the iPhoneOS 27.1,
+iPhoneSimulator 27.1 and MacOSX 27.0 SDKs. No Apple account, so no `xtool auth`.
 
 ### The sdk framework
 
 The app links `sdk/build/apple/URnetworkSdk.xcframework`, and its VPN extensions
-`URnetworkExtensionSdk.xcframework`. `make build_apple` makes both and needs a
-Mac. Without one, each release has `URnetworkSdk-<version>.xcframework.zip`; check
-it against `BUILDER-SHA256SUMS`. It holds the API of that release only, and the
-extension framework is not published.
+`URnetworkExtensionSdk.xcframework`. `make build_apple` makes both and needs a Mac.
+A compile check needs only their headers, which gobind writes on Linux from the
+sdk as it is, uncommitted changes included. `stub-apple-sdk.py` puts them over a
+binary in which every function stops the program. From the workspace folder, about
+3 minutes:
+
+```bash
+export DEVELOPER_DIR=$CFFIXED_USER_HOME/.config/xtool/components/xcode/Xcode.app/Contents/Developer
+fw=/tmp/xtool-sdk; mkdir -p $fw
+(cd sdk/build && go build -o $fw/gobind golang.org/x/mobile/cmd/gobind
+ export GOOS=ios GOARCH=arm64 CGO_ENABLED=0
+ $fw/gobind -lang=objc -outdir=$fw/app -tags=ios,sdk_mobile_bind github.com/urnetwork/sdk
+ $fw/gobind -lang=objc -outdir=$fw/ext -tags=ios,sdk_mobile_bind,ios_extension github.com/urnetwork/sdk github.com/urnetwork/sdk/hotspot)
+build/all/stub-apple-sdk.py $fw/app/src/gobind URnetworkSdk $fw
+build/all/stub-apple-sdk.py $fw/ext/src/gobind URnetworkExtensionSdk $fw
+```
+
+Released frameworks do not do: `URnetworkSdk-<version>.xcframework.zip` has the API
+of that release only, and the extension framework is not published.
 
 ### Build
 
@@ -278,31 +294,33 @@ The app has parts xtool cannot take, so build from a copy. `stage-xtool.py`
 makes the copy, changes only that, and prints each change:
 
 ```bash
-build/all/stage-xtool.py apple /tmp/xtool-ios ios <dir with the xcframeworks>
-build/all/stage-xtool.py apple /tmp/xtool-macos macos <dir with the xcframeworks>
-```
-
-The next two run up to "Xcode is not installed"; the rest is **not run**:
-
-```bash
+build/all/stage-xtool.py apple /tmp/xtool-ios ios $fw
 (cd /tmp/xtool-ios/apple/app && "$XTOOL" dev build --scheme URnetwork --triple arm64-apple-ios)
+
+build/all/stage-xtool.py apple /tmp/xtool-macos macos $fw
 (cd /tmp/xtool-macos/apple/app && "$XTOOL" dev build --scheme URnetwork --triple arm64-apple-macosx)
+(cd /tmp/xtool-macos/apple/app && "$XTOOL" dev build --scheme URnetworkDirect --triple arm64-apple-macosx)
 ```
+
+From nothing, on a busy 12-core Mac Pro of 2013, iOS took about 15 minutes and
+macOS about 17, with 2 to 3 more for the direct download app. A copy with its
+build is 1.5 to 2 GB. Stage again after an edit and only what changed is compiled,
+about 2 minutes. xtool stops at the first target that fails, so targets after it
+are not checked; when it fails without a message, run it again with `-v`.
 
 ### What it cannot do
 
 | Part of our app | With xtool on Linux |
 |---|---|
-| Asset catalogs | iOS only, without HEIC: the copy has grey placeholders for the login carousel. None for macOS |
+| Asset catalogs | iOS only, without HEIC: the copy has grey placeholders for the login carousel. None for macOS; the names of the assets are checked |
 | `LaunchScreen.storyboard` | no `ibtool`; left out of the copy |
-| `ProPixellate.metal` | needs Wine and Apple's Metal Developer Tools for Windows; left out |
+| `ProPixellate.metal` | needs Apple's Metal tools; left out |
 | Plural strings with two numbers | refused, though Apple's tool takes them; the copy keeps one form |
 | App Intents | no metadata, so Shortcuts are missing |
-| VPN extensions | compile against stand-in headers; no link without the extension framework |
-| Signing | none for Mac apps; network extension provisioning is an open pull request (511) |
+| `URnetworkVPN`, `URnetworkWidgets` | name no `SDKROOT`, which means Linux here; the copy sets it |
+| Signing | off in the copy, as in `build.sh`; xtool has none for Mac apps |
 | Tests, simulator | need a Mac |
 
-So the most it can give is a compile check of the Swift code against Apple's SDKs.
 For an app that runs, use `apple/build.sh` (unsigned) or `run.sh` on a Mac.
 
 ## Common env vars
