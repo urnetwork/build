@@ -315,8 +315,7 @@ printf 'static stand-in\n' > "$BUILD_CHANGELOG_STATIC"
 // Site metadata is a committed input even when the retired refresh flag is set.
 // Only the offline freshness check may run, and a failed check still stops release.
 func TestRunUrioMetadataUsesCommittedInputsAndChecksFreshness(t *testing.T) {
-	start := "error_trap 'connect ip update'\nfi"
-	source := strings.TrimPrefix(componentRegion(t, start, "# The per-URL content-date record"), start)
+	source := componentRegion(t, siteModuleSourcesEnd, "# The per-URL content-date record")
 	setup := `
 node() {
     [[ "$*" == react/scripts/check-changelog-fresh.mjs ]] || {
