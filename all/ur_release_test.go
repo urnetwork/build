@@ -558,9 +558,9 @@ func TestRunRejectsStaleUrArtifacts(t *testing.T) {
 // The preflight fails on a missing script or a cli without its build, before any work.
 func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 	preflight := componentFunctions(t, "ur_artifact_names", "ur_release_preflight")
-	for _, missing := range []string{"build-ur-windows.sh", "cli Makefile"} {
+	for _, missing := range []string{"build-ur-windows.sh", "macos-app-ur.zsh", "cli Makefile"} {
 		home := t.TempDir()
-		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh"} {
+		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh", "macos-app-ur.zsh"} {
 			if script != missing {
 				writeTestScript(t, filepath.Join(home, "all", script), "#!/bin/sh\n")
 			}

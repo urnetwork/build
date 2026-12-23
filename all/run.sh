@@ -661,7 +661,7 @@ require_ur_artifacts () {
 # work, so a release that cannot ship ur stops at its start.
 ur_release_preflight () {
     local script
-    for script in build-ur.sh build-ur-macos.sh build-ur-linux.sh build-ur-windows.sh ur/distro-smoke.sh macos-notarize.zsh; do
+    for script in build-ur.sh build-ur-macos.sh build-ur-linux.sh build-ur-windows.sh ur/distro-smoke.sh macos-notarize.zsh macos-app-ur.zsh; do
         if [ ! -x "$BUILD_HOME/all/$script" ] && [[ "$script" != *.zsh || ! -r "$BUILD_HOME/all/$script" ]]; then
             builder_message "error: all/$script is missing or not executable, so ur cannot be released"
             return 1
@@ -3867,7 +3867,9 @@ builder_message "macos \`${EXTERNAL_WARP_VERSION}\` uploaded to App Store Connec
 # URnetwork-<version>-macos.zip for the app's own updater (apple
 # network/Shared/Updater, which fetches it by this exact name and verifies
 # GitHub's per-asset sha256 digest), then the DMG for humans. Covered by
-# all/macos-direct-release.test.sh and component_required_test.go.
+# all/macos-direct-release.test.sh and component_required_test.go. The exported
+# app is given the ur of this release (all/macos-app-ur.zsh) and signed again
+# around it before it is notarized.
 
 MACOS_DIRECT_DMG="URnetwork-${EXTERNAL_WARP_VERSION}-macos.dmg"
 MACOS_DIRECT_ZIP="URnetwork-${EXTERNAL_WARP_VERSION}-macos.zip"
@@ -3883,6 +3885,8 @@ if release_build macos-direct-app "$BUILD_HOME/apple/app/build/direct" "$BUILD_H
     xcodebuild archive -workspace app.xcodeproj/project.xcworkspace -config Release -scheme URnetworkDirect -archivePath build-direct.xcarchive -destination generic/platform=macOS &&
     xcodebuild archive -exportArchive -exportOptionsPlist ExportOptions-DeveloperID.plist -archivePath build-direct.xcarchive -exportPath build/direct -destination generic/platform=macOS &&
     require_build_artifacts build/direct/URnetwork.app/Contents/MacOS/URnetwork &&
+    UR_APPLICATION_IDENTITY="$MACOS_DIRECT_IDENTITY" "$BUILD_HOME/all/macos-app-ur.zsh" build/direct/URnetwork.app &&
+    require_build_artifacts build/direct/URnetwork.app/Contents/Helpers/ur.app/Contents/MacOS/ur &&
     macos_notarize_and_staple build/direct/URnetwork.app)
 error_trap 'macos direct build and notarize'
 
@@ -3993,7 +3997,7 @@ builder_message "windows \`${EXTERNAL_WARP_VERSION}\` available - https://github
 
 builder_message "building linux app (cgo sdk + deb/install-tarball/rpm/arch on ubuntu 22.04 + AppImage on ubuntu 24.04, each verified in-container; then Flatpak in its dependency-complete Linux container)"
 if release_build linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"; then
-UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
+UR_REQUIRE_UR=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
 error_trap 'linux build'
 release_complete linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 fi

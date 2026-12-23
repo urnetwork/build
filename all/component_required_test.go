@@ -887,7 +887,7 @@ func macosDirectRegion(t *testing.T) string {
 // built, notarized, stapled and Gatekeeper-assessed, then published twice --
 // the updater zip (ditto --keepParent of the stapled app) first, the DMG
 // second -- each upload scanned. "scan" and "publish" therefore occur twice.
-var macosDirectSteps = []string{"identity", "profile:download", "profile:extension", "profile:splittunnel", "profile:ur", "clean", "archive", "export", "zip", "notarize-app", "staple-app", "assess-app", "zip-asset", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.zip", "stage", "dmg", "sign-dmg", "notarize-dmg", "staple-dmg", "assess-dmg", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.dmg", "release-continued"}
+var macosDirectSteps = []string{"identity", "profile:download", "profile:extension", "profile:splittunnel", "profile:ur", "clean", "archive", "export", "app-ur", "zip", "notarize-app", "staple-app", "assess-app", "zip-asset", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.zip", "stage", "dmg", "sign-dmg", "notarize-dmg", "staple-dmg", "assess-dmg", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.dmg", "release-continued"}
 
 // The synthetic Developer ID Application certificate: the identity stub prints
 // its SHA-1 (as security find-identity does) and the healthy profile fixtures
@@ -927,6 +927,16 @@ case "${UR_PROFILE_MODE:-healthy}" in
     wrong-name) write_profile ur "ur" 44444444-4444-4444-4444-444444444444 2099-01-01T00:00:00Z SYNTHETIC_CERT_BASE64 ;;
     wrong-cert) write_profile ur "ur Download" 44444444-4444-4444-4444-444444444444 2099-01-01T00:00:00Z b3RoZXIgY2VydGlmaWNhdGU= ;;
 esac
+mkdir -p "$BUILD_HOME/all"
+cat > "$BUILD_HOME/all/macos-app-ur.zsh" <<'APPUR'
+#!/bin/sh
+printf 'app-ur\n' >> "$BUILD_HOME/events"
+if [ "$FAIL_STEP" = app-ur ]; then exit 37; fi
+if [ "$UR_APPLICATION_IDENTITY" != SYNTHETIC_CERT_SHA1 ]; then exit 41; fi
+mkdir -p "$1/Contents/Helpers/ur.app/Contents/MacOS"
+printf 'ur\n' > "$1/Contents/Helpers/ur.app/Contents/MacOS/ur"
+APPUR
+chmod 700 "$BUILD_HOME/all/macos-app-ur.zsh"
 security() {
     if [[ "$1" == cms ]]; then
         record_component_step "profile:$(basename "$4" .provisionprofile)" || return $?

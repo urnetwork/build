@@ -41,6 +41,7 @@ setopt err_exit pipe_fail no_unset
 
 here="${0:A:h}"
 source "$here/macos-notarize.zsh"
+source "$here/ur/macos/bundle.zsh"
 (( $+functions[builder_message] )) || builder_message () { print -u2 -- "$1" }
 
 ur_macos_die () {
@@ -51,7 +52,6 @@ ur_macos_die () {
 for variable in UR_BIN_DIR OUT_DIR BUILD_HOME EXTERNAL_WARP_VERSION VERSION_BASE VERSION_RELEASE GO_MOD_VERSION SOURCE_DATE_EPOCH URARCHIVE; do
     [[ -n "${(P)variable:-}" ]] || ur_macos_die "set $variable (build-ur.sh does)"
 done
-ur_profile_name="ur Download"
 MACOS_PROFILES_INSTALL_DIR="${MACOS_PROFILES_INSTALL_DIR:-$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles}"
 sidecar_module="$BUILD_HOME/sidecar"
 [[ -f "$BUILD_HOME/sidecar/v$GO_MOD_VERSION/go.mod" ]] && sidecar_module="$BUILD_HOME/sidecar/v$GO_MOD_VERSION"
@@ -70,18 +70,8 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# the installed `ur Download` profile, unexpired; run.sh proves at its start that it was issued for the
-# Developer ID Application identity (macos_require_direct_profiles)
-profile=""
-for candidate in "$MACOS_PROFILES_INSTALL_DIR"/*.provisionprofile(N); do
-    security cms -D -i "$candidate" > "$work/profile.plist" 2>/dev/null || continue
-    [[ "$(plutil -extract Name raw -o - "$work/profile.plist" 2>/dev/null)" == "$ur_profile_name" ]] || continue
-    expires=$(plutil -extract ExpirationDate raw -o - "$work/profile.plist" 2>/dev/null) || continue
-    [[ "$expires" > "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ]] || continue
-    profile="$candidate"
-    break
-done
-[[ -n "$profile" ]] || ur_macos_die "no unexpired \"$ur_profile_name\" profile in $MACOS_PROFILES_INSTALL_DIR, so ur.app has none to embed"
+profile="$(ur_macos_profile "$work")"
+[[ -n "$profile" ]] || ur_macos_die "no unexpired \"$UR_MACOS_PROFILE_NAME\" profile in $MACOS_PROFILES_INSTALL_DIR, so ur.app has none to embed"
 
 for arch in amd64 arm64; do
     case "$arch" in
@@ -93,34 +83,15 @@ for arch in amd64 arm64; do
     engine="$UR_BIN_DIR/darwin/$arch/ur-engine"
     case "$arch" in
         arm64) [[ -s "$engine" ]] || ur_macos_die "no darwin/$arch ur-engine at $engine" ;;
-        *) [[ ! -e "$engine" ]] || ur_macos_die "a darwin/$arch ur-engine at $engine, which macOS on Intel never ships" ;;
+        *)
+            [[ ! -e "$engine" ]] || ur_macos_die "a darwin/$arch ur-engine at $engine, which macOS on Intel never ships"
+            engine=''
+            ;;
     esac
     stage="$work/$arch"
     app="$stage/ur.app"
-    mkdir -p "$app/Contents/MacOS"
-    sed -e "s/@VERSION_BASE@/$VERSION_BASE/g" -e "s/@VERSION_RELEASE@/$VERSION_RELEASE/g" \
-        "$here/ur/macos/Info.plist" > "$app/Contents/Info.plist"
-    cp "$binary" "$app/Contents/MacOS/ur"
-    chmod 0755 "$app/Contents/MacOS/ur"
-    cp "$profile" "$app/Contents/embedded.provisionprofile"
-
-    if [[ "$arch" == arm64 ]]; then
-        engine_app="$app/Contents/Helpers/ur-engine.app"
-        mkdir -p "$engine_app/Contents/MacOS"
-        sed -e "s/@VERSION_BASE@/$VERSION_BASE/g" -e "s/@VERSION_RELEASE@/$VERSION_RELEASE/g" \
-            "$here/ur/macos/ur-engine-Info.plist" > "$engine_app/Contents/Info.plist"
-        cp "$engine" "$engine_app/Contents/MacOS/ur-engine"
-        chmod 0755 "$engine_app/Contents/MacOS/ur-engine"
-        print -r -- ">>> ur-engine.app for darwin/$arch"
-        codesign --force --options runtime --timestamp --entitlements "$here/ur/macos/ur-engine.entitlements" \
-            --sign "$application_identity" "$engine_app"
-        codesign --verify --strict --verbose=2 "$engine_app"
-    fi
-
     print -r -- ">>> ur.app for darwin/$arch"
-    codesign --force --options runtime --timestamp --entitlements "$here/ur/macos/ur.entitlements" \
-        --sign "$application_identity" "$app"
-    codesign --verify --strict --verbose=2 "$app"
+    ur_macos_bundle "$app" "$binary" "$engine" "$application_identity" "$profile"
     macos_notarize_and_staple "$app"
     spctl --assess --type execute -vv "$app"
 

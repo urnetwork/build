@@ -49,6 +49,9 @@
 #                     the .deb, the tarball or the AppImage; run.sh sets it to
 #                     true — see build-arch.sh's header)
 #   UR_REQUIRE_ARCH_PKG  the same for the Arch .pkg.tar.zst (default false)
+#   UR_BIN_DIR        the app's own ur and ur-engine, <dir>/linux/<arch>/, mounted
+#                     at /ur for the daemon container; unset, its packages have none
+#   UR_REQUIRE_UR     true: a daemon package without ur is an error (default false)
 #   UR_SKIP_VERIFY=1  build + package only, skip the verification stage
 #
 # SPDX-License-Identifier: MPL-2.0
@@ -122,6 +125,18 @@ rm -f "${OUT_DIR}/"*.deb "${OUT_DIR}/"*.install.tar.gz "${OUT_DIR}/"*.rpm \
     "${OUT_DIR}/"*.pkg.tar.zst "${OUT_DIR}/"*.flatpak \
       "${OUT_DIR}/"*.AppImage "${OUT_DIR}/"*.AppImage.zsync
 
+# The app's ur is the daemon packages' alone. A missing one is named here, before
+# the slow image build.
+for arch in ${ARCHES}; do
+  have_role daemon && [ -n "${UR_BIN_DIR:-}" ] || continue
+  for name in ur ur-engine; do
+    if [ ! -s "${UR_BIN_DIR}/linux/${arch}/${name}" ]; then
+      echo "ERROR: ${UR_BIN_DIR}/linux/${arch}/${name} is missing — UR_BIN_DIR must hold both for every arch" >&2
+      exit 1
+    fi
+  done
+done
+
 for arch in ${ARCHES}; do
   for role in ${roles}; do
     echo ">>> building linux ${role} artifacts for ${arch}"
@@ -136,7 +151,13 @@ for arch in ${ARCHES}; do
     # wrote user.* xattrs that Docker's virtiofs rejects) is gone with snapcraft;
     # the copy is kept because the container runs as root and must never write
     # build junk into the macOS checkout — the ro mount enforces it.
+    # bash 3.2 again: never an empty array under set -u
+    ur_mount=(-e UR_REQUIRE_UR)
+    if [ "${role}" = daemon ] && [ -n "${UR_BIN_DIR:-}" ]; then
+      ur_mount=(-e UR_REQUIRE_UR -e UR_BIN_DIR=/ur -v "${UR_BIN_DIR}/linux/${arch}:/ur:ro")
+    fi
     docker run --rm --platform "linux/${arch}" \
+      "${ur_mount[@]}" \
       -v "${LINUX_DIR}:/src:ro" \
       -v "${OUT_DIR}:/out" \
       -v "${here}/build-arch.sh:/build-arch.sh:ro" \

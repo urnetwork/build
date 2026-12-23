@@ -35,6 +35,9 @@
 #   APP_DIR      the app source dir (/work/app) — packaging/lib/common.sh
 #                resolves APP_PACKAGING_DIR from it
 #   SDK_DIR      the vendored cgo SDK slice for ARCH
+#   UR_BIN_DIR   the app's own ur and ur-engine for ARCH (/ur, mounted
+#                read-only), which the daemon packages carry; unset for none
+#   UR_REQUIRE_UR  true: a daemon package without them is an error
 #
 # Each script produces its NORMATIVE artifact name in OUT_DIR
 # (linux/MIGRATION.md "Artifact filenames" — the pipeline greps for these):
@@ -300,6 +303,8 @@ export OUT_DIR="${out}"
 export APP_DIR="${app}"
 export SDK_DIR="${sdk_dir}"
 export UR_GLIBC_CEILING
+export UR_REQUIRE_UR="${UR_REQUIRE_UR:-false}"
+[ -z "${UR_BIN_DIR:-}" ] || export UR_BIN_DIR="${root}${UR_BIN_DIR}"
 
 expect_artifact() {
   local name="$1" label="$2"

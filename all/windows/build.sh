@@ -15,6 +15,8 @@
 #   OUT_DIR     where to copy the resulting .msi files
 #   VERSION     release version, EXTERNAL_WARP_VERSION (passed to build.ps1)
 #   SDK_VERSION WARP_VERSION, baked into the SDK DLL (passed to build-sdk.ps1)
+#   UR_BIN_DIR  the app's own ur.exe and ur-engine.exe, <dir>/windows/<arch>/, for
+#               the MSIs (build-windows.sh builds them); unset, the MSIs have none
 #   WINDOWS_BUILD_ARCHITECTURES
 #               amd64, arm64, or amd64,arm64 (default)
 #   WINDOWS_BUILD_SKIP_CONTRACT_TESTS
@@ -107,11 +109,24 @@ echo ">>> retrieving the SDK zip -> sdk/cgo/build/"
 mkdir -p "$BUILD_HOME/sdk/cgo/build"
 win_scp_from "$sdk_zip_vm" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 
+ur_arguments=""
+if [ -n "${UR_BIN_DIR:-}" ]; then
+  ur_dir="$WIN_DIR/app-ur"
+  for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do
+    win_ssh "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force -Path '$ur_dir/windows/$a' | Out-Null\""
+    for name in ur.exe ur-engine.exe; do
+      [ -e "$UR_BIN_DIR/windows/$a/$name" ] || continue
+      win_scp_to "$UR_BIN_DIR/windows/$a/$name" "$ur_dir/windows/$a/$name"
+    done
+  done
+  ur_arguments="-UrDir $ur_dir"
+fi
+
 echo ">>> building the MSI (build.ps1, with split-tunnel driver)"
 # -IncludeDriver builds driver/SplitTunnel.vcxproj (SplitTunnel.sys) and harvests it
 # into the MSI. build.ps1 installs the WDK MSBuild toolset (from the WDK.vsix) on
 # demand and copies the .sys into $bin for WiX. See windows/app/build.ps1.
-win_ssh "powershell -ExecutionPolicy Bypass -File $WIN_DIR/windows/app/build.ps1 -Version $VERSION -SdkZip $sdk_zip_vm -IncludeDriver $WIN_BUILD_APP_POWERSHELL_ARGUMENTS"
+win_ssh "powershell -ExecutionPolicy Bypass -File $WIN_DIR/windows/app/build.ps1 -Version $VERSION -SdkZip $sdk_zip_vm -IncludeDriver $ur_arguments $WIN_BUILD_APP_POWERSHELL_ARGUMENTS"
 
 echo ">>> retrieving MSIs"
 win_scp_from "$WIN_DIR/windows/app/build/out/*.msi" "$OUT_DIR/"

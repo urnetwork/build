@@ -101,13 +101,28 @@ the Arch package needs only `zstd` (for its payload assertion), all added to
 `Dockerfile.daemon`.
 
 **RPM and Arch packages are required by `run.sh`.** It unconditionally passes
-`UR_REQUIRE_RPM=true` and `UR_REQUIRE_ARCH_PKG=true` to the existing Linux builder.
+`UR_REQUIRE_RPM=true` and `UR_REQUIRE_ARCH_PKG=true` to the existing Linux builder, and
+`UR_REQUIRE_UR=true` with them (below).
 The standalone script's defaults remain unchanged, but a release must not continue
 with a missing or failed package. Run-level output checks also require nonempty
 artifacts for every selected role/architecture and the existing single Flatpak.
 Either way a failed `.rpm` or Arch package never reaches the output directory:
 `build-arch.sh` moves a package there only after its script built and checked
 it.
+
+**Each desktop app carries the `ur` of its own release**, whose daemon its sidecar screens
+attach to (sidecar's DESIGN.md section 18.4). It is built from `sidecar/cli` on the host, or taken
+from `UR_BIN_DIR` (`<os>/<arch>/ur[.exe]`, and `ur-engine[.exe]` for `linux/*`, `windows/amd64`
+and `darwin/arm64`):
+
+| App | Where | By |
+|---|---|---|
+| Linux daemon packages | `/usr/lib/urnetwork/ur`, not on `PATH` | `linux/packaging`, from `/ur` in the daemon container |
+| Windows MSI | `ur.exe` beside `URnetwork.exe` | `windows/app/build.ps1 -UrDir` |
+| macOS direct download | `URnetwork.app/Contents/Helpers/ur.app` | `macos-app-ur.zsh`, before notarization |
+
+It is not the separately released `ur` (`build-ur.sh`), and neither owns a file of the other's.
+The App Store app and the AppImage carry none.
 
 ## run.sh flow (added after the macOS app build)
 
@@ -127,7 +142,7 @@ error_trap 'required windows artifacts'
 # all/build-linux.sh: cgo SDK zip (native macOS cross-build: zig)
 #                     + deb/install-tarball/rpm/arch (Ubuntu 22.04 container)
 #                     + AppImage (Ubuntu 24.04 container), both amd64+arm64
-UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true \
+UR_REQUIRE_UR=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true \
   OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
 error_trap 'linux build'
 # Build the existing single-architecture Flatpak, checking its exit status.
