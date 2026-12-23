@@ -49,7 +49,7 @@ import tempfile
 
 IMAGE_NAME = "ur-enclave.raw"
 INPUT_NAMES = (
-    "artifacts.sha256", "ur", "rust-toolchain.tar",
+    "artifacts.sha256", "ur", "rust-toolchain.tar", "jj.tar.gz",
     "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock",
 )
 TOOL_ENV = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
