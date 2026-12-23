@@ -68,7 +68,7 @@ esac
 	for _, tool := range []string{"launchctl", "systemctl", "codesign"} {
 		writeTestScript(t, filepath.Join(bin, tool), "#!/bin/sh\necho \""+tool+" $*\" >> \"$EVENTS\"\n")
 	}
-	for _, tool := range []string{"du", "grep", "awk", "sed", "rm", "rmdir", "readlink"} {
+	for _, tool := range []string{"du", "grep", "awk", "sed", "rm", "rmdir", "readlink", "sort"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
 			t.Fatal(err)
@@ -135,9 +135,12 @@ func TestUninstallScriptConsent(t *testing.T) {
 	for _, purge := range []bool{false, true} {
 		f := newUninstallFixture(t, "Linux")
 		f.install(t, false)
+		// each plan asks ur itself whether it runs, and nothing else
+		asked := ""
 		for _, args := range [][]string{{"--yes", "--dry-run", "--purge"}, nil} {
 			output, events := f.run(t, args...)
-			if events != "" || !strings.Contains(output, "recorded-harness") || !strings.Contains(output, "other/ur") || readTestFile(t, filepath.Join(filepath.Dir(f.state), "update.json")) != "state" {
+			asked += "ur --version\n"
+			if events != asked || !strings.Contains(output, "recorded-harness") || !strings.Contains(output, "other/ur") || readTestFile(t, filepath.Join(filepath.Dir(f.state), "update.json")) != "state" {
 				t.Fatalf("unexpected plan or action: %q\n%s", events, output)
 			}
 		}
@@ -146,7 +149,7 @@ func TestUninstallScriptConsent(t *testing.T) {
 			args = append(args, "--purge")
 		}
 		_, events := f.run(t, args...)
-		if !strings.HasPrefix(events, "ur --version\nur --instance=default uninstall --all --yes\nur --instance=default uninstall-daemon") || strings.Contains(events, "--purge") != purge || !strings.Contains(events, "sudo rm -f ") {
+		if !strings.HasPrefix(events, asked+"ur --version\nur --instance=default uninstall --all --yes\nur --instance=default uninstall-daemon") || strings.Contains(events, "--purge") != purge || !strings.Contains(events, "sudo rm -f ") {
 			t.Fatal(events)
 		}
 		if _, err := os.Stat(filepath.Join(f.state, "sidecar.json")); os.IsNotExist(err) != purge {
@@ -172,7 +175,7 @@ func TestUninstallScriptBrokenCommand(t *testing.T) {
 	copyTestContent(t, manifest, "{\"path\":\""+f.state+"/native-host/ur-native-host\"}")
 	copyTestContent(t, other, "foreign")
 	output, events := f.run(t, "--yes", "--purge")
-	if !strings.Contains(output, "Revoke this device") || !strings.Contains(events, "systemctl --user disable --now") || strings.Contains(events, "uninstall-daemon") || readTestFile(t, filepath.Join(f.state, "sidecar.json")) != "keep" || readTestFile(t, other) != "foreign" {
+	if !strings.Contains(output, "revoke this device from another of your devices") || !strings.Contains(events, "systemctl --user disable --now") || strings.Contains(events, "uninstall-daemon") || readTestFile(t, filepath.Join(f.state, "sidecar.json")) != "keep" || readTestFile(t, other) != "foreign" {
 		t.Fatalf("%s\n%s", output, events)
 	}
 	for _, path := range []string{service, manifest} {
@@ -188,7 +191,7 @@ func TestUninstallScriptOwners(t *testing.T) {
 	writeTestScript(t, filepath.Join(f.root, "tools", "dpkg"), "#!/bin/sh\necho 'ur: package'\n")
 	writeTestScript(t, filepath.Join(f.root, "tools", "dpkg-query"), "#!/bin/sh\necho 'URnetwork <support@ur.io>'\n")
 	writeTestScript(t, filepath.Join(f.root, "package", "ur"), "#!/bin/sh\nexit 0\n")
-	if _, events := f.run(t, "--yes"); !strings.Contains(events, "sudo apt-get remove ur") {
+	if _, events := f.run(t, "--yes"); !strings.Contains(events, "sudo apt-get remove -y ur\n") {
 		t.Fatal(events)
 	}
 	f = newUninstallFixture(t, "Darwin")
