@@ -295,6 +295,7 @@ makes the copy, changes only that, and prints each change. `DEVELOPER_DIR` must 
 be set here: xtool then ends with "Could not initialize build system".
 
 ```bash
+export XDG_CACHE_HOME=$CFFIXED_USER_HOME/.cache   # else the Swift packages go to ~/.cache/org.swift.swiftpm
 build/all/stage-xtool.py apple /tmp/xtool-ios ios $fw
 (cd /tmp/xtool-ios/apple/app && "$XTOOL" dev build --scheme URnetwork --triple arm64-apple-ios)
 
@@ -303,8 +304,8 @@ build/all/stage-xtool.py apple /tmp/xtool-macos macos $fw
 (cd /tmp/xtool-macos/apple/app && "$XTOOL" dev build --scheme URnetworkDirect --triple arm64-apple-macosx)
 ```
 
-From nothing, on a busy 12-core Mac Pro of 2013, iOS took about 15 minutes and
-macOS about 17, with 2 to 3 more for the direct download app. A copy with its
+From nothing, on a busy 12-core Mac Pro of 2013, iOS took 10 to 15 minutes and
+macOS 10 to 17, with 2 to 3 more for the direct download app. A copy with its
 build is 1.5 to 2 GB. Stage again after an edit and only what changed is compiled,
 about 2 minutes. xtool stops at the first target that fails, so targets after it
 are not checked; when it fails without a message, run it again with `-v`.
