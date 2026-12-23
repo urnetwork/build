@@ -125,6 +125,7 @@ off a `v<version>` branch otherwise). The F-Droid build takes its version from
 - **Windows:** QEMU (`brew install qemu`) and the Windows ARM VM image at
   `build/all/windows/output/windows-arm64.qcow2` — built once with
   `build/all/windows/setup.sh` (see `build/all/windows/README.md`).
+  On x86-64 Linux: docker and `/dev/kvm` instead, see "Windows on a Linux host".
 - **Android (F-Droid):** a signing config at `$WARP_HOME/release`, and the
   `android` repo already configured for the ungoogle flavor (its
   `v<version>-ungoogle` gradle settings + `app/local.properties` with
@@ -195,6 +196,23 @@ OUT_DIR=/tmp/windows-out \
 - Output: `.msi` files in `OUT_DIR` (default `$BUILD_HOME/out/desktop/windows`).
 - This is the heaviest build (VM boot + in-VM Go/MSVC compile). Watch the VM at
   `vnc://127.0.0.1:5901` (password `windows`).
+
+### Windows on a Linux host
+
+An x86-64 Linux machine with KVM and docker builds the MSI too, in an x64 Windows 11 guest. Nothing is installed on the host: QEMU runs in a
+container that is given `/dev/kvm`. Make the VM once as `all/windows/README.md` "Windows on a Linux host" says, then:
+
+```bash
+export WINDOWS_VM_HOST=linux-kvm            # and the IMAGE, SSH_KEY and ports the VM was made with
+SRC_HOME=/home/you/urnetwork \
+EXTERNAL_WARP_VERSION=0.0.0-0 \
+WINDOWS_BUILD_ARCHITECTURES=amd64 WINDOWS_BUILD_SKIP_CONTRACT_TESTS=1 \
+OUT_DIR=/tmp/windows-out \
+  build/all/build-windows.sh
+```
+
+Built so on 2026-12-23: an unsigned x64 MSI in 100 minutes, on a busy 12-core machine with the image on a USB disk. The guest has 6 processors
+and 14 GB; the app's compilers take 2 GB each, so less memory makes it swap. `arm64` has not been built this way yet.
 
 ## Android — F-Droid (github/ungoogle APK)
 
