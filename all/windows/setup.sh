@@ -88,7 +88,7 @@ check_windows_iso() {
   if ! win_iso_probe "$iso"; then
     win_die "could not identify $iso (no readable sources/install.wim metadata).
   This gate exists because the wrong ISO wastes ~40 min and yields an unbootable image.
-  Verify it is the Windows 11 $(win_build_release "$WIN_REQUIRED_BUILD") ARM64 ISO, then re-run with WINDOWS_ISO_SKIP_CHECK=1 to bypass."
+  Verify it is the Windows 11 $(win_build_release "$WIN_REQUIRED_BUILD") ISO for this host (README.md \"Windows ISO\"), then re-run with WINDOWS_ISO_SKIP_CHECK=1 to bypass."
   fi
   found_release="$(win_build_release "$WIN_ISO_BUILD")"
   echo "    build $WIN_ISO_BUILD ($found_release); editions: $(win_iso_editions_str)"
@@ -165,9 +165,8 @@ stage_provision_scripts() {
 
 # --- preflight ---------------------------------------------------------------
 echo ">>> preflight: checking tools + firmware"
-win_require_tools qemu-system-aarch64 qemu-img ssh scp ssh-keygen nc hdiutil \
-  rsync timeout node go shasum \
-  || win_die "missing tools above — install qemu with: brew install qemu"
+win_require_host_tools \
+  || win_die "missing tools above — install qemu with: brew install qemu (on Linux, see README.md \"Windows on a Linux host\")"
 [ -f "$UEFI_CODE" ] || win_die "UEFI code firmware not found: $UEFI_CODE (brew install qemu, or pass --uefi-code)"
 [ -f "$UEFI_VARS_TEMPLATE" ] || win_die "UEFI vars template not found: $UEFI_VARS_TEMPLATE (override with UEFI_VARS_TEMPLATE=...)"
 
@@ -193,14 +192,14 @@ if [ -n "$REPROVISION" ]; then
   [ -f "$IMAGE" ] || win_die "no image to reprovision ($IMAGE) — run without --reprovision to build it first"
   rm -f "$image_provision_contract_path"
   publish_provision_contract=1
-  echo ">>> re-provisioning the existing image in place (watch: open vnc://127.0.0.1:5901  pw 'windows')"
+  echo ">>> re-provisioning the existing image in place (watch: open vnc://127.0.0.1:$WIN_VNC_PORT  pw 'windows')"
   win_boot_image_rw
   # 90 min: this boots the BASE image, which — unlike a hermetic post-provision
   # image — may still have a pending Windows update to apply before sshd serves
   # (an image built before the WU-disable below, or one whose provisioning
   # session staged one). That boot is slow but legitimate, and timing out on it
   # hard-kills the guest mid-servicing and damages the base image.
-  win_wait_ssh 1080 || win_die "VM ssh did not come up (watch on VNC 5901)"
+  win_wait_ssh 1080 || win_die "VM ssh did not come up (watch on VNC $WIN_VNC_PORT)"
   stage_provision_scripts
   win_ssh "powershell -ExecutionPolicy Bypass -File C:/Windows/Temp/provision.ps1" \
     || win_die "provisioning failed — see output above"
@@ -209,7 +208,7 @@ if [ -n "$REPROVISION" ]; then
 elif { [ -n "$SKIP_BUILD" ] || [ -n "$ENSURE" ]; } && [ -f "$IMAGE" ]; then
   echo ">>> reusing existing image: $IMAGE"
 else
-  [ -f "$WINDOWS_ISO" ] || win_die "Windows 11 $(win_build_release "$WIN_REQUIRED_BUILD") ARM64 ISO required — pass --windows-iso PATH"
+  [ -f "$WINDOWS_ISO" ] || win_die "Windows 11 $(win_build_release "$WIN_REQUIRED_BUILD") ISO required (README.md \"Windows ISO\") — pass --windows-iso PATH"
   [ -f "$VIRTIO_ISO" ]  || win_die "virtio-win.iso required — pass --virtio-iso PATH"
   if [ -f "$IMAGE" ] && [ -z "$FORCE" ]; then
     win_die "image already exists: $IMAGE — use --skip-build to reuse, or --force to rebuild"
@@ -223,7 +222,7 @@ else
 
   # 1. unattended Windows install (leaves the VM running).
   win_install_image "$WINDOWS_ISO" "$VIRTIO_ISO" \
-    || win_die "windows install did not come up — watch it on vnc://127.0.0.1:5901 (pw windows)"
+    || win_die "windows install did not come up — watch it on vnc://127.0.0.1:$WIN_VNC_PORT (pw windows)"
 
   # 2. provision the MSI toolchain into the image over ssh (needs the VM's network,
   #    which is up since ssh connected — NetKVM installed at first logon).
@@ -239,7 +238,7 @@ else
 fi
 
 # --- smoke test --------------------------------------------------------------
-echo ">>> smoke test: booting the image (headless, HVF) on ssh port $SSH_PORT"
+echo ">>> smoke test: booting the image (headless) on ssh port $SSH_PORT"
 win_boot_vm
 win_wait_ssh || win_die "VM ssh did not come up — see README.md first-run notes"
 

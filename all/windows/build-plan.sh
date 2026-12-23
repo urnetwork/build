@@ -39,6 +39,11 @@ win_windows_build_plan() {
       ;;
   esac
 
+  # sdk/cgo/go.mod replaces these too. The Mac path does not send them to its guest yet.
+  WIN_EXTRA_SOURCE_REPOS=""
+  [ "${WINDOWS_VM_HOST:-mac}" = mac ] || WIN_EXTRA_SOURCE_REPOS="operator-core proxy userwireguard"
+  export WIN_EXTRA_SOURCE_REPOS
+
   export WINDOWS_BUILD_ARCHITECTURES="$WIN_BUILD_ARCHITECTURES"
   export WINDOWS_BUILD_SKIP_CONTRACT_TESTS="$WIN_BUILD_SKIP_CONTRACT_TESTS"
   export WIN_BUILD_ARCHITECTURES

@@ -56,7 +56,7 @@ mkdir -p "$OUT_DIR"
 
 trap win_shutdown_vm EXIT
 
-echo ">>> booting Windows ARM VM (headless, HVF) on ssh port $SSH_PORT — watch: open vnc://127.0.0.1:5901 (pw 'windows')"
+echo ">>> booting the Windows VM (headless) on ssh port $SSH_PORT — watch: open vnc://127.0.0.1:$WIN_VNC_PORT (pw 'windows')"
 win_boot_vm
 echo ">>> waiting for the VM ssh service"
 if ! win_wait_ssh; then
