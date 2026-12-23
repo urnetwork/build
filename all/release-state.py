@@ -30,7 +30,7 @@ STAGE = re.compile(r"[a-zA-Z0-9_.+-]+\Z")
 # choice; their credential bytes are never included, even as hashes.
 AUTH = ("NPM_TOKEN", "NODE_AUTH_TOKEN", "TWINE_PASSWORD", "PYPI_TOKEN", "NUGET_API_KEY",
         "GEM_HOST_API_KEY", "CARGO_REGISTRY_TOKEN", "MAVEN_CENTRAL_USERNAME",
-        "MAVEN_CENTRAL_PASSWORD", "SDK_SWIFT_GIT_TOKEN", "COCOAPODS_TRUNK_TOKEN",
+        "MAVEN_CENTRAL_PASSWORD", "SDK_SWIFT_GIT_TOKEN",
         "CONAN_LOGIN_USERNAME", "CONAN_PASSWORD", "SDK_VCPKG_GIT_TOKEN")
 OPTIONS = ("BUILD_TEST", "WARP_SKIP_DEPLOY", "BUILD_URIO_CHANGELOG",
            "BUILD_RELEASE_BODY_CHANGELOG", "BUILD_SKIP_VULN_SCAN", "CONNECT_IP_UPDATE",
@@ -854,7 +854,7 @@ def main():
         enabled = plan["registries"]
         selected = [plan_path]
         if rest == ["mobile"]:
-            if enabled.get("swift") or enabled.get("cocoapods"):
+            if enabled.get("swift"):
                 selected += [sdk / "swift/dist"]
         elif rest == ["desktop"]:
             languages = {"pypi": "python", "nuget": "csharp", "rubygems": "ruby", "maven": "java", "crates": "rust", "conan": "cgo", "vcpkg": "cgo"}
