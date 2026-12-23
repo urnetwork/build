@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -44,12 +45,21 @@ if name == "node" and args[:1] == ["scripts/stage-build.mjs"]:
 if name == "npx" and args == ["astro", "build"]:
     pathlib.Path("dist").mkdir(exist_ok=True)
     snapshot = pathlib.Path("../react/src/data/networkStats.js")
-    pathlib.Path("dist/index.html").write_bytes(snapshot.read_bytes() if snapshot.exists() else b"lag.dev\n")
+    page = snapshot if snapshot.exists() else pathlib.Path("../react/page.txt")
+    pathlib.Path("dist/index.html").write_bytes(page.read_bytes())
 if name == "go" and args[:1] == ["build"]:
     target = pathlib.Path(args[args.index("-o") + 1])
     target.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(os.environ["REAL_WARPCTL"], target / "mmm")
 '''
+
+
+def image_sites():
+    """The sites the service's own Makefile stages into its image, by their staged names."""
+    declared = re.findall(r"^HASHED_ASSET_SITES := (.+)$", (MMM / "mmm/Makefile").read_text(), re.M)
+    if len(declared) != 1:
+        raise AssertionError("mmm/Makefile no longer declares its sites in one HASHED_ASSET_SITES line")
+    return declared[0].split()
 
 
 class MmmReleaseInputs(unittest.TestCase):
@@ -60,14 +70,24 @@ class MmmReleaseInputs(unittest.TestCase):
         self.service = self.root / "mmm/mmm"
         self.build = self.root / "build"
         self.build.mkdir()
+        # ur.io is staged under its preview name and renders the frozen network
+        # stats here; every other site renders a page of its own.
+        self.pages = {site: self.root / "mmm" / site / "react/page.txt"
+                      for site in image_sites() if site != "preview.ur.io"}
         for relative in ("mmm/Makefile", "mmm/go.mod", "ur.io/astro/Makefile",
-                         "lag.dev/astro/Makefile", "ur.io/react/scripts/generate-network-stats.mjs",
-                         "ur.io/react/src/data/networkStatsFeed.js"):
+                         *(site + "/astro/Makefile" for site in self.pages),
+                         "ur.io/react/scripts/generate-network-stats.mjs",
+                         "ur.io/react/src/data/networkStatsFeed.js", "sidecar.ur.io/promoted.py"):
             target = self.root / "mmm" / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(MMM / relative, target)
-        (self.root / "mmm/lag.dev/react").mkdir(parents=True)
+        for site, page in self.pages.items():
+            page.parent.mkdir(parents=True)
+            page.write_text(site + "\n")
+        # Nothing is promoted here, so the real promoted.py stages an empty key origin.
         (self.root / "mmm/bringyour.com/res/emails").mkdir(parents=True)
+        (self.root / "mmm/bringyour.com/.well-known").mkdir()
+        (self.root / "mmm/bringyour.com/.well-known/assetlinks.json").write_text("[]\n")
         (self.root / "mmm/ur.io/react/package.json").write_text('{"type":"module"}\n')
         self.snapshot = self.root / "mmm/ur.io/react/src/data/networkStats.js"
         self.snapshot.write_text("// previous candidate snapshot\n")
@@ -117,6 +137,9 @@ globalThis.fetch = async () => {
     def read_events(self):
         return [json.loads(line) for line in self.events.read_text().splitlines()]
 
+    def staged(self):
+        return {site: (self.service / "build" / site / "index.html").read_bytes() for site in image_sites()}
+
     def test_candidate_refresh_then_canonical_warp_build_preserves_snapshot(self):
         candidate = '(cd "$WARP_HOME/mmm/mmm" && URNETWORK_ROOT="$BUILD_HOME" make check)'
         self.assertIn(candidate, RUN.read_text(), "candidate generation must remain enabled")
@@ -135,8 +158,8 @@ globalThis.fetch = async () => {
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.snapshot.read_bytes(), frozen, "post-seal Warp/Make changed the snapshot")
         self.assertEqual(self.fetches.read_text(), "fetch\n", "final build fetched the live feed")
-        self.assertEqual((self.service / "build/preview.ur.io/index.html").read_bytes(), frozen)
-        self.assertTrue((self.service / "build/lag.dev/index.html").is_file())
+        self.assertEqual(self.staged(), {"preview.ur.io": frozen,
+                                         **{site: page.read_bytes() for site, page in self.pages.items()}})
         self.assertTrue(self.published.is_file())
         events = self.read_events()
         final_make = next(event for event in events if event["name"] == "make" and event["args"] == ["all"])
@@ -148,11 +171,39 @@ globalThis.fetch = async () => {
         scans = [event for event in events if event["name"] == "govulncheck"]
         self.assertEqual(len(scans), 2, "both Linux binaries must retain the vulnerability gate")
 
+    def test_each_site_the_image_serves_is_an_input_of_the_final_build(self):
+        result = self.run_shell(self.command)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        staged = self.staged()
+        self.assertIn("ww.dev", self.pages)
+        for site, page in self.pages.items():
+            with self.subTest(site=site):
+                self.published.unlink()
+                page.write_text("changed " + site + "\n")
+                result = self.run_shell(self.command)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                staged[site] = page.read_bytes()
+                self.assertEqual(self.staged(), staged, "a change only in " + site + " must reach its staged site and no other")
+                self.assertTrue(self.published.is_file())
+
+    def test_a_missing_site_prevents_image_publication(self):
+        for site in self.pages:
+            with self.subTest(site=site):
+                makefile = self.root / "mmm" / site / "astro/Makefile"
+                content = makefile.read_bytes()
+                makefile.unlink()
+                result = self.run_shell(self.command)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(self.published.exists())
+                makefile.write_bytes(content)
+
     def test_real_generator_failure_prevents_image_publication(self):
         parser = self.root / "mmm/ur.io/react/src/data/networkStatsFeed.js"
-        parser.write_text("throw new Error('synthetic generator dependency failure');\n")
+        # Its exports stay, or the generator would fail for a missing name instead.
+        parser.write_text("throw new Error('synthetic generator dependency failure');\n" + parser.read_text())
         result = self.run_shell(self.command)
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("synthetic generator dependency failure", result.stdout, "the build stopped before the generator")
         self.assertFalse(self.published.exists())
         self.assertFalse(any(event["name"] == "govulncheck" for event in self.read_events()))
 
