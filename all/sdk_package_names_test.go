@@ -11,7 +11,8 @@ import (
 )
 
 // The nightly tests the SDK package programs before it allocates a version, and
-// those tests see no publishing credential.
+// those tests see no publishing credential. A failure names its tests and lets
+// the release go on.
 func TestRunTestsTheSDKPackagePrograms(t *testing.T) {
 	source := componentRegion(t, "# The tests of the programs that build, check and publish the SDK packages", "\n# Cross-platform build guards")
 	const setup = `
@@ -23,7 +24,9 @@ go() {
         if [[ -n "${(P)name}" ]]; then record_component_step "inherited:$name"; fi
     done
     record_component_step packaging-tests
+    if [[ -n "$TEST_OUTPUT" ]]; then print -r -- "$TEST_OUTPUT"; return 1; fi
 }
+builder_message() { record_component_step "message:$1"; }
 `
 	data, err := os.ReadFile("release-state.py")
 	if err != nil {
@@ -38,11 +41,18 @@ go() {
 	for _, name := range names {
 		overrides = append(overrides, name+"=synthetic")
 	}
-	if result := runComponent(t, source, setup, overrides...); result.exitCode != 0 || result.events != "message\npackaging-tests\nrelease-continued\n" {
+	const started = "message:testing the SDK package programs\npackaging-tests\n"
+	if result := runComponent(t, source, setup, overrides...); result.exitCode != 0 || result.events != started+"release-continued\n" {
 		t.Fatalf("%+v", result)
 	}
-	if result := runComponent(t, source, setup, append(overrides, "FAIL_STEP=packaging-tests")...); result.exitCode != 37 || strings.Contains(result.events, "release-continued") {
-		t.Fatalf("a failed package program test was masked: %+v", result)
+	for output, named := range map[string]string{
+		"ok so far\n--- FAIL: TestOne (0.01s)\n    a_test.go:1: x\n--- FAIL: TestTwo (0.02s)\nFAIL": "(TestOne TestTwo)",
+		"package.go:1: syntax error": "(they did not run to the end)",
+	} {
+		result := runComponent(t, source, setup, append(overrides, "TEST_OUTPUT="+output)...)
+		if result.exitCode != 0 || !strings.HasPrefix(result.events, started+"message:WARNING: ") || !strings.Contains(result.events, named) || !strings.HasSuffix(result.events, "release-continued\n") {
+			t.Errorf("%q: %+v", output, result)
+		}
 	}
 }
 

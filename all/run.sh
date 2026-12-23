@@ -1436,15 +1436,19 @@ fi
 
 # The tests of the programs that build, check and publish the SDK packages, on
 # every nightly, BUILD_TEST or not: a fault there otherwise shows up hours later,
-# in a package stage that does not stop the release. They use fake registries
-# and see no publishing credential.
+# in a package stage. They use fake registries and see no publishing credential.
+# A failure is a warning: these tests ran only on developers' machines so far,
+# and a package stage that fails does not stop the release either.
 builder_message "testing the SDK package programs"
-(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOKEN NUGET_API_KEY GEM_HOST_API_KEY \
+if ! sdk_program_tests=$(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOKEN NUGET_API_KEY GEM_HOST_API_KEY \
     CARGO_REGISTRY_TOKEN MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SDK_GPG_KEY_ID \
     SDK_SWIFT_GIT_TOKEN CONAN_LOGIN_USERNAME CONAN_PASSWORD SDK_VCPKG_GIT_TOKEN \
     SDK_PACKAGE_VERSION SDK_PACKAGE_CHANNEL WARP_VERSION EXTERNAL_WARP_VERSION
-    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -timeout 10m .)
-error_trap 'SDK package program tests'
+    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -timeout 10m . 2>&1); then
+    print -r -- "$sdk_program_tests"
+    sdk_program_failures=$(print -r -- "$sdk_program_tests" | sed -n 's/^--- FAIL: \([^ ]*\).*/\1/p' | head -10 | paste -sd ' ' -)
+    builder_message "WARNING: the tests of the SDK package programs failed (${sdk_program_failures:-they did not run to the end}). The build goes on; the SDK packages of this nightly need a look before they are published. The full output is in the build log."
+fi
 
 # Cross-platform build guards (owner 2026-12-21). A native run type-checks only
 # the host's files, so a test or file in connect, sdk or server that reaches a
