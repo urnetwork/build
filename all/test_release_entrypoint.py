@@ -228,7 +228,7 @@ class CanonicalEntrypoint(unittest.TestCase):
         spec.loader.exec_module(state)
         cls.state=state
         source = {"build/sidecar": state.repository_snapshot(cls.build/"sidecar")}
-        for name,paths in {"web":[cls.build/"web/web/build/preview.ur.xyz"],"mmm":[cls.root/"mmm/mmm/build/preview.ur.io",cls.root/"mmm/mmm/build/lag.dev"]}.items():
+        for name,paths in {"web":[cls.build/"web/web/build/preview.ur.xyz"],"mmm":[cls.root/"mmm/mmm/build/preview.ur.io",cls.root/"mmm/mmm/build/lag.dev",cls.root/"mmm/mmm/build/ww.dev"]}.items():
             for path in paths: cls.write(path/"index.html","passed candidate output")
             cls.write(directory/(name+"-candidate.json"),json.dumps({"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(paths),"sources":source}))
         prepared=[directory/"web-candidate.json",directory/"mmm-candidate.json",cls.build/"sdk/js/build",cls.build/"sdk/js/wasm",cls.build/"sdk/js/release",cls.build/"sdk/packaging/release/plan.json"]

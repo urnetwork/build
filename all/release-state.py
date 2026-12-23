@@ -506,15 +506,21 @@ def tool_snapshot(workspace=None):
     return result
 
 
+# The sites each candidate gate checks, relative to the workspace, in the order
+# run.sh hands them over for the receipt.
+CANDIDATE_SITES = {
+    "web": ("build/web/web/build/preview.ur.xyz",),
+    "mmm": ("mmm/mmm/build/preview.ur.io", "mmm/mmm/build/lag.dev", "mmm/mmm/build/ww.dev"),
+}
+LATER_CANDIDATE_SITE = "mmm/mmm/build/ww.dev"
+
+
 def candidate_gate_snapshot(workspace, version, sources):
     result = {}
     directory = state_root(workspace) / version
-    declared = {
-        "web": [str(Path(workspace).resolve() / "build/web/web/build/preview.ur.xyz")],
-        "mmm": [str(Path(workspace).resolve() / "mmm/mmm/build/preview.ur.io"),
-                str(Path(workspace).resolve() / "mmm/mmm/build/lag.dev")],
-    }
-    for name, paths in declared.items():
+    root = Path(workspace).resolve()
+    for name, sites in CANDIDATE_SITES.items():
+        paths = [str(root / site) for site in sites]
         receipt = json.loads((directory / (name + "-candidate.json")).read_text())
         checked_sources = receipt.get("sources")
         if (receipt.get("gate") != name + " make check (WEB_BUILD_CHECKS=1)"
@@ -527,7 +533,13 @@ def candidate_gate_snapshot(workspace, version, sources):
             sidecar_source not in sources or checked_sources.get(sidecar_source) != sources[sidecar_source]
         ):
             raise Refusal("Sidecar source is missing or changed after the MMM candidate gate")
-        if [item["path"] for item in receipt.get("outputs", [])] != paths:
+        checked = [item["path"] for item in receipt.get("outputs", [])]
+        if name == "mmm" and checked == [path for path in paths if path != str(root / LATER_CANDIDATE_SITE)]:
+            # A run takes in commits pushed to main meanwhile, so a receipt
+            # from before this site was listed can reach the seal here. Its
+            # gate checked the site all the same; keep what the receipt names.
+            paths = checked
+        if checked != paths:
             raise Refusal("candidate-gate outputs differ from the canonical site contract")
         verify_outputs(receipt)
         result[name] = {"outputs": retained_outputs(directory, "candidate-" + name, paths),

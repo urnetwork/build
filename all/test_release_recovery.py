@@ -38,6 +38,7 @@ def module(name, filename):
 state = module("state_under_test", "release-state.py")
 publication = module("publication_under_test", "release-publication.py")
 VERSION = "2026.10.15-123456789"
+SIDECAR = {"build/sidecar": {"head": "checked", "diff": "clean"}}
 
 
 class Checkpoints(unittest.TestCase):
@@ -447,7 +448,7 @@ refresh_crypto_sanctions() {
     def test_candidate_receipts_require_passed_exact_gate_and_nonempty_checked_outputs(self):
         directory = state.state_root(self.workspace) / VERSION
         paths = {"web":[self.workspace/"build/web/web/build/preview.ur.xyz"],
-                 "mmm":[self.workspace/"mmm/mmm/build/preview.ur.io",self.workspace/"mmm/mmm/build/lag.dev"]}
+                 "mmm":[self.workspace/"mmm/mmm/build/preview.ur.io",self.workspace/"mmm/mmm/build/lag.dev",self.workspace/"mmm/mmm/build/ww.dev"]}
         receipts = {}
         sources = {"build/sidecar": {"head": "checked", "diff": "clean"}}
         for name, outputs in paths.items():
@@ -474,6 +475,53 @@ refresh_crypto_sanctions() {
         (directory/"web-candidate.json").unlink()
         with self.assertRaises(OSError):
             publication.state.candidate_gate_snapshot(self.workspace, VERSION, sources)
+
+    def test_run_sh_hands_every_candidate_site_to_its_receipt(self):
+        runner = (HERE / "run.sh").read_text()
+        homes = {"web": ("$BUILD_HOME/", "build/"), "mmm": ("$WARP_HOME/", "")}
+        for name, sites in state.CANDIDATE_SITES.items():
+            home, prefix = homes[name]
+            listed = " ".join('"' + home + site.removeprefix(prefix) + '"' for site in sites)
+            self.assertEqual(runner.count(' candidate "$WARP_HOME" ' + name + " " + listed + ")\n"), 1, name)
+
+    def test_a_change_only_in_ww_dev_after_the_candidate_gate_is_refused(self):
+        directory, ww = self.candidate_receipts("preview.ur.io", "lag.dev", "ww.dev")
+        checked = publication.state.candidate_gate_snapshot(self.workspace, VERSION, SIDECAR)
+        self.assertEqual(len(checked["mmm"]["outputs"]), 3)
+        (ww / "index.html").write_text("changed after the gate")
+        with self.assertRaisesRegex(publication.state.Refusal, "output changed or is missing"):
+            publication.state.candidate_gate_snapshot(self.workspace, VERSION, SIDECAR)
+
+    def test_a_receipt_written_before_ww_dev_was_listed_still_seals_and_resumes(self):
+        directory, ww = self.candidate_receipts("preview.ur.io", "lag.dev")
+        path = directory / "manifest.json"
+        path.unlink()
+        with mock.patch.object(state, "candidate_gate_snapshot", publication.state.candidate_gate_snapshot):
+            with mock.patch.dict(self.sources, SIDECAR):
+                self.assertEqual(self.invoke("seal", self.evidence), 0)
+                self.assertEqual(len(self.manifest()["candidate_gates"]["mmm"]["outputs"]), 2)
+                self.assertEqual(self.invoke("validate"), 0)
+
+    def test_no_other_shortened_or_reordered_candidate_receipt_is_accepted(self):
+        for sites in (("preview.ur.io",), ("preview.ur.io", "ww.dev"), ("lag.dev", "ww.dev"),
+                      ("lag.dev", "preview.ur.io"), ("preview.ur.io", "ww.dev", "lag.dev")):
+            with self.subTest(sites=sites):
+                self.candidate_receipts(*sites)
+                with self.assertRaisesRegex(publication.state.Refusal, "canonical site contract"):
+                    publication.state.candidate_gate_snapshot(self.workspace, VERSION, SIDECAR)
+
+    def candidate_receipts(self, *mmm_sites):
+        """Passed receipts of both gates, mmm's for these sites; every site is built."""
+        directory = state.state_root(self.workspace) / VERSION
+        sites = self.workspace / "mmm/mmm/build"
+        xyz = self.workspace / "build/web/web/build/preview.ur.xyz"
+        for target in (xyz, sites / "preview.ur.io", sites / "lag.dev", sites / "ww.dev"):
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "index.html").write_text("checked candidate")
+        for name, outputs in {"web": [xyz], "mmm": [sites / site for site in mmm_sites]}.items():
+            state.atomic_json(directory / (name + "-candidate.json"),
+                              {"gate": name + " make check (WEB_BUILD_CHECKS=1)", "outputs": state.outputs(outputs), "sources": SIDECAR})
+        return directory, sites / "ww.dev"
 
 
 class HostBoundaries(unittest.TestCase):

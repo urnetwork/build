@@ -176,6 +176,9 @@ globalThis.fetch = async () => {
         self.assertEqual(result.returncode, 0, result.stdout)
         staged = self.staged()
         self.assertIn("ww.dev", self.pages)
+        receipt = next(line for line in RUN.read_text().splitlines() if line.startswith("MMM_CANDIDATE_RECEIPT="))
+        for site in staged:
+            self.assertIn('"$WARP_HOME/mmm/mmm/build/' + site + '"', receipt, "the candidate receipt leaves a site out")
         for site, page in self.pages.items():
             with self.subTest(site=site):
                 self.published.unlink()
