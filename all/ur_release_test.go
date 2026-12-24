@@ -141,7 +141,7 @@ done
 const urStubGo = `#!/bin/sh
 case "$1" in
     version)
-        printf '%s: go1.27.3\n\tpath\tgithub.com/urnetwork/sidecar/cli\n' "$3"
+        printf '%s: go1.27.3\n\tpath\tgithub.com/urnetwork/sidecar/cli/ur\n' "$3"
         printf '\tdep\tgithub.com/pion/sctp\tv1.11.1\n'
         if [ -z "${UR_STUB_NO_SCTP_FORK:-}" ]; then printf '\t=>\t../../connect/sctp\t(devel)\t\n'; fi
         printf '\tdep\tgvisor.dev/gvisor\tv0.0.0-20260909230408-9b1144b679cb\n'
