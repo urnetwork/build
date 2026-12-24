@@ -20,10 +20,12 @@ ur_macos_profile () {
     done
 }
 
-# ur_macos_bundle <ur.app> <ur> <ur-engine, or ''> <identity> <profile> — the bundle, its helper signed before
-# it and never with --deep, so each keeps its own entitlements.
+# ur_macos_bundle <ur.app> <ur> <ur-engine, or ''> <identity> <profile> <ur-go-tool> <ur-go-library.zip> — the bundle,
+# its helpers signed before it and never with --deep, so each keeps its own entitlements. The compiler of Go apps needs
+# none, and its library is data: beside ur, in Contents/MacOS, codesign takes signed code alone, so ur looks for it in
+# Contents/Resources (DESIGN-COMPUTE §58.3).
 ur_macos_bundle () {
-    local app="$1" binary="$2" engine="$3" identity="$4" profile="$5" engine_app
+    local app="$1" binary="$2" engine="$3" identity="$4" profile="$5" go_tool="$6" go_library="$7" engine_app
     mkdir -p "$app/Contents/MacOS"
     sed -e "s/@VERSION_BASE@/$VERSION_BASE/g" -e "s/@VERSION_RELEASE@/$VERSION_RELEASE/g" \
         "$here/ur/macos/Info.plist" > "$app/Contents/Info.plist"
@@ -42,6 +44,14 @@ ur_macos_bundle () {
             --sign "$identity" "$engine_app" || return $?
         codesign --verify --strict --verbose=2 "$engine_app" || return $?
     fi
+    mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources"
+    cp "$go_library" "$app/Contents/Resources/ur-go-library.zip" || return $?
+    chmod 0644 "$app/Contents/Resources/ur-go-library.zip"
+    cp "$go_tool" "$app/Contents/Helpers/ur-go-tool" || return $?
+    chmod 0755 "$app/Contents/Helpers/ur-go-tool"
+    codesign --force --options runtime --timestamp --identifier network.ur.cli.go-tool \
+        --sign "$identity" "$app/Contents/Helpers/ur-go-tool" || return $?
+    codesign --verify --strict --verbose=2 "$app/Contents/Helpers/ur-go-tool" || return $?
     codesign --force --options runtime --timestamp --entitlements "$here/ur/macos/ur.entitlements" \
         --sign "$identity" "$app" || return $?
     codesign --verify --strict --verbose=2 "$app" || return $?

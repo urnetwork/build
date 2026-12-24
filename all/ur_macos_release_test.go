@@ -71,7 +71,11 @@ case "$*" in
             record sign-bare-app
         fi
         ;;
+    "--force --options runtime --timestamp --identifier network.ur.cli.go-tool --sign ` + urMacosApplicationIdentity + ` "*/Contents/Helpers/ur-go-tool)
+        if [ -s "$app" ] && [ -s "$(dirname "$app")/../Resources/ur-go-library.zip" ]; then record sign-go-tool; else record sign-bare-go-tool; fi
+        ;;
     "--verify --strict --verbose=2 "*ur-engine.app) record verify-engine ;;
+    "--verify --strict --verbose=2 "*/ur-go-tool) record verify-go-tool ;;
     "--verify --strict --verbose=2 "*) record verify-app ;;
     *) record unexpected-codesign; exit 41 ;;
 esac
@@ -129,8 +133,9 @@ var urMacosArchSteps = []string{
 
 func urMacosSteps() []string {
 	steps := []string{"identity:application", "identity:installer", "profile:other", "profile:ur"}
+	steps = append(steps, "sign-go-tool", "verify-go-tool")
 	steps = append(steps, urMacosArchSteps...)
-	steps = append(steps, "sign-engine", "verify-engine")
+	steps = append(steps, "sign-engine", "verify-engine", "sign-go-tool", "verify-go-tool")
 	return append(steps, urMacosArchSteps...)
 }
 
@@ -153,7 +158,9 @@ func newUrMacosHarness(t *testing.T) *urMacosHarness {
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur"), "#!/bin/sh\necho ur darwin/"+arch+"\n")
+		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur-go-tool"), "#!/bin/sh\necho ur-go-tool darwin/"+arch+"\n")
 	}
+	copyTestContent(t, filepath.Join(directory, "bin", "ur-go-library.zip"), "library\n")
 	// the helper for darwin/arm64 alone: macOS on Intel gets remote models only
 	writeTestScript(t, filepath.Join(directory, "bin", "darwin", "arm64", "ur-engine"), "#!/bin/sh\necho ur-engine darwin/arm64\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "LICENSE"), "license\n")
@@ -295,6 +302,10 @@ func TestUrBundleHoldsItsProfile(t *testing.T) {
 		strings.Contains(enginePlist, "@VERSION") {
 		t.Errorf("the helper's Info.plist is not its own, filled:\n%s", enginePlist)
 	}
+	// the compiler of Go apps and its library, where a signed bundle can hold them (§58.3)
+	if contents["ur.app/Contents/Helpers/ur-go-tool"] != "#!/bin/sh\necho ur-go-tool darwin/arm64\n" || contents["ur.app/Contents/Resources/ur-go-library.zip"] != "library\n" {
+		t.Errorf("the arm64 bundle holds no compiler or library of Go apps: %v", slices.Sorted(maps.Keys(contents)))
+	}
 	if _, ok := contents["ur.app/Contents/Helpers/ur-engine.app/Contents/embedded.provisionprofile"]; ok {
 		t.Error("the helper carries a profile, which only restricted entitlements need")
 	}
@@ -335,8 +346,17 @@ func TestUrMacosShipsTheEngineOnArm64Alone(t *testing.T) {
 		t.Fatalf("build-ur-macos.sh failed: %+v", result)
 	}
 	for _, name := range urMacosArchiveNames(t, filepath.Join(harness.out, "ur-"+urTestVersion+"-darwin-amd64.tar.gz")) {
-		if strings.Contains(name, "ur-engine") || strings.Contains(name, "Helpers") {
+		if strings.Contains(name, "ur-engine") || strings.Contains(name, "Helpers/") && !strings.HasSuffix(name, "Helpers/ur-go-tool") {
 			t.Errorf("the amd64 bundle holds %s", name)
+		}
+	}
+	for _, name := range []string{"darwin/amd64/ur-go-tool", "ur-go-library.zip"} {
+		bare := newUrMacosHarness(t)
+		if err := os.Remove(filepath.Join(bare.directory, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
+		if result := bare.run(); result.exitCode == 0 || strings.Contains(result.events, "sign-") || len(bare.written()) != 0 {
+			t.Errorf("a bundle went on without %s: %+v %v", name, result, bare.written())
 		}
 	}
 	stray := newUrMacosHarness(t)

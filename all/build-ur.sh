@@ -7,14 +7,15 @@
 #      engine's helper, by `make engine` with the same flags and the ur_engine tag, for the four targets
 #      with an engine build, darwin/arm64, linux/amd64, linux/arm64 and windows/amd64; macOS on Intel and
 #      Windows on arm64 get remote models only, so none for them (DESIGN-COMPUTE §6.5, Appendix D's §4.10
-#      row; INFER-M11-05).
+#      row; INFER-M11-05). Then the compiler and the library of Go apps, by `make go-apps`: ur-go-tool for
+#      each of the six targets, and ur-go-library.zip, one file for all of them (DESIGN-COMPUTE §58.3).
 #   2. Each binary must keep cli's gVisor fork and connect's sctp fork, read by go version -m: the
 #      release fixture strips every replace and cannot see this (reading 3).
 #   3. sidecar's TestHygieneReleaseBinary over all ten, the row that refuses a release leg built with
 #      sidecar_testhooks.
 #   4. This host's ur runs --version, and on a release tree prints the release's version.
 #   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine,
-#      LICENSE and NOTICE.
+#      ur-go-tool, ur-go-library.zip, LICENSE and NOTICE.
 #   6. build-ur-macos.sh: the notarized ur.app's .tar.gz and .pkg (REPO-M1-02).
 #   7. build-ur-linux.sh: the .deb, .rpm and .pkg.tar.zst (REPO-M1-03).
 #   8. build-ur-windows.sh: the signed .zip (REPO-M1-03).
@@ -76,12 +77,18 @@ echo ">>> ur $EXTERNAL_WARP_VERSION for six targets, SOURCE_DATE_EPOCH $SOURCE_D
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO"
 echo ">>> ur-engine for the four targets with an engine build"
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO"
+echo ">>> the compiler and the library of Go apps"
+"$MAKE" -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$work/bin" GO="$GO"
+[ -s "$work/bin/ur-go-library.zip" ] || ur_die "make go-apps wrote no ur-go-library.zip at $work/bin"
 
 binaries=()
 for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
   binary="$work/bin/$target/ur"
   engine="$work/bin/$target/ur-engine"
-  case "$target" in windows/*) binary="$binary.exe" engine="$engine.exe" ;; esac
+  go_tool="$work/bin/$target/ur-go-tool"
+  case "$target" in windows/*) binary="$binary.exe" engine="$engine.exe" go_tool="$go_tool.exe" ;; esac
+  # Go's own compiler and no program of sidecar's, so the checks below, for its forks and its tags, aren't for it
+  [ -s "$go_tool" ] || ur_die "make go-apps wrote no ur-go-tool for $target at $go_tool"
   [ -s "$binary" ] || ur_die "make build wrote no ur for $target at $binary"
   binaries+=("$binary")
   case "$target" in
@@ -142,6 +149,7 @@ echo ">>> $host_target: $version_line"
 for arch in amd64 arm64; do
   "$URARCHIVE" tar -o "$OUT_DIR/ur-$EXTERNAL_WARP_VERSION-linux-$arch.tar.gz" -mtime "$SOURCE_DATE_EPOCH" \
     "ur=$work/bin/linux/$arch/ur" "git-remote-ur@ur" "git-credential-ur@ur" "ur-engine=$work/bin/linux/$arch/ur-engine" \
+    "ur-go-tool=$work/bin/linux/$arch/ur-go-tool" "ur-go-library.zip=$work/bin/ur-go-library.zip" \
     "LICENSE=$sidecar_module/LICENSE" "NOTICE=$sidecar_module/NOTICE"
 done
 

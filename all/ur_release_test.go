@@ -104,7 +104,8 @@ func writeTestScript(t *testing.T, path string, content string) {
 }
 
 // make: build writes the six targets' ur, engine the four targets' ur-engine (UR_STUB_ENGINE_TARGETS in place of
-// them where set), each a script printing its name and target.
+// them where set), go-apps the six targets' ur-go-tool (without $UR_STUB_NO_GO_TOOL's) and the one library
+// (none with UR_STUB_NO_GO_LIBRARY), each a script printing its name and target.
 const urStubMake = `#!/bin/sh
 printf 'make %s\n' "$*" >> "$UR_STUB_LOG"
 out=""
@@ -112,7 +113,7 @@ goal=build
 for argument in "$@"; do
     case "$argument" in
         OUT=*) out="${argument#OUT=}" ;;
-        build | engine) goal="$argument" ;;
+        build | engine | go-apps) goal="$argument" ;;
     esac
 done
 base=ur
@@ -121,7 +122,13 @@ if [ "$goal" = engine ]; then
     base=ur-engine
     targets="${UR_STUB_ENGINE_TARGETS:-darwin/arm64 linux/amd64 linux/arm64 windows/amd64}"
 fi
+if [ "$goal" = go-apps ]; then
+    base=ur-go-tool
+    mkdir -p "$out"
+    [ -n "${UR_STUB_NO_GO_LIBRARY:-}" ] || echo library > "$out/ur-go-library.zip"
+fi
 for target in $targets; do
+    [ "$base $target" != "ur-go-tool ${UR_STUB_NO_GO_TOOL:-}" ] || continue
     name=$base
     case "$target" in windows/*) name=$base.exe ;; esac
     mkdir -p "$out/$target"
@@ -279,13 +286,13 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(steps) != 6 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli build OUT=") ||
-		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli engine OUT=") || !strings.HasPrefix(steps[2], "go test ") ||
-		steps[3] != "macos" || steps[4] != "linux" || steps[5] != "windows" {
+	if len(steps) != 7 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli build OUT=") ||
+		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli engine OUT=") || !strings.HasPrefix(steps[2], "make -C "+home.directory+"/sidecar/cli go-apps OUT=") ||
+		!strings.HasPrefix(steps[3], "go test ") || steps[4] != "macos" || steps[5] != "linux" || steps[6] != "windows" {
 		t.Errorf("build-ur.sh ran %q", steps)
 	}
 	// six ur and four ur-engine (DESIGN-COMPUTE §6.5's desktop row: macOS on Intel and Windows on arm64 get none)
-	binaries := strings.Fields(strings.TrimPrefix(steps[2], "go test "))
+	binaries := strings.Fields(strings.TrimPrefix(steps[3], "go test "))
 	engines := []string{}
 	for _, binary := range binaries {
 		if name := filepath.Base(binary); strings.HasPrefix(name, "ur-engine") {
@@ -309,6 +316,21 @@ func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
 		code, output := home.run("UR_STUB_ENGINE_TARGETS=" + targets)
 		if code == 0 || !strings.Contains(output, "ur-engine for") {
 			t.Fatalf("make engine for %q went on: %d\n%s", targets, code, output)
+		}
+		if written := home.written(); len(written) != 0 {
+			t.Errorf("a refused build wrote %v", written)
+		}
+	}
+}
+
+// Without the compiler of Go apps for one of the six targets, or without their library, the build stops before any package is
+// made (DESIGN-COMPUTE §58.3).
+func TestBuildUrShipsTheGoCompilerForEveryTarget(t *testing.T) {
+	for _, missing := range []string{"UR_STUB_NO_GO_LIBRARY=1", "UR_STUB_NO_GO_TOOL=darwin/amd64", "UR_STUB_NO_GO_TOOL=windows/arm64"} {
+		home := newUrBuildHome(t)
+		code, output := home.run(missing)
+		if code == 0 || !strings.Contains(output, "make go-apps wrote no ur-go-") {
+			t.Fatalf("%s went on: %d\n%s", missing, code, output)
 		}
 		if written := home.written(); len(written) != 0 {
 			t.Errorf("a refused build wrote %v", written)
@@ -349,7 +371,10 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 		if strings.HasPrefix(header.Name, "git-") && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
 			t.Errorf("%s is %c to %q, not a link to ur", header.Name, header.Typeflag, header.Linkname)
 		}
-		if header.Name == "ur" || header.Name == "ur-engine" {
+		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine", "ur-go-tool"}, header.Name) {
+			t.Errorf("%s has the mode %o", header.Name, header.Mode)
+		}
+		if header.Name == "ur" || header.Name == "ur-engine" || header.Name == "ur-go-tool" {
 			content, err := io.ReadAll(reader)
 			if err != nil {
 				t.Fatal(err)
@@ -359,7 +384,7 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
+	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine", "ur-go-library.zip", "ur-go-tool"}; !slices.Equal(names, want) {
 		t.Errorf("the archive holds %v, want %v", names, want)
 	}
 }
