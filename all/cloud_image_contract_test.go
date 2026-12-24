@@ -739,11 +739,16 @@ go() {
 	return runUrRegion(t, setup)
 }
 
+// Where the template is in the release's sidecar checkout: run.sh's go_mod_fork has moved the root module
+// into its version directory by then.
+const cloudTestTemplateSource = "v2026/cloud_aws_stack.json"
+
 // A sidecar checkout whose one commit holds template as cloud_aws_stack.json, and that commit.
 func newCloudTestSidecar(t *testing.T, template string) (string, string) {
 	t.Helper()
 	sidecar := t.TempDir()
-	copyTestContent(t, filepath.Join(sidecar, "cloud_aws_stack.json"), template)
+	copyTestContent(t, filepath.Join(sidecar, cloudTestTemplateSource), template)
+	copyTestContent(t, filepath.Join(sidecar, "v2026", "infer_manifest.json"), "{}\n")
 	for _, arguments := range [][]string{{"init", "-q", "-b", "sidecar"}, {"add", "-A"}, {"commit", "-q", "-m", "Release"}} {
 		command := exec.Command("git", append([]string{"-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}, arguments...)...)
 		command.Dir = sidecar
@@ -763,7 +768,7 @@ func newCloudTestSidecar(t *testing.T, template string) (string, string) {
 // then uploads both after the sums are made.
 func TestCloudImageRunAddsTheManifestAndTemplateToTheSums(t *testing.T) {
 	sidecar, commit := newCloudTestSidecar(t, cloudTestTemplate)
-	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
+	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource))
 	result := runCloudUrRegion(t, sidecar, filepath.Dir(pipeline.manifest), pipeline.cloud.manifest)
 	if result.exitCode != 0 {
 		t.Fatalf("the ur region failed: %+v", result)
@@ -796,20 +801,20 @@ func TestCloudImageRunRefusesAManifestNotOfThisRelease(t *testing.T) {
 			t.Errorf("%s reached the sums: %+v", name, result)
 		}
 	}
-	refused("a manifest of another commit", runCloudPipeline(t, "0.0.0-123", strings.Repeat("b", 40), filepath.Join(sidecar, "cloud_aws_stack.json")))
+	refused("a manifest of another commit", runCloudPipeline(t, "0.0.0-123", strings.Repeat("b", 40), filepath.Join(sidecar, cloudTestTemplateSource)))
 
 	changed := filepath.Join(t.TempDir(), "cloud_aws_stack.json")
 	copyTestContent(t, changed, strings.Replace(cloudTestTemplate, "AWS::EC2::VPC", "AWS::EC2::Subnet", 1))
 	refused("a template filled from another source", runCloudPipeline(t, "0.0.0-123", commit, changed))
 
-	missing := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
+	missing := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource))
 	if err := os.Remove(missing.template); err != nil {
 		t.Fatal(err)
 	}
 	refused("a release without its filled template", missing)
 
-	ours := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
-	if err := os.Remove(filepath.Join(sidecar, "cloud_aws_stack.json")); err != nil {
+	ours := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource))
+	if err := os.Remove(filepath.Join(sidecar, cloudTestTemplateSource)); err != nil {
 		t.Fatal(err)
 	}
 	refused("a release commit without its template source", ours)
@@ -998,7 +1003,7 @@ func TestCloudImageReleaseTemplateIsSidecarsWithItsAmis(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkout, commit := newCloudTestSidecar(t, string(source))
-	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(checkout, "cloud_aws_stack.json"))
+	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(checkout, cloudTestTemplateSource))
 	filled, err := os.ReadFile(pipeline.template)
 	if err != nil {
 		t.Fatal(err)
