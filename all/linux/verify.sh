@@ -99,6 +99,38 @@ exclude_check() {
   fi
 }
 
+# ur-unlock runs as root, so nobody but root may change it or what the bus and polkit are told of it. It is not setuid: the
+# bus starts it through its unit.
+unlock_helper_installed() {
+  local file want
+  while read -r want file; do
+    [ "$(stat -c '%a %U:%G' "${file}")" = "${want} root:root" ] || return 1
+  done <<EOF
+755 /usr/lib/urnetwork
+755 /usr/lib/urnetwork/ur-unlock
+644 /lib/systemd/system/ur-unlock.service
+644 /usr/share/dbus-1/system.d/network.ur.Unlock1.conf
+644 /usr/share/dbus-1/system-services/network.ur.Unlock1.service
+644 /usr/share/polkit-1/actions/network.ur.unlock.policy
+EOF
+}
+
+# roots_alone — every file and folder of a package listing on stdin ("<mode> <owner>/<group> ...", as tar and dpkg-deb print
+# it) is root's, writable by nobody else and not setuid or setgid. ur-unlock and urnetworkd run as root from
+# /usr/lib/urnetwork, so whoever could write there would be root. The modes of a symlink mean nothing.
+roots_alone() {
+  awk '{ n++ }
+    $2 != "root/root" && $2 != "0/0" { print "not root alone: " $0 > "/dev/stderr"; bad = 1 }
+    $1 !~ /^l/ && ($1 ~ /^.....w/ || $1 ~ /^........w/ || $1 ~ /[sS]/) { print "not root alone: " $0 > "/dev/stderr"; bad = 1 }
+    END { exit bad || !n }'
+}
+deb_roots_alone()  { dpkg-deb -c "${DEB}" >"${WORK}/deb-owners.txt" && roots_alone <"${WORK}/deb-owners.txt"; }
+arch_roots_alone() { tar --zstd --numeric-owner -tvf "${ARCH_PKG}" >"${WORK}/arch-owners.txt" && roots_alone <"${WORK}/arch-owners.txt"; }
+rpm_roots_alone() {
+  rpm -qp --qf '[%{FILEMODES:perms} %{FILEUSERNAME}/%{FILEGROUPNAME} %{FILENAMES}\n]' "${RPM}" >"${WORK}/rpm-owners.txt" 2>/dev/null &&
+    roots_alone <"${WORK}/rpm-owners.txt"
+}
+
 # ur_check <label> <cmd...> — check the app's own ur, or say why not when this
 # build was given none (build-arch.sh's UR_BIN_DIR)
 ur_check() {
@@ -396,6 +428,7 @@ if [ ! -f "${DEB}" ]; then
 else
   pass ".deb present ($(du -h "${DEB}" | cut -f1))"
   check ".deb metadata readable (dpkg-deb --info)" dpkg-deb --info "${DEB}"
+  check "everything in the .deb is root's, writable by nobody else" deb_roots_alone
 
   if dpkg -i "${DEB}" >"${WORK}/dpkg-i.log" 2>&1; then
     pass "dpkg -i installs the daemon package"
@@ -409,6 +442,7 @@ else
   ur_check "installed: /usr/lib/urnetwork/ur (the app's own)"  test -x /usr/lib/urnetwork/ur
   ur_check "installed: /usr/lib/urnetwork/ur-engine"        test -x /usr/lib/urnetwork/ur-engine
   ur_check "the installed ur answers the app"               app_ur_answers
+  ur_check "installed: the unlock helper, root's, not setuid" unlock_helper_installed
   check "installed: /usr/bin/urnetwork (launcher)"          test -x /usr/bin/urnetwork
   exclude_check "installed: ${EXCLUDE_LAUNCHER} (split tunnel launcher)" test -x "${EXCLUDE_LAUNCHER}"
   exclude_check "split tunnel launcher runs (--help prints its usage)"   exclude_launcher_runs
@@ -456,6 +490,7 @@ else
   fi
   check "purge removed /usr/lib/urnetwork/urnetworkd"  test ! -e /usr/lib/urnetwork/urnetworkd
   ur_check "purge removed /usr/lib/urnetwork/ur"       test ! -e /usr/lib/urnetwork/ur
+  ur_check "purge removed the unlock helper"           test ! -e /usr/lib/urnetwork/ur-unlock
   check "purge removed /usr/bin/urnetwork"             test ! -e /usr/bin/urnetwork
   exclude_check "purge removed ${EXCLUDE_LAUNCHER}"    test ! -e "${EXCLUDE_LAUNCHER}"
 fi
@@ -512,6 +547,8 @@ else
   fi
 
   ur_check "rpm ships /usr/lib/urnetwork/ur, executable" rpm_ships_executable "${RPM}" /usr/lib/urnetwork/ur
+  ur_check "rpm ships the unlock helper, executable" rpm_ships_executable "${RPM}" /usr/lib/urnetwork/ur-unlock
+  check "everything in the rpm is root's, writable by nobody else" rpm_roots_alone
   exclude_check "rpm ships ${EXCLUDE_LAUNCHER}, executable" rpm_ships_executable "${RPM}" "${EXCLUDE_LAUNCHER}"
 fi
 
@@ -550,6 +587,9 @@ else
 
   ur_check "Arch package ships /usr/lib/urnetwork/ur, executable" \
     arch_pkg_ships_executable "${ARCH_PKG}" usr/lib/urnetwork/ur
+  ur_check "Arch package ships the unlock helper, executable" \
+    arch_pkg_ships_executable "${ARCH_PKG}" usr/lib/urnetwork/ur-unlock
+  check "everything in the Arch package is root's, writable by nobody else" arch_roots_alone
   exclude_check "Arch package ships ${EXCLUDE_LAUNCHER}, executable" \
     arch_pkg_ships_executable "${ARCH_PKG}" "${EXCLUDE_LAUNCHER#/}"
 fi
