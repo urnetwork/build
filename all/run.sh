@@ -2153,6 +2153,19 @@ go_mod_fork_update () {
 }
 
 
+# cli is a module of its own that is never tagged, so a package of its keeps its unversioned path:
+# cli/ur, its program, imports the library beside it, and sdk/cgo, whose Windows and Linux libraries
+# run ur's daemon in the apps' own process, imports it from there. The root's pass has written
+# .../sidecar/v2026/cli, which the root's tag does not hold. Run from the top of a repository that
+# names cli, after the root's go_edit_require_subpackages. It is a function of its own because
+# go_edit_restore_nested_modules looks for the module below the working directory, and sdk's is
+# beside it.
+sidecar_cli_restore_paths () {
+    if [ -n "$GO_MOD_SUFFIX" ]; then
+        find . \( -iname '*.go' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "s|\"github\.com/urnetwork/sidecar${GO_MOD_SUFFIX}/cli\([/\"]\)|\"github.com/urnetwork/sidecar/cli\1|g" {} +
+    fi
+}
+
 # The sidecar repository's release, as named functions so that its tests run this
 # code and not a copy of it. One repository holds three things: the root module,
 # smtpproof, which is a module of its own with its own tag, and cli and mlsinterop,
@@ -2163,8 +2176,9 @@ go_mod_fork_update () {
 # round writes .../sidecar/v2026/smtpproof, a package that does not exist.
 #
 # go_mod_edit_module changes the go.mod in its working directory while the seds walk
-# the whole tree, so each nested go.mod takes its own edits below. A subpackage of
-# cli/ or mlsinterop/ would be rewritten as one of the root's: keep each one package.
+# the whole tree, so each nested go.mod takes its own edits below. cli's own paths go
+# back after the root's pass. A subpackage of mlsinterop/ would be rewritten as one of
+# the root's: keep it one package.
 #
 # The generated .pb.go files are committed and go through the seds like any other
 # Go file. protoc never runs on a version branch, so one module identity registers
@@ -2186,6 +2200,7 @@ sidecar_release_edit () {
     go_edit_require_subpackages github.com/urnetwork/sidecar/smtpproof &&
     go_mod_edit_module github.com/urnetwork/sidecar &&
     go_edit_require_subpackages github.com/urnetwork/sidecar &&
+    sidecar_cli_restore_paths &&
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_edit_require_subpackages github.com/urnetwork/connect &&
@@ -2265,7 +2280,8 @@ sidecar_release_publish () {
 # smtpproof's two lines first, which is why this does not name smtpproof.
 sidecar_release_consumer_edit () {
     go_mod_edit_require github.com/urnetwork/sidecar &&
-    go_edit_require_subpackages github.com/urnetwork/sidecar
+    go_edit_require_subpackages github.com/urnetwork/sidecar &&
+    sidecar_cli_restore_paths
 }
 
 # What each module that requires operator-core adds to its release edit (owner decision 251), every
@@ -2603,7 +2619,10 @@ error_trap 'sidecar make check'
 # The android binding and the desktop c abi (sdk/cgo) build the sdk's hotspot
 # proxy (sdk/hotspot), which imports the proxy repo, and it brings userwireguard:
 # both modules require the tagged proxy and userwireguard. The js module builds
-# no package that imports it, so it needs neither.
+# no package that imports it, so it needs neither. The desktop c abi alone also
+# links sidecar/cli, ur's daemon, which runs in the Windows and Linux apps' own
+# process: cli stays an untagged module beside it, and its prover's tag is
+# required here as cli requires it.
 (cd $BUILD_HOME/sdk/build &&
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
@@ -2623,6 +2642,7 @@ error_trap 'sdk build edit'
     go_mod_edit_require github.com/urnetwork/glog &&
     go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
+    go_mod_edit_require github.com/urnetwork/sidecar/smtpproof &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
     go_mod_edit_require github.com/urnetwork/proxy &&

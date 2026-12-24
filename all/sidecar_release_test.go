@@ -32,7 +32,7 @@ var sidecarReleaseFunctionNames = []string{
 	"go_edit_require", "go_edit_require_subpackages", "go_mod_drop_require", "go_mod_edit_module",
 	"go_mod_edit_require", "go_mod_edit_gvisor", "go_mod_fork_rebase_local_replaces",
 	"go_mod_fork_prepare", "go_mod_fork_tidy", "go_mod_fork", "git_commit", "git_tag",
-	"sidecar_release_edit", "smtpproof_release_edit", "smtpproof_git_tag", "sidecar_cli_release_edit",
+	"sidecar_cli_restore_paths", "sidecar_release_edit", "smtpproof_release_edit", "smtpproof_git_tag", "sidecar_cli_release_edit",
 	"sidecar_release_publish", "sidecar_release_consumer_edit",
 }
 
@@ -153,11 +153,22 @@ replace github.com/urnetwork/glog => ../../glog
 
 replace gvisor.dev/gvisor => ../../gvisor
 `,
-	"cli/main.go": `package main
+	"cli/program.go": `package cli
 
 import (
 	_ "github.com/urnetwork/sidecar"
 	_ "github.com/urnetwork/sidecar/smtpproof"
+)
+`,
+	"cli/engine/engine.go": "package engine\n",
+	"cli/client/client.go": "package client\n\nimport _ \"github.com/urnetwork/sidecar/client\"\n",
+	"cli/ur/main.go": `package main
+
+import (
+	_ "github.com/urnetwork/sidecar/cli"
+	_ "github.com/urnetwork/sidecar/cli/engine"
+	_ "github.com/urnetwork/sidecar/client"
+	_ "github.com/urnetwork/sidecar/protocol"
 )
 
 func main() {}
@@ -334,17 +345,28 @@ func TestSidecarReleaseFunctionsEditASyntheticTree(t *testing.T) {
 	if makefile := tree.read(t, "v2026/Makefile"); !strings.Contains(makefile, `"github.com/urnetwork/sidecar/v2026/protocol"`) {
 		t.Errorf("the Makefile's quoted path was not rewritten:\n%s", makefile)
 	}
-	main := tree.read(t, "cli/main.go")
+	program := tree.read(t, "cli/program.go")
 	for _, want := range []string{`"github.com/urnetwork/sidecar/v2026"`, `"github.com/urnetwork/sidecar/smtpproof/v2026"`} {
+		if !strings.Contains(program, want) {
+			t.Errorf("cli/program.go lacks %s:\n%s", want, program)
+		}
+	}
+	// cli is never tagged, so its own packages keep their paths, and one of the root's whose name only begins as cli's
+	// does takes the root's tag
+	main := tree.read(t, "cli/ur/main.go")
+	for _, want := range []string{
+		`"github.com/urnetwork/sidecar/cli"`, `"github.com/urnetwork/sidecar/cli/engine"`,
+		`"github.com/urnetwork/sidecar/v2026/client"`, `"github.com/urnetwork/sidecar/v2026/protocol"`,
+	} {
 		if !strings.Contains(main, want) {
-			t.Errorf("cli/main.go lacks %s:\n%s", want, main)
+			t.Errorf("cli/ur/main.go lacks %s:\n%s", want, main)
 		}
 	}
 
 	// the tree moved, the nested modules stayed, and the documents stayed out of the module
 	for _, name := range []string{"v2026/LICENSE", "v2026/NOTICE", "v2026/README.md", "v2026/RECORD.md", "v2026/protocol/protocol.go",
 		"DESIGN.md", "DESIGN-REVIEW1.md", "HANDOFF.md", "FEEDBACK-SYSTEM.md", "design/source/a.md", "research_notes/note.md",
-		"cli/main.go", "mlsinterop/doc.go", "smtpproof/v2026/doc.go"} {
+		"cli/ur/main.go", "mlsinterop/doc.go", "smtpproof/v2026/doc.go"} {
 		if _, err := os.Stat(filepath.Join(tree.sidecar, filepath.FromSlash(name))); err != nil {
 			t.Errorf("%s is not where the release leaves it: %v", name, err)
 		}
@@ -433,12 +455,12 @@ func TestRunFailsOnAnEmptyVersion(t *testing.T) {
 func TestRunRewritesSmtpproofBeforeTheRootInEveryRepo(t *testing.T) {
 	tree := newSidecarReleaseTree(t, "")
 	tree.mustRun(t, "go_edit_require_subpackages github.com/urnetwork/sidecar/smtpproof && go_edit_require_subpackages github.com/urnetwork/sidecar")
-	if main := tree.read(t, "cli/main.go"); !strings.Contains(main, `"github.com/urnetwork/sidecar/smtpproof/v2026"`) || strings.Contains(main, `sidecar/v2026/smtpproof`) {
+	if main := tree.read(t, "cli/program.go"); !strings.Contains(main, `"github.com/urnetwork/sidecar/smtpproof/v2026"`) || strings.Contains(main, `sidecar/v2026/smtpproof`) {
 		t.Fatalf("smtpproof first did not hold its path:\n%s", main)
 	}
 	reversed := newSidecarReleaseTree(t, "")
 	reversed.mustRun(t, "go_edit_require_subpackages github.com/urnetwork/sidecar && go_edit_require_subpackages github.com/urnetwork/sidecar/smtpproof")
-	if main := reversed.read(t, "cli/main.go"); !strings.Contains(main, `sidecar/v2026/smtpproof`) {
+	if main := reversed.read(t, "cli/program.go"); !strings.Contains(main, `sidecar/v2026/smtpproof`) {
 		t.Fatalf("the reversed order should write the broken path, or this test shows nothing:\n%s", main)
 	}
 
@@ -501,10 +523,14 @@ func TestRunPointsEachSidecarConsumerAtTheTags(t *testing.T) {
 	if server := componentRegion(t, starts["server"], consumers["server"]); !strings.Contains(server, "go_mod_edit_require "+smtpproofModule) {
 		t.Error("server does not take smtpproof's tag")
 	}
-	for _, name := range []string{"sdk build", "sdk cgo", "sdk js", "sdk"} {
+	for _, name := range []string{"sdk build", "sdk js", "sdk"} {
 		if strings.Contains(componentRegion(t, starts[name], consumers[name]), "smtpproof") {
-			t.Errorf("%s names smtpproof, and sdk's graph must hold no prover", name)
+			t.Errorf("%s names smtpproof, and the graph of the phones, the Mac and the page must hold no prover", name)
 		}
+	}
+	// the desktop C library alone runs ur's daemon, and so its prover, in the app's process (owner decisions 1226, 1227)
+	if cgo := componentRegion(t, starts["sdk cgo"], consumers["sdk cgo"]); strings.Count(cgo, "go_mod_edit_require "+smtpproofModule+" ") != 1 {
+		t.Errorf("sdk cgo does not take smtpproof's tag once, which sidecar/cli requires:\n%s", cgo)
 	}
 }
 

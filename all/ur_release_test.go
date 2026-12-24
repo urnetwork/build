@@ -183,7 +183,7 @@ func newUrBuildHome(t *testing.T) *urBuildHome {
 	writeTestScript(t, filepath.Join(self.bin, "go"), urStubGo)
 
 	sidecar := filepath.Join(directory, "sidecar")
-	for name, content := range map[string]string{"LICENSE": "license\n", "NOTICE": "notice\n", "check/doc.go": "package check\n", "cli/main.go": "package main\n"} {
+	for name, content := range map[string]string{"LICENSE": "license\n", "NOTICE": "notice\n", "check/doc.go": "package check\n", "cli/ur/main.go": "package main\n"} {
 		copyTestContent(t, filepath.Join(sidecar, filepath.FromSlash(name)), content)
 	}
 	git := func(arguments ...string) {

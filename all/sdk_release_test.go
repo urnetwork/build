@@ -33,7 +33,7 @@ const (
 var sdkReleaseEditFunctionNames = []string{
 	"go_edit_require", "go_edit_require_subpackages", "go_edit_restore_nested_modules", "go_mod_drop_require",
 	"go_mod_edit_module", "go_mod_edit_require", "go_mod_edit_gvisor", "go_mod_fork_rebase_local_replaces",
-	"go_mod_fork_prepare", "go_mod_fork_tidy", "go_mod_fork", "sidecar_release_consumer_edit",
+	"go_mod_fork_prepare", "go_mod_fork_tidy", "go_mod_fork", "sidecar_cli_restore_paths", "sidecar_release_consumer_edit",
 	"operator_core_release_consumer_edit",
 }
 
@@ -103,6 +103,8 @@ replace github.com/urnetwork/sdk => ..
 	"cgo/main.go":        "package main\n\nimport (\n\t_ \"github.com/urnetwork/sdk\"\n\t_ \"github.com/urnetwork/sdk/sub\"\n)\n\nfunc main() {}\n",
 	"cgo/abitest/doc.go": "package abitest\n",
 	"cgo/main_test.go":   "package main\n\nimport _ \"github.com/urnetwork/sdk/cgo/abitest\"\n",
+	// sidecar's cli, an untagged module, beside a package of the root's that its name begins
+	"cgo/in_app.go": "package main\n\nimport (\n\t_ \"github.com/urnetwork/sidecar/cli\"\n\t_ \"github.com/urnetwork/sidecar/client\"\n)\n",
 	// one line naming the nested module's package and the root's, which the root's pass rewrites together
 	"cgo/Makefile": "check:\n\tgo vet \"github.com/urnetwork/sdk/cgo/abitest\" \"github.com/urnetwork/sdk/sub\"\n",
 	"js/go.mod": `module github.com/urnetwork/sdk/js
@@ -271,6 +273,7 @@ func TestSdkReleaseEditKeepsNestedModulePaths(t *testing.T) {
 		"build/main.go":          {`"` + sdkTagRoot + `"`},
 		"cgo/main.go":            {`"` + sdkTagRoot + `"`, `"` + sdkTagRoot + `/sub"`},
 		"cgo/main_test.go":       {`"` + sdkRootModule + `/cgo/abitest"`},
+		"cgo/in_app.go":          {`"github.com/urnetwork/sidecar/cli"`, `"github.com/urnetwork/sidecar/v2026/client"`},
 		"cgo/Makefile":           {`"` + sdkRootModule + `/cgo/abitest" "` + sdkTagRoot + `/sub"`},
 		"js/main.go":             {`"` + sdkTagRoot + `"`, `"` + sdkRootModule + `/js/worker"`},
 		"packaging/main.go":      {`"` + sdkRootModule + `/packaging/release"`},

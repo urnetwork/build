@@ -90,7 +90,7 @@ var fixtureReleaseModules = []struct {
 var fixtureFunctionNames = []string{
 	"go_edit_require", "go_edit_require_subpackages", "go_edit_restore_nested_modules", "go_mod_drop_require", "go_mod_edit_module",
 	"go_mod_edit_require", "go_mod_fork_rebase_local_replaces", "go_mod_fork_prepare", "go_mod_fork_tidy",
-	"go_mod_fork", "go_mod_fork_update", "git_tag", "sidecar_release_edit", "smtpproof_release_edit",
+	"go_mod_fork", "go_mod_fork_update", "git_tag", "sidecar_cli_restore_paths", "sidecar_release_edit", "smtpproof_release_edit",
 	"smtpproof_git_tag", "sidecar_cli_release_edit", "sidecar_release_publish", "sidecar_release_consumer_edit",
 	"operator_core_release_consumer_edit", "coretest_git_tag",
 }
@@ -419,7 +419,7 @@ func descriptorListingFindings(listing string, wantPaths []string) []string {
 	return findings
 }
 
-// §4.9: sdk's module graph holds no smtpproof, and no module of a prover. graph is go mod graph's
+// §4.9: the module graph of the sdk's root, build and js holds no smtpproof, and no module of a prover. graph is go mod graph's
 // output, and proverModules the paths that only smtpproof brings.
 func proverFindings(label string, graph string, proverModules []string) []string {
 	findings := []string{}
@@ -575,7 +575,7 @@ func (self *releaseFixture) urFindings() []string {
 		}
 	}
 	binary := filepath.Join(self.root, "ur-bin")
-	if _, err := self.goCommand(copied, nil, "build", "-trimpath", "-o", binary, "."); err != nil {
+	if _, err := self.goCommand(copied, nil, "build", "-trimpath", "-o", binary, "./ur"); err != nil {
 		return append(findings, fmt.Sprintf("ur does not build from cli/ at the tags: %v", err))
 	}
 	output, err := exec.Command(binary, "--version").CombinedOutput()
@@ -655,6 +655,16 @@ func (self *releaseFixture) sdkFindings() []string {
 		}
 		if !strings.Contains(graph, fixtureSidecarRoot+"@v"+fixtureExternalVersion) {
 			findings = append(findings, fmt.Sprintf("sdk's %s does not require the root's tag", module))
+		}
+		// the desktop C library alone links ur's daemon, whose module requires the prover (owner decisions 1226, 1227)
+		if module == "cgo" {
+			if !strings.Contains(graph, fixtureSmtpproof+"@v"+fixtureExternalVersion) {
+				findings = append(findings, "sdk's cgo does not require smtpproof's tag, which sidecar/cli needs")
+			}
+			if _, err := self.goCommand(directory, nil, "build", "-o", os.DevNull, "."); err != nil {
+				findings = append(findings, fmt.Sprintf("sdk's cgo does not build over sidecar/cli at the tags: %v", err))
+			}
+			continue
 		}
 		findings = append(findings, proverFindings("sdk's "+module, graph, provers)...)
 	}
@@ -857,7 +867,7 @@ func newSmallReleaseFixture(t *testing.T) *releaseFixture {
 	// mlsinterop's tests reach the root, as the real peers' do, so its tidy needs the fork too
 	sidecarFiles["mlsinterop/go.mod"] += "\nrequire github.com/urnetwork/sidecar v0.0.0\n"
 	sidecarFiles["mlsinterop/peer_test.go"] = "package mlsinterop\n\nimport _ \"github.com/urnetwork/sidecar\"\n"
-	sidecarFiles["cli/main.go"] = `package main
+	sidecarFiles["cli/program.go"] = `package cli
 
 import (
 	"fmt"
@@ -866,8 +876,16 @@ import (
 	_ "github.com/urnetwork/sidecar/smtpproof"
 )
 
-func main() {
+func Main() {
 	fmt.Printf("ur %s\n", sidecar.Version)
+}
+`
+	sidecarFiles["cli/ur/main.go"] = `package main
+
+import "github.com/urnetwork/sidecar/cli"
+
+func main() {
+	cli.Main()
 }
 `
 	fixture.write("sidecar", sidecarFiles)
@@ -880,6 +898,10 @@ func main() {
 	sdkNested := func(name string) string {
 		return "module github.com/urnetwork/sdk/" + name + "\n\ngo 1.27.3\n\nrequire github.com/urnetwork/sdk v0.0.0\n\n" + sdkRequires + "\nreplace github.com/urnetwork/sdk => ..\n" + sdkReplaces("../../")
 	}
+	// cgo links sidecar's cli beside its checkout, an untagged module that its require and replace reach in place, and
+	// so the tag of the prover that cli requires (owner decisions 1226, 1227).
+	cgoCli := "\nrequire (\n\tgithub.com/urnetwork/sidecar/cli v0.0.0\n\tgithub.com/urnetwork/sidecar/smtpproof v0.0.0 // indirect\n)\n" +
+		"\nreplace github.com/urnetwork/sidecar/cli => ../../sidecar/cli\n\nreplace github.com/urnetwork/sidecar/smtpproof => ../../sidecar/smtpproof\n"
 	// cgo's tests import a package of cgo's own, as the real cgo's import abitest (QD-844), and js's main
 	// one of js's own, as the real sidecarwasm imports sidecarworker. Neither module is tagged, so both
 	// paths stay unversioned through the root's rewrite, or cgo's tidy stops the release after sdk's tag
@@ -889,8 +911,8 @@ func main() {
 		"sdk.go":              sdkImports,
 		"build/go.mod":        sdkNested("build"),
 		"build/main.go":       "package main\n\nimport _ \"github.com/urnetwork/sdk\"\n\nfunc main() {}\n",
-		"cgo/go.mod":          sdkNested("cgo"),
-		"cgo/main.go":         "package main\n\nimport _ \"github.com/urnetwork/sdk\"\n\nfunc main() {}\n",
+		"cgo/go.mod":          sdkNested("cgo") + cgoCli,
+		"cgo/main.go":         "package main\n\nimport (\n\t_ \"github.com/urnetwork/sdk\"\n\t_ \"github.com/urnetwork/sidecar/cli\"\n)\n\nfunc main() {}\n",
 		"cgo/abitest/doc.go":  "package abitest\n",
 		"cgo/main_test.go":    "package main\n\nimport _ \"" + fixtureSdkCgoAbitest + "\"\n",
 		"js/go.mod":           sdkNested("js"),
