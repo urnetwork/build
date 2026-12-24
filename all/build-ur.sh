@@ -38,6 +38,7 @@
 #                          first, so a caller never picks up a stale one
 #                          (default: ${BUILD_OUT:-$BUILD_HOME/out}/ur)
 #   GO, MAKE               the go and make to run (default: go, make)
+#   UR_GO_APPS_DIR         what `make go-apps` wrote, for a release that has it already (default: made here)
 #   URARCHIVE              a built all/urarchive (default: built here)
 #   The platform scripts' own inputs: see build-ur-macos.sh and build-ur-windows.sh.
 #
@@ -77,9 +78,17 @@ echo ">>> ur $EXTERNAL_WARP_VERSION for six targets, SOURCE_DATE_EPOCH $SOURCE_D
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO"
 echo ">>> ur-engine for the four targets with an engine build"
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO"
-echo ">>> the compiler and the library of Go apps"
-"$MAKE" -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$work/bin" GO="$GO"
-[ -s "$work/bin/ur-go-library.zip" ] || ur_die "make go-apps wrote no ur-go-library.zip at $work/bin"
+if [ -n "${UR_GO_APPS_DIR:-}" ]; then
+  # what is missing here is named below
+  for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+    cp "$UR_GO_APPS_DIR/$target"/ur-go-tool* "$work/bin/$target/" || true
+  done
+  cp "$UR_GO_APPS_DIR/ur-go-library.zip" "$work/bin/ur-go-library.zip" || true
+else
+  echo ">>> the compiler and the library of Go apps"
+  "$MAKE" -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$work/bin" GO="$GO"
+fi
+[ -s "$work/bin/ur-go-library.zip" ] || ur_die "no ur-go-library.zip of make go-apps at ${UR_GO_APPS_DIR:-$work/bin}"
 
 binaries=()
 for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
@@ -88,7 +97,7 @@ for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 wi
   go_tool="$work/bin/$target/ur-go-tool"
   case "$target" in windows/*) binary="$binary.exe" engine="$engine.exe" go_tool="$go_tool.exe" ;; esac
   # Go's own compiler and no program of sidecar's, so the checks below, for its forks and its tags, aren't for it
-  [ -s "$go_tool" ] || ur_die "make go-apps wrote no ur-go-tool for $target at $go_tool"
+  [ -s "$go_tool" ] || ur_die "no ur-go-tool of make go-apps for $target at ${UR_GO_APPS_DIR:-$work/bin}"
   [ -s "$binary" ] || ur_die "make build wrote no ur for $target at $binary"
   binaries+=("$binary")
   case "$target" in

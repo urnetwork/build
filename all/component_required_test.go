@@ -116,6 +116,10 @@ xcrun() {
 }
 node() { record_component_step generate; }
 release_build() { return 0; }
+# go_apps_release_test.go runs these
+go_apps_pack() { return 0; }
+go_apps_unpack() { return 0; }
+go_apps_in_apk() { return 0; }
 release_complete() { return 0; }
 release_state() { return 0; }
 release_sdk_outputs() { print -r -- "$BUILD_HOME/sdk/packaging/release/plan.json"; }

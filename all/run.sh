@@ -1003,6 +1003,39 @@ remove_retired_submodule_checkouts () {
     done
 }
 
+# What the apps, ur and ur.io build Go apps with (sidecar DESIGN-COMPUTE.md 58.3): the folder go-apps, ur's native compilers
+# in <os>/<arch> and its library's zip. Made once, in the preparation below, and taken from here by all of them.
+export UR_GO_APPS_DIR="${BUILD_OUT:-$BUILD_HOME/out}/go-apps"
+go_apps_build () {
+    rm -rf "$UR_GO_APPS_DIR" &&
+    mkdir -p "$UR_GO_APPS_DIR" &&
+    make -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$UR_GO_APPS_DIR" &&
+    (cd "$UR_GO_APPS_DIR" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+}
+# A resumed release goes on with the files it began with, or not at all.
+go_apps_check () {
+    [[ -s "$UR_GO_APPS_DIR/go-apps/manifest.json" ]] && (cd "$UR_GO_APPS_DIR" && shasum -a 256 --status -c SHA256SUMS)
+}
+# Puts the compiler and the library into a phone's or a Mac's app; the script holds each file to the toolchain's own list.
+go_apps_pack () {
+    node "$BUILD_HOME/sdk/goapp/pack.mjs" "$UR_GO_APPS_DIR/go-apps" "$1"
+}
+# F-Droid builds the github APK again from the tag and compares it byte for byte, so that one goes without (owner's decision
+# 1265). Git ignores what go_apps_pack wrote, and this takes just that away.
+go_apps_unpack () {
+    git -C "$BUILD_HOME/android" clean -qfdX -- app/app/goapp/goapp
+}
+# An APK holds the compiler once, or with "none" it doesn't.
+go_apps_in_apk () {
+    local names count
+    names=$(unzip -Z1 "$1") || return 1
+    count=$(print -r -- "$names" | grep -c '^assets/goapp/go-tool\.wasm\.z$')
+    case "${2:-one}:$count" in
+        one:1 | none:0) return 0 ;;
+        *) print -u2 -- "ERROR: $1 holds $count compilers of Go apps"; return 1 ;;
+    esac
+}
+
 if [[ -z "${BUILD_RESUME:-}" ]]; then
 (cd $WARP_HOME/config && git_main)
 error_trap 'pull warp config'
@@ -1293,6 +1326,13 @@ error_trap 'resolve early release registry namespace'
 error_trap 'production release requires bringyour registry namespace'
 release_early_preflight "$BUILD_HOME/server/bringyourctl" future
 error_trap 'early read-only deployment preflight'
+
+# ur.io serves the toolchain of Go apps and names its hash in its code, so it is there before the site's first build.
+builder_message "building the toolchain of Go apps"
+go_apps_build
+error_trap 'the toolchain of Go apps'
+(cd "$WARP_HOME/mmm/ur.io/react" && node scripts/stage-go-toolchain.mjs "$UR_GO_APPS_DIR/go-apps")
+error_trap 'ur.io: the toolchain of Go apps'
 
 # Build both sites with their complete check batteries before any app or
 # service release work: ur.xyz through web, and ur.io through the mmm service
@@ -1615,6 +1655,7 @@ fi
         ur.io/react/src/data/legal.js \
         ur.io/react/src/data/pricing.js \
         ur.io/react/src/i18n/app \
+        ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js \
         ur.io/react/src/styles/fonts.generated.css \
         ur.io/{react,astro}/public/{docs-assets,docs-md,blog-md,fonts/subsets,outages-md} \
         ur.io/{react,astro}/public/{about,agents,buy-data,changelog,index,install,outages,products}.md \
@@ -1965,6 +2006,9 @@ fi
 
 
 fi # full-run source preparation; resume never replays transformations
+
+go_apps_check
+error_trap 'the toolchain of Go apps is not the one this release began with'
 
 go_mod_edit_module () {
     go mod edit -module=$1${GO_MOD_SUFFIX} &&
@@ -3438,6 +3482,14 @@ ${HEADER}
 $a"
     done
 
+    # The github APK is F-Droid's too and goes without the compiler of Go apps (go_apps_unpack). It has a signing key of its
+    # own, so Android puts neither it nor the Play one over the other.
+    local android_apk="\`com.bringyour.network-${EXTERNAL_WARP_VERSION}.apk\`"
+    if [ "$1" ]; then android_apk="the app in this release"; fi
+    RELEASE_BODY="$RELEASE_BODY
+
+On Android, ${android_apk} can't build Go apps, the small programs that you or your agents write in URnetwork. The version from Google Play can. The two can't replace each other: to change, you have to remove the app first, and what is stored only on that phone is then gone."
+
     # THE FULL CHANGELOG, and this is the only place it goes.
     #
     # Every commit in every submodule since the previous release, grouped by
@@ -3840,6 +3892,9 @@ for d in "$HOME/.private_keys" "$HOME/private_keys" "$HOME/.appstoreconnect/priv
 done
 
 
+# for the iPhone's and both Macs' apps, whose project has the folder
+go_apps_pack "$BUILD_HOME/apple/app/goapp"
+error_trap 'the Apple apps: the toolchain of Go apps'
 if release_build ios "$BUILD_HOME/apple/app/build/URnetwork.ipa"; then
 (cd $BUILD_HOME/apple/app &&
     rm -f build/URnetwork.ipa &&
@@ -4165,6 +4220,8 @@ done
 builder_message "linux \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
 
+go_apps_pack "$BUILD_HOME/android/app/app/goapp/goapp"
+error_trap 'the Android app: the toolchain of Go apps'
 if release_build android "$BUILD_HOME/android/app/app/build/outputs/apk/play" "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"; then
 (cd $BUILD_HOME/android/app &&
     ./gradlew clean assemblePlayRelease bundlePlayRelease assembleSolana_dappRelease)
@@ -4176,6 +4233,9 @@ go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/play" \
     "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" \
     "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"
 error_trap 'android Go module link check'
+go_apps_in_apk "$BUILD_HOME/android/app/app/build/outputs/apk/play/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-play-universal-release.apk" &&
+    go_apps_in_apk "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-solana_dapp-universal-release.apk"
+error_trap 'the Android app holds the toolchain of Go apps'
 
 github_release_upload \
     "com.bringyour.network-${EXTERNAL_WARP_VERSION}-play-release.apk" \
@@ -4248,6 +4308,8 @@ fi
 # build in the fdroid server context (all/build-fdroid.sh — uses the ungoogle
 # branch state configured above; also runs standalone)
 # ideally this should not be required, but there are some small differences in the android artifacts apparently due to build environment (macos/arm versus linux/amd perhaps)
+go_apps_unpack
+error_trap 'the F-Droid build goes without the toolchain of Go apps'
 if release_build fdroid "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"; then
 "$BUILD_HOME/all/build-fdroid.sh"
 error_trap 'android github build'
@@ -4256,6 +4318,8 @@ fi
 # The F-Droid build binds its own libgojni.so (gradle buildSdk), so check it too.
 go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"
 error_trap 'android github Go module link check'
+go_apps_in_apk "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-universal-release.apk" none
+error_trap 'the github APK goes without the toolchain of Go apps'
 
 # upload github as the "official" apk which lexicograhpically sorts to the front, for release systems like Obtanium
 github_release_upload \

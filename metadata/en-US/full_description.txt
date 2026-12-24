@@ -26,5 +26,7 @@ URnetwork uses VpnService to route your device traffic through the network. Shar
 
 URnetwork links an external Solana wallet. We do not have custody of your wallet or facilitate swaps within the app.
 
+This version can't build Go apps, the small programs that you or your agents write in URnetwork. The version from Google Play can. The two can't replace each other: to change, you have to remove the app first, and what is stored only on this phone is then gone.
+
 Terms of Use: https://ur.io/terms
 Privacy Policy: https://ur.io/privacy

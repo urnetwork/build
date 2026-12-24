@@ -11,7 +11,8 @@
 # for a release and hands them on in UR_HELPER_DIR; build-linux.sh, linux/build-flatpak.sh and build-windows.sh make their
 # own without it. The Mac apps have none of these: they run the model and the compiler with the system's own means.
 #
-# Inputs (env): BUILD_HOME
+# Inputs (env): BUILD_HOME; UR_GO_APPS_DIR, a folder that `make go-apps` wrote (run.sh makes one for the whole release;
+# default: made here)
 #
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
@@ -39,8 +40,11 @@ if [ -n "$engines" ]; then
   echo ">>> ur-engine for$engines"
   make -C "$BUILD_HOME/sidecar/cli" engine ENGINE_TARGETS="$engines" OUT="$work"
 fi
-echo ">>> the compiler and the library of Go apps"
-make -C "$BUILD_HOME/sidecar/cli" go-apps TARGETS= OUT="$work"
+go_apps="${UR_GO_APPS_DIR:-$work}/go-apps"
+if [ -z "${UR_GO_APPS_DIR:-}" ]; then
+  echo ">>> the compiler and the library of Go apps"
+  make -C "$BUILD_HOME/sidecar/cli" go-apps TARGETS= OUT="$work"
+fi
 
 for target in "$@"; do
   rm -rf "${folder:?}/$target"
@@ -55,10 +59,10 @@ for target in "$@"; do
       ;;
   esac
   for name in manifest.json go-tool.wasm LICENSE; do
-    [ -s "$work/go-apps/$name" ] || helpers_die "make go-apps wrote no $name"
-    cp "$work/go-apps/$name" "$folder/$target/go-apps/$name"
+    [ -s "$go_apps/$name" ] || helpers_die "$go_apps holds no $name"
+    cp "$go_apps/$name" "$folder/$target/go-apps/$name"
   done
-  [ -n "$(find "$work/go-apps/lib" -type f 2>/dev/null)" ] || helpers_die "make go-apps wrote no library"
-  cp -R "$work/go-apps/lib" "$folder/$target/go-apps/lib"
+  [ -n "$(find "$go_apps/lib" -type f 2>/dev/null)" ] || helpers_die "$go_apps holds no library"
+  cp -R "$go_apps/lib" "$folder/$target/go-apps/lib"
   find "$folder/$target/go-apps" -type f -exec chmod 0644 {} +
 done

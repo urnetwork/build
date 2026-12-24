@@ -329,12 +329,31 @@ func TestBuildUrShipsTheGoCompilerForEveryTarget(t *testing.T) {
 	for _, missing := range []string{"UR_STUB_NO_GO_LIBRARY=1", "UR_STUB_NO_GO_TOOL=darwin/amd64", "UR_STUB_NO_GO_TOOL=windows/arm64"} {
 		home := newUrBuildHome(t)
 		code, output := home.run(missing)
-		if code == 0 || !strings.Contains(output, "make go-apps wrote no ur-go-") {
+		if code == 0 || !strings.Contains(output, "no ur-go-") {
 			t.Fatalf("%s went on: %d\n%s", missing, code, output)
 		}
 		if written := home.written(); len(written) != 0 {
 			t.Errorf("a refused build wrote %v", written)
 		}
+	}
+	// a release that made them already hands them over, and make isn't asked again
+	home := newUrBuildHome(t)
+	made := filepath.Join(home.directory, "out", "go-apps")
+	copyTestContent(t, filepath.Join(made, "ur-go-library.zip"), "library\n")
+	for _, tool := range []string{"darwin/amd64/ur-go-tool", "darwin/arm64/ur-go-tool", "linux/amd64/ur-go-tool", "linux/arm64/ur-go-tool", "windows/amd64/ur-go-tool.exe", "windows/arm64/ur-go-tool.exe"} {
+		writeTestScript(t, filepath.Join(made, tool), "tool\n")
+	}
+	if code, output := home.run("UR_GO_APPS_DIR=" + made); code != 0 {
+		t.Fatalf("build-ur.sh failed with the release's files: %d\n%s", code, output)
+	}
+	if log, err := os.ReadFile(home.log); err != nil || strings.Contains(string(log), " go-apps ") {
+		t.Errorf("make go-apps ran again: %v\n%s", err, log)
+	}
+	if err := os.Remove(filepath.Join(made, "windows", "arm64", "ur-go-tool.exe")); err != nil {
+		t.Fatal(err)
+	}
+	if code, output := home.run("UR_GO_APPS_DIR=" + made); code == 0 || !strings.Contains(output, "no ur-go-tool of make go-apps for windows/arm64") {
+		t.Fatalf("a missing compiler went on: %d\n%s", code, output)
 	}
 }
 
