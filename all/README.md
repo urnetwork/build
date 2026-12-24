@@ -68,6 +68,15 @@ before both fresh preparation and the first resume validation. Reapplying this
 setup preserves caller settings and does not append duplicate canonical rules.
 Effective Go input drift still fails validation; setup never changes a seal.
 
+The Go versions of connect and the sdk are settled before they are tagged,
+because a published version can't be taken away again. `gomodulecheck` builds and
+starts a program with the version in a project outside our repositories, where
+go ignores the replace lines of our go.mod. A version that fails the check, or
+whose check can't run, gets a `retract` line for itself. The release goes on,
+and `go get <module>@latest` keeps the last good version. `go-retracted.txt`
+names the broken versions from before this check; each release repeats them and
+the lines of the release before it.
+
 Exact GitHub reconciliation GETs wait on positively identified primary or
 secondary rate limits, honoring reset/Retry-After with at most four attempts
 and a 3700-second total retry budget per request. No extra metadata calls or
