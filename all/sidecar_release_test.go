@@ -105,6 +105,7 @@ import (
 var Version string = ""
 `,
 	"protocol/protocol.go":   "package protocol\n",
+	"client/client.go":       "package client\n",
 	"Makefile":               "check:\n\tgo list \"github.com/urnetwork/sidecar/protocol\"\n",
 	"LICENSE":                "license\n",
 	"NOTICE":                 "notice\n",

@@ -143,6 +143,41 @@ func TestGoAppsInAnApk(t *testing.T) {
 	}
 }
 
+// A release whose sidecar, sdk or site lacks its part stops at its start and names it.
+func TestGoAppsPreflightNamesTheMissingPart(t *testing.T) {
+	parts := map[string]string{
+		"sidecar/cli/Makefile": "build:\n\ttrue\ngo-apps:\n\ttrue\n",
+		"sdk/goapp/pack.mjs":   "pack\n",
+		"warp/mmm/ur.io/react/scripts/stage-go-toolchain.mjs":                   "stage\n",
+		"warp/mmm/ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js": "export\n",
+	}
+	functions := componentFunctions(t, "go_apps_preflight")
+	for _, missing := range []string{"", "sidecar/cli/Makefile", "sdk/goapp/pack.mjs", "warp/mmm/ur.io/react/scripts/stage-go-toolchain.mjs", "warp/mmm/ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js"} {
+		home := t.TempDir()
+		for name, content := range parts {
+			if name != missing {
+				copyTestContent(t, filepath.Join(home, name), content)
+			}
+		}
+		if missing == "sidecar/cli/Makefile" {
+			// a sidecar from before Go apps has the file and no such target
+			copyTestContent(t, filepath.Join(home, missing), "build:\n\ttrue\n")
+		}
+		command := exec.Command("zsh", "-f", "-c", `builder_message() { print -r -- "$1" }
+eval "$1"
+go_apps_preflight`, "preflight", functions)
+		command.Env = environmentWith("BUILD_HOME="+home, "WARP_HOME="+filepath.Join(home, "warp"))
+		output, err := command.CombinedOutput()
+		if missing == "" {
+			if err != nil || len(output) != 0 {
+				t.Errorf("a complete release was refused: %v\n%s", err, output)
+			}
+		} else if err == nil || !strings.Contains(string(output), strings.TrimPrefix(missing, "warp/")) {
+			t.Errorf("without %s: %v\n%s", missing, err, output)
+		}
+	}
+}
+
 // Every taker stands after the check, the F-Droid build after the folder is emptied, and both texts say what its app can't do.
 func TestRunHandsTheGoAppsOn(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
@@ -152,8 +187,8 @@ func TestRunHandsTheGoAppsOn(t *testing.T) {
 	source := string(data)
 	last := -1
 	for _, step := range []string{
-		"\ngo_apps_build\n", "node scripts/stage-go-toolchain.mjs ", `(cd "$WARP_HOME/mmm/mmm" && URNETWORK_ROOT="$BUILD_HOME" make check)`,
-		"goAppToolchain.gen.js", "\ngo_apps_check\n", `go_apps_pack "$BUILD_HOME/apple/app/goapp"`, "if release_build ios ",
+		"\ngo_apps_preflight\n", "\ngo_apps_build\n", "node scripts/stage-go-toolchain.mjs ", `(cd "$WARP_HOME/mmm/mmm" && URNETWORK_ROOT="$BUILD_HOME" make check)`,
+		"goAppToolchain.gen.js \\\n", "\ngo_apps_check\n", `go_apps_pack "$BUILD_HOME/apple/app/goapp"`, "if release_build ios ",
 		`"$BUILD_HOME/all/app-helpers.sh"`, `go_apps_pack "$BUILD_HOME/android/app/app/goapp/goapp"`, "if release_build android ",
 		"\ngo_apps_unpack\n", "if release_build fdroid ", `-github-universal-release.apk" none`, "if release_build cli-ur ",
 	} {

@@ -1006,6 +1006,21 @@ remove_retired_submodule_checkouts () {
 # What the apps, ur and ur.io build Go apps with (sidecar DESIGN-COMPUTE.md 58.3): the folder go-apps, ur's native compilers
 # in <os>/<arch> and its library's zip. Made once, in the preparation below, and taken from here by all of them.
 export UR_GO_APPS_DIR="${BUILD_OUT:-$BUILD_HOME/out}/go-apps"
+# Each repository's part in it has to be there before the hours of work, and before anything is pushed.
+go_apps_preflight () {
+    local part
+    if ! grep -q '^go-apps:' "$BUILD_HOME/sidecar/cli/Makefile" 2>/dev/null; then
+        builder_message "error: sidecar/cli/Makefile has no go-apps target, so no app could build Go apps"
+        return 1
+    fi
+    for part in "$BUILD_HOME/sdk/goapp/pack.mjs" "$WARP_HOME/mmm/ur.io/react/scripts/stage-go-toolchain.mjs" \
+        "$WARP_HOME/mmm/ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js"; do
+        if [[ ! -s "$part" ]]; then
+            builder_message "error: $part is missing, so no app could build Go apps: its repository's main lacks that part"
+            return 1
+        fi
+    done
+}
 go_apps_build () {
     rm -rf "$UR_GO_APPS_DIR" &&
     mkdir -p "$UR_GO_APPS_DIR" &&
@@ -1174,6 +1189,9 @@ if [[ "${BUILD_IP_DATABASES_ONLY:-}" = 1 ]]; then
     error_trap 'IP-database-only refresh'
     exit 0
 fi
+
+go_apps_preflight
+error_trap 'the parts of Go apps'
 
 # Read pins from the selected component recipes, including the manager service,
 # before generators, candidates, version allocation or any image publication.
