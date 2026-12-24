@@ -1508,11 +1508,17 @@ if ! sdk_program_tests=$(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOK
     CARGO_REGISTRY_TOKEN MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SDK_GPG_KEY_ID \
     SDK_SWIFT_GIT_TOKEN CONAN_LOGIN_USERNAME CONAN_PASSWORD SDK_VCPKG_GIT_TOKEN \
     SDK_PACKAGE_VERSION SDK_PACKAGE_CHANNEL WARP_VERSION EXTERNAL_WARP_VERSION
-    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -timeout 10m . 2>&1); then
+    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -v -timeout 10m . 2>&1); then
     print -r -- "$sdk_program_tests"
     sdk_program_failures=$(print -r -- "$sdk_program_tests" | sed -n 's/^--- FAIL: \([^ ]*\).*/\1/p' | head -10 | paste -sd ' ' -)
     builder_message "WARNING: the tests of the SDK package programs failed (${sdk_program_failures:-they did not run to the end}). The build goes on; the SDK packages of this nightly need a look before they are published. The full output is in the build log."
 fi
+# A test that needs a tool this machine doesn't have skips itself and says why.
+# Name each, so that a green step doesn't look as if it had run.
+print -r -- "$sdk_program_tests" | awk '
+    /^=== RUN/ { why = "no reason given" }
+    /^ +[^ ]+_test\.go:[0-9]+: / { why = $0; sub(/^ +[^ ]+ /, "", why) }
+    /^--- SKIP: / { print "SDK package test not run: " $3 " (" why ")" }'
 
 # Cross-platform build guards (owner 2026-12-21). A native run type-checks only
 # the host's files, so a test or file in connect, sdk or server that reaches a
