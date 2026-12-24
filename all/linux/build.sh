@@ -129,9 +129,9 @@ rm -f "${OUT_DIR}/"*.deb "${OUT_DIR}/"*.install.tar.gz "${OUT_DIR}/"*.rpm \
 # the slow image build.
 for arch in ${ARCHES}; do
   have_role daemon && [ -n "${UR_BIN_DIR:-}" ] || continue
-  for name in ur ur-engine; do
+  for name in ur ur-engine ur-unlock/ur-unlock; do
     if [ ! -s "${UR_BIN_DIR}/linux/${arch}/${name}" ]; then
-      echo "ERROR: ${UR_BIN_DIR}/linux/${arch}/${name} is missing — UR_BIN_DIR must hold both for every arch" >&2
+      echo "ERROR: ${UR_BIN_DIR}/linux/${arch}/${name} is missing — UR_BIN_DIR must hold all three for every arch" >&2
       exit 1
     fi
   done
