@@ -229,6 +229,56 @@ func TestGoVersionThatBuildsOutsideIsNotTakenBack(t *testing.T) {
 	}
 }
 
+// The project outside compiles other people's modules and runs them. It gets none
+// of the build's keys, and the program not even git's settings, which can hold
+// one too.
+func TestGoVersionCheckKeepsTheBuildsKeysToItself(t *testing.T) {
+	g := newGoReleases(t)
+	const version = "v2026.12.30-1139000000"
+	keys := []string{"NPM_TOKEN", "MAVEN_CENTRAL_USERNAME", "MAVEN_CENTRAL_PASSWORD", "GITHUB_API_KEY", "SLACK_WEBHOOK"}
+	for _, key := range keys {
+		g.env = append(g.env, key+"=stand-in")
+	}
+	// the module writes down what the program sees, and a git before the real one
+	// what the project's go passes on
+	dir := g.connect(version, pacesByInterface)
+	seen := filepath.Join(g.root, "program.env")
+	g.write("build-"+version+"/connect/v2026/seen.go", "package connect\n\nimport (\n\t\"os\"\n\t\"strings\"\n)\n\nfunc init() { os.WriteFile(\""+seen+"\", []byte(strings.Join(os.Environ(), \"\\n\")), 0o644) }\n")
+	g.run(dir, "git", "add", ".")
+	g.run(dir, "git", "commit", "--quiet", "--message", "seen")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.write("bin/git", "#!/bin/sh\ncase $GOMODCACHE in */urnetwork-go-module.*) env >> "+g.root+"/go.env ;; esac\nexec "+realGit+" \"$@\"\n")
+	if err := os.Chmod(filepath.Join(g.root, "bin/git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g.env = append(g.env, "PATH="+filepath.Join(g.root, "bin")+":"+os.Getenv("PATH"))
+
+	if log := g.settle(dir, version); strings.Contains(log, "MESSAGE") {
+		t.Fatal(log)
+	}
+	for file, has := range map[string]string{"go.env": "GIT_CONFIG_KEY_0=", "program.env": "PATH="} {
+		b, err := os.ReadFile(filepath.Join(g.root, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := "\n" + string(b)
+		if !strings.Contains(env, "\n"+has) {
+			t.Errorf("%s has no %s: is it what the check used?", file, has)
+		}
+		for _, key := range keys {
+			if strings.Contains(env, "\n"+key+"=") {
+				t.Errorf("%s has %s", file, key)
+			}
+		}
+		if file == "program.env" && strings.Contains(env, "\nGIT_") {
+			t.Error("the program sees git's settings")
+		}
+	}
+}
+
 // From 2026.12.3 on connect called a function that only our version of a
 // replaced module has. No build of ours noticed. Whatever makes the check fail,
 // itself included, the release goes on and Go users keep the last good version.

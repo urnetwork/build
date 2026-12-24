@@ -62,6 +62,18 @@ var buildSystems = [][]string{nil, {"GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0
 
 var majorVersion = regexp.MustCompile(`^v([0-9]+)$`)
 
+// The build's environment has the keys of the places it publishes to. go and git
+// fetch public modules here and need none of them. go's own names stay, and
+// git's, which has settings like GIT_CONFIG_KEY_0.
+var (
+	keyName  = regexp.MustCompile(`(?i)token|password|passphrase|secret|credential|webhook|key|username`)
+	toolName = regexp.MustCompile(`^(GIT_|GO)`)
+)
+
+// What the program outside gets of the build's environment, which is all it
+// needs: it runs other people's modules.
+var programNames = []string{"PATH", "TMPDIR", "LANG"}
+
 func main() {
 	if len(os.Args) != 4 {
 		fmt.Fprintln(os.Stderr, "usage: gomodulecheck <module path> <version> <repository>")
@@ -69,7 +81,9 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
+	start := time.Now()
 	result, err := check(ctx, os.Args[1], os.Args[2], os.Args[3])
+	fmt.Printf("the check of %s took %s\n", os.Args[1], time.Since(start).Round(time.Second))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -134,7 +148,7 @@ func check(ctx context.Context, module, version, repository string) (string, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, programTimeout)
 	defer cancel()
-	out, err := run(ctx, project, env, binary)
+	out, err := run(ctx, project, programEnv(project), binary)
 	if err != nil {
 		return "", fmt.Errorf("the program outside our repositories builds and then fails: %w", err)
 	}
@@ -187,8 +201,8 @@ func tagCopy(ctx context.Context, repository, version, origin string) error {
 }
 
 // outsideEnv is the environment of the project: no workspace, no flags of ours,
-// and a module cache of its own, so that nothing of this version stays in the
-// build machine's. What that one has already of other modules isn't downloaded
+// none of the build's keys, and a module cache of its own, so that nothing of
+// this version stays in the build machine's. What that one has already of other modules isn't downloaded
 // again.
 func outsideEnv(ctx context.Context, dir, module, origin string) ([]string, error) {
 	out, err := run(ctx, dir, os.Environ(), "go", "env", "GOMODCACHE", "GOPROXY", "GONOPROXY", "GONOSUMDB")
@@ -202,7 +216,8 @@ func outsideEnv(ctx context.Context, dir, module, origin string) ([]string, erro
 	owned := func(patterns string) string { return strings.Trim(patterns+","+ownModules, ",") }
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
-		return name == "GIT_DIR" || name == "GIT_INDEX_FILE" || name == "GIT_WORK_TREE"
+		return name == "GIT_DIR" || name == "GIT_INDEX_FILE" || name == "GIT_WORK_TREE" ||
+			keyName.MatchString(name) && !toolName.MatchString(name)
 	})
 	count, err := strconv.Atoi(cmpOr(os.Getenv("GIT_CONFIG_COUNT"), "0"))
 	if err != nil {
@@ -223,6 +238,18 @@ func outsideEnv(ctx context.Context, dir, module, origin string) ([]string, erro
 		fmt.Sprintf("GIT_CONFIG_KEY_%d=url.file://%s.insteadOf", count, origin),
 		fmt.Sprintf("GIT_CONFIG_VALUE_%d=https://%s%s", count, owner, name),
 	), nil
+}
+
+// programEnv is the environment of the program outside, with home as its home
+// directory.
+func programEnv(home string) []string {
+	env := []string{"HOME=" + home}
+	for _, name := range programNames {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
 }
 
 func cmpOr(s, other string) string {
