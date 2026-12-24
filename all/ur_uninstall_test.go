@@ -91,6 +91,9 @@ if [ "$3" = --purge ]; then rm -f "$ROOT/state/ur/default/sidecar.json"; fi
 exit 0
 `
 	writeTestScript(t, target, executable)
+	for _, name := range []string{"ur-engine", "ur-go-tool", "ur-go-library.zip"} {
+		copyTestContent(t, filepath.Join(filepath.Dir(target), name), "x\n")
+	}
 	for _, name := range []string{"git-remote-ur", "git-credential-ur"} {
 		self.link(t, "ur", filepath.Join(self.prefix, "bin", name))
 	}
@@ -152,7 +155,7 @@ func TestUninstallScriptConsent(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(f.state, "sidecar.json")); os.IsNotExist(err) != purge {
 			t.Fatal("wrong data decision")
 		}
-		for _, path := range []string{filepath.Join(f.prefix, "bin", "ur"), filepath.Join(f.prefix, "bin", "git-remote-ur"), filepath.Join(filepath.Dir(f.state), "update.json")} {
+		for _, path := range []string{filepath.Join(f.prefix, "bin", "ur"), filepath.Join(f.prefix, "bin", "git-remote-ur"), filepath.Join(f.prefix, "lib", "ur", "0.0.1-1"), filepath.Join(filepath.Dir(f.state), "update.json")} {
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Fatalf("left %s", path)
 			}
