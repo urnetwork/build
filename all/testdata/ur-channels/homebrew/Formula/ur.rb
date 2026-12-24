@@ -1,7 +1,8 @@
 # ur's Homebrew formula for Linux (sidecar DESIGN.md §4.10, §4.18), rendered by
 # build/all/ur-channels.zsh from a published release's signed SHA256SUMS. Linux only: on macOS ur is the
 # cask's bundle, since a formula's bare binary would lose the bundle's profile, and with it the
-# keychain (D-CORE-12). It installs the release's static binary and never builds from source.
+# keychain (D-CORE-12). It installs the release's static binary and never builds from source. ur-engine lies
+# beside ur, where ur looks for it to run local models, and out of PATH: it is no command of its own.
 class Ur < Formula
   desc "Command-line client and git remote helper for the URnetwork sidecar"
   homepage "https://ur.io/app"
@@ -20,12 +21,14 @@ class Ur < Formula
   depends_on :linux
 
   def install
-    bin.install "ur"
-    bin.install_symlink "ur" => "git-remote-ur"
-    bin.install_symlink "ur" => "git-credential-ur"
+    libexec.install "ur", "ur-engine"
+    bin.install_symlink libexec/"ur"
+    bin.install_symlink libexec/"ur" => "git-remote-ur"
+    bin.install_symlink libexec/"ur" => "git-credential-ur"
   end
 
   test do
     assert_match "ur ", shell_output("#{bin}/ur --version")
+    assert_predicate libexec/"ur-engine", :executable?
   end
 end
