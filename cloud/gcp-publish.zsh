@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # Publishes a release's GCP images (DESIGN.md §19.11's cloud images, D-OPS-25; DESIGN-COMPUTE.md D-ENC-22;
-# STORAGE-814's T72) in two acts, so nothing unpromoted is ever public:
+# STORAGE-814's T72) in two acts, so nothing is public before its release is signed:
 #
 #   gcp-publish.zsh import <role> <version> <raw disk>
 #   gcp-publish.zsh share <version> <ur-cloud-images.json>
@@ -14,11 +14,11 @@
 # image of that name that already exists is reused only if its description names the same digest. Any other
 # existing image is a refusal: an image is never overwritten.
 #
-# share runs from ur-promote.zsh once both release signatures verify. For each GCP image the signed manifest
-# names, it first checks that the image's description holds the manifest's digest, for all of them, and only
-# then grants roles/compute.imageUser to allAuthenticatedUsers. That is the widest grant an image takes; a
-# shared image is found by its exact name. check does share's checks and changes nothing, so ur-promote.zsh
-# can check every cloud before it changes any.
+# share runs from all/ur-cloud-publish.zsh once both release signatures verify. For each GCP image the
+# signed manifest names, it first checks that the image's description holds the manifest's digest, for all of
+# them, and only then grants roles/compute.imageUser to allAuthenticatedUsers. That is the widest grant an
+# image takes; a shared image is found by its exact name. check does share's checks and changes nothing, so
+# ur-cloud-publish.zsh can check every cloud before it changes any.
 #
 # UR_CLOUD_GCP_PROJECT names the publishing project and UR_CLOUD_GCP_STAGING_BUCKET the staging bucket, both
 # the owner's (§23.7). UR_GCLOUD names gcloud (default: gcloud on PATH). UR_TAR names GNU tar (default: tar

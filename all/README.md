@@ -194,12 +194,26 @@ release or deployment.
 
 Each release builds the browser candidate once and publishes its `index.html`,
 `loader.js`, `worker.js` and `sidecar.wasm` alongside the native ur artifacts.
-`SHA256SUMS` covers all four. The offline signing and `ur-promote.zsh` flow
-selects the version the next MMM image serves. A release before the first
-promotion builds an empty key origin. With a promotion, the release verifies
-the signed `latest.json`, fills missing assets in the selected version's
-`.release-checkpoints/<version>/ur-browser/v1` from its public release, and
-checks each local file again as it copies it into the image.
+`SHA256SUMS` covers all four. factury/release's `ur-github` channel signs a
+nightly's ur files and publishes them as the newest release of
+urnetwork/sidecar, where `ur update` and install.sh read them. The MMM image
+serves the four files of that newest signed release, so of one before this
+build's: `make fetch-promoted-sidecar` builds ur from this release's sidecar and
+runs `ur release fetch`, the check `ur update` does, into
+`.release-checkpoints/ur-site/release`, and the image runs `ur release verify`
+on it again before it copies a file. ur.io's signed-out page reads the same
+release's statement at `/app/ur/latest.json`. While urnetwork/sidecar has no
+release of ur, the image has neither copy.
+
+Two scripts read a published release, as `ur release fetch` writes it, and both
+ask `ur release verify` first (`ur-verified-release.zsh`): `ur-channels.zsh`
+renders the Homebrew and winget files, and `ur-cloud-publish.zsh` makes a
+release's cloud images public (`cloud/README.md`). Nothing in this repository
+signs a release of ur.
+
+A run that stops with "these files of sidecar are not as commit ... has them"
+found a changed sidecar checkout: ur-release.json names the commit ur was built
+from, so that anyone can build it again, and ur is built from nothing else.
 
 The final MMM image build sets `UR_PRESERVE_NETWORK_STATS=1` only for that
 command. Candidate checks still refresh and verify the network snapshot before

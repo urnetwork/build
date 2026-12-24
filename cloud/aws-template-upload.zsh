@@ -1,18 +1,18 @@
 #!/usr/bin/env zsh
-# Uploads a promoted release's CloudFormation template to URnetwork's public S3 bucket (DESIGN.md §19.11's
+# Uploads a signed release's CloudFormation template to URnetwork's public S3 bucket (DESIGN.md §19.11's
 # template, D-OPS-25; STORAGE-814's T72). A quick-create link's templateURL must be an S3 URL, so the bucket
 # holds one object per release, never overwritten, and its SHA-256 is in the release's signed sums.
 #
 #   aws-template-upload.zsh [--check] <version> <ur-cloud-images.json> <template>
 #
-# ur-promote.zsh runs it once both release signatures verify. The template must be the file the signed
+# all/ur-cloud-publish.zsh runs it once both release signatures verify. The template must be the file the signed
 # manifest's digest names, which is sidecar's cloud_aws_stack.json at the release commit, the file the apps
 # embed (cloud-aws). The object's bucket, region and key come from the signed manifest alone. If an object
 # already holds that key, its S3 SHA-256 checksum must be the template's: then the upload was done before
 # and nothing changes. Otherwise it is a refusal. The upload sends If-None-Match: * and the template's
 # SHA-256, so S3 neither replaces an object written meanwhile nor stores other bytes. The bucket's public
 # read policy is the owner's (§23.7). With --check it does the checks alone and uploads nothing, so
-# ur-promote.zsh can check every cloud before it changes any.
+# ur-cloud-publish.zsh can check every cloud before it changes any.
 #
 # UR_AWS names the AWS CLI v2 (default: aws on PATH). UR_CLOUD_MANIFEST names a built manifest tool
 # (default: go run of manifest/ beside this script). Agents cannot reach AWS; only the owner runs this.

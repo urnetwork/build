@@ -657,6 +657,20 @@ require_ur_artifacts () {
     done
 }
 
+# The sidecar commit ur is built from, which ur-release.json names so that
+# anyone can build a release again (owner decision 1149): the checkout's HEAD,
+# with no tracked file different from it.
+ur_release_commit () {
+    local commit changed
+    commit=$(git -C "$BUILD_HOME/sidecar" rev-parse --verify 'HEAD^{commit}') || return 1
+    changed=$(git -C "$BUILD_HOME/sidecar" diff --name-only HEAD --) || return 1
+    if [ -n "$changed" ]; then
+        builder_message "error: these files of sidecar are not as commit $commit has them, so nobody could build this ur again: ${changed//$'\n'/, }" >&2
+        return 1
+    fi
+    print -r -- "$commit"
+}
+
 # ur's step needs its scripts and sidecar's cli build before hours of other
 # work, so a release that cannot ship ur stops at its start.
 ur_release_preflight () {
@@ -4310,15 +4324,6 @@ for cli_package in "${cli_packages[@]}"; do
     github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
 done
 
-# The stable SDK package assets go last: every asset of the nightly itself is
-# attached and scanned first, so on a quota-limited VirusTotal key the stable
-# assets are the ones left without a verdict. They still go before the release
-# is published, as a published release takes no new assets.
-for sdk_stable_asset in "${sdk_stable_uploads[@]}"; do
-    github_release_upload_staged "$(basename "$sdk_stable_asset")" "$sdk_stable_asset"
-done
-
-
 # =============================================================================
 # ur, the sidecar's command (DESIGN.md §4.10; REPO-M1-01 to REPO-M1-03).
 # all/build-ur.sh builds it for six targets from sidecar/cli and makes the 14
@@ -4331,6 +4336,8 @@ done
 # =============================================================================
 
 UR_OUT="${BUILD_OUT:-$BUILD_HOME/out}/ur"
+ur_commit=$(ur_release_commit)
+error_trap 'ur: the sidecar release commit'
 if release_build cli-ur "$UR_OUT"; then
 rm -rf "$UR_OUT"
 UR_APPLICATION_IDENTITY="$MACOS_DIRECT_IDENTITY" UR_INSTALLER_IDENTITY="$UR_INSTALLER_IDENTITY" \
@@ -4359,8 +4366,8 @@ done
 # template the apps embed, with its image mapping filled with the release's AMIs. This step checks that
 # manifest against this release's version and sidecar commit, and that template against the manifest and
 # against cloud_aws_stack.json at that commit filled again. It then adds both to the sums with -also, so
-# the two holders sign the images' digests, cloud ids, measurements and the template's hash. Nothing here
-# is public: ur-promote.zsh shares the images and uploads the template only on promotion. Without
+# the release's signatures cover the images' digests, cloud ids, measurements and the template's hash. Nothing
+# here is public: ur-cloud-publish.zsh shares the images and uploads the template, from the signed release. Without
 # UR_CLOUD_IMAGES the release carries no cloud image, and the apps' cloud wizard refuses it.
 ur_cloud_sums=()
 if [[ -n "${UR_CLOUD_IMAGES:-}" ]]; then
@@ -4384,9 +4391,10 @@ fi
 # SHA256SUMS over ur's artifacts and ur-release.json (REPO-M3-01), made once
 # every artifact is final, since notarization, stapling and Authenticode all
 # change the bytes, and uploaded after each artifact's VirusTotal scan. Nothing
-# waits for a person: the two holders sign a release's sums offline when they
-# promote it (all/ur-sign-release.zsh, all/ur-promote.zsh;
-# plan-REPO-release-signature-flow).
+# is signed here and nothing waits for a person: this nightly is only the
+# source. factury/release's ur-github channel dates ur-release.json, signs the
+# sums and publishes the release on github.com/urnetwork/sidecar, the only
+# place ur update and install.sh read (owner decision 1149).
 UR_SUMS_OUT="${BUILD_OUT:-$BUILD_HOME/out}/ur-sums"
 rm -rf "$UR_SUMS_OUT"
 ur_uninstall_sums=()
@@ -4397,7 +4405,7 @@ for ur_artifact in uninstall.sh uninstall.ps1; do
     github_release_upload "$ur_artifact" "$ur_script"
 done
 (cd "$BUILD_HOME/all" &&
-    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_uninstall_sums[@]}" "${ur_cloud_sums[@]}")
+    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -commit "$ur_commit" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_uninstall_sums[@]}" "${ur_cloud_sums[@]}")
 error_trap 'ur sums'
 if (( ${#ur_cloud_sums} )); then
     github_release_upload "ur-cloud-images.json" "$ur_cloud_manifest"
@@ -4407,6 +4415,13 @@ github_release_upload "ur-release.json" "$UR_SUMS_OUT/ur-release.json"
 github_release_upload "SHA256SUMS" "$UR_SUMS_OUT/SHA256SUMS"
 builder_message "ur \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
+# The stable SDK package assets go last: every asset of the nightly itself is
+# attached and scanned first, so on a quota-limited VirusTotal key the stable
+# assets are the ones left without a verdict. They still go before the release
+# is published, as a published release takes no new assets.
+for sdk_stable_asset in "${sdk_stable_uploads[@]}"; do
+    github_release_upload_staged "$(basename "$sdk_stable_asset")" "$sdk_stable_asset"
+done
 
 github_create_release
 
@@ -4655,7 +4670,7 @@ builder_message "service gkm \`${EXTERNAL_WARP_VERSION}\` available"
 # services.yml runs, which `warpctl ls config-services` lists (QD-1458's eleventh answer), as manager's is
 # under app: warpctl names an image after its Makefile's directory, and the bare name dnssigner is no
 # service. dns joins the rollout's staged waves; the signers deploy host by host in its single pass, the NS
-# hosts' last (deploy-rollout.zsh, DNS_NS_SIGNERS).
+# hosts' last (DNS_NS_SIGNERS).
 if release_build image-dns "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dns.json"; then
 release_image_publication_begin dns
 error_trap 'verify unpublished dns image'
@@ -4830,15 +4845,15 @@ builder_message "service web \`${EXTERNAL_WARP_VERSION}\` available"
 # build, then committed and sealed above: live refresh here would change a
 # pinned input after hours of artifact work, just before image publication.
 if release_build image-mmm "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-mmm.json" "$WARP_HOME/mmm/mmm/build/linux" "$WARP_HOME/mmm/mmm/build/darwin"; then
-# A clean builder may lack the promoted release's checkpoint. Only the signed
-# version's published assets can fill it; the image verifies the local files again.
-SIDECAR_RELEASE_KEY="$BUILD_HOME/sidecar${GO_MOD_SUFFIX}/RELEASE-KEY.pub"
+# ur.io and sidecar.ur.io serve files of ur's newest signed release on
+# github.com/urnetwork/sidecar, so the one before this build's. This sidecar's
+# own ur fetches and checks it; the image checks the local files again.
 (cd "$WARP_HOME/mmm/mmm" && make fetch-promoted-sidecar \
-    SIDECAR_RELEASES="$UR_BROWSER_RELEASES" SIDECAR_RELEASE_KEY="$SIDECAR_RELEASE_KEY")
+    SIDECAR_RELEASES="$UR_BROWSER_RELEASES" SIDECAR_CLI_DIR="$BUILD_HOME/sidecar/cli")
 error_trap 'prepare promoted ur browser assets'
 release_image_publication_begin mmm
 error_trap 'verify unpublished mmm image'
-(cd $BUILD_HOME && GOWORK="$nginx_image_work" SIDECAR_RELEASES="$UR_BROWSER_RELEASES" SIDECAR_RELEASE_KEY="$SIDECAR_RELEASE_KEY" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 UR_PRESERVE_NETWORK_STATS=1 warpctl build $BUILD_ENV "$WARP_HOME/mmm/mmm/Makefile")
+(cd $BUILD_HOME && GOWORK="$nginx_image_work" SIDECAR_RELEASES="$UR_BROWSER_RELEASES" URNETWORK_ROOT="$BUILD_HOME" WEB_BUILD_CHECKS=0 UR_PRESERVE_NETWORK_STATS=1 warpctl build $BUILD_ENV "$WARP_HOME/mmm/mmm/Makefile")
 error_trap 'warpctl build mmm'
 release_verify_mmm
 error_trap 'verify four MMM binaries use release Warp and version'

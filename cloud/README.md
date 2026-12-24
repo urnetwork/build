@@ -1,6 +1,6 @@
 # Cloud images and the template
 
-From M8, each release that the key holders promote publishes what the apps' cloud wizard boots and links. That is the indexer and enclave images in GCP and AWS, and the CloudFormation template a quick-create link names (DESIGN.md §19.11's cloud images and template, D-OPS-25; DESIGN-COMPUTE.md §11.3, §11.5 and D-ENC-22; owner decision 817). Nothing unpromoted is ever public. The pipeline builds and imports every image privately. The release's two-person signed `SHA256SUMS` lists `ur-cloud-images.json` and the template. Only `all/ur-promote.zsh`, after both signatures verify, shares the images and uploads the template.
+From M8, each signed release publishes what the apps' cloud wizard boots and links. That is the indexer and enclave images in GCP and AWS, and the CloudFormation template a quick-create link names (DESIGN.md §19.11's cloud images and template, D-OPS-25; DESIGN-COMPUTE.md §11.3, §11.5 and D-ENC-22; owner decision 817). Nothing is public before its release is signed. The pipeline builds and imports every image privately. The release's signed `SHA256SUMS` lists `ur-cloud-images.json` and the template. Only `all/ur-cloud-publish.zsh`, after both signatures verify, shares the images and uploads the template.
 
 Agents cannot fetch mkosi, sev-snp-measure, OS snapshots, AWS's firmware or either cloud (QD-025). These scripts are written and contract-tested (`all/cloud_image_contract_test.go`, `manifest/main_test.go`), never run. The owner runs them as below.
 
@@ -71,14 +71,14 @@ The steps, for release `<version>`:
       - `aws-publish.zsh import indexer <version> <raw disk> <home region> <offered regions...>`.
    5. Write the manifest and the release template: `manifest write -version <version> -sidecar-commit <commit> -o $UR_CLOUD_IMAGES -image enclave/aws=… -image enclave/gcp=… -image indexer/aws=… -image indexer/gcp=… -gcp gcp.tsv -aws aws.tsv -measurements measurements.tsv -aws-enclave-shapes aws-enclave-shapes.txt -aws-indexer-regions <offered regions> -template-source <sidecar>/cloud_aws_stack.json -template-bucket <bucket> -template-region <region>`. The offered regions are those sidecar's `DefaultCloudSettings` runs the indexer kind in on AWS (US East (Ohio) and Europe (Ireland) today).
 3. Resume `run.sh`. It checks the manifest against the version and the sidecar commit, and `ur-cloud-aws-<version>.json` against the manifest and against `cloud_aws_stack.json` at that commit filled again. It then adds the manifest and the template to SHA256SUMS with ursums' `-also` and uploads both.
-4. The two holders sign the sums as for every release (`all/ur-sign-release.zsh`).
-5. Run `all/ur-promote.zsh <version> <SHA256SUMS.sig>` with the manifest and template beside the sums, signed in to both clouds.
-   1. It checks that both files are the signed ones.
-   2. It checks every GCP image's description and every AMI's `ur:sha256` tag against the manifest, each region's block public access, and the template's S3 key, before anything changes.
-   3. It grants `roles/compute.imageUser` to `allAuthenticatedUsers` on each GCP image and `launchPermission` group `all` on each AMI. It uploads the template with `If-None-Match: *`, never over another object.
-   4. It stages the manifest beside the sums in mmm.
+4. Publish the release with factury/release's `ur-github` channel. It signs the sums and puts them, with every file they list, on github.com/urnetwork/sidecar/releases.
+5. Make the images public at once: until then nobody can start the new release's images. On a machine signed in to both clouds, run
+   `ur release fetch <directory> ur-cloud-images.json ur-cloud-aws-<version>.json`, then `all/ur-cloud-publish.zsh <version> <directory>`.
+   1. `ur release verify` checks both of the release's signatures, and that both files are the signed ones.
+   2. The scripts check every GCP image's description and every AMI's `ur:sha256` tag against the manifest, each region's block public access, and the template's S3 key, before anything changes.
+   3. They grant `roles/compute.imageUser` to `allAuthenticatedUsers` on each GCP image and `launchPermission` group `all` on each AMI. They upload the template with `If-None-Match: *`, never over another object.
 
-   A failure leaves mmm unchanged, and promoting again resumes. Every act is idempotent.
+   Every act can be repeated: after a failure part way, run the same command again. The apps read the manifest from the release itself.
 6. The two compute-policy holders take the manifest's SEV-SNP measurements into the signed policy as `reproduced` profiles (DESIGN-COMPUTE.md §5.4).
 
 ## Checks against sidecar
@@ -92,4 +92,4 @@ Three tests hold this pipeline to the sidecar commit beside build. Each reads th
 ## Not built yet
 
 - **Enclave pipeline inputs (ENC-M14-17, track enc-m14-08).** Preparing the enclave images' inputs is not built: the enclave-tagged `ur`, the Rust toolchain, the kernel package and the package locks. Neither is the enclave measurement manifest `enclave-measurements.json`, with GCP's image-dependent registers and the payload root hash. That work belongs to enc-m14-08.
-- **The AWS price table.** The table each promoted release publishes for the wizard's estimate (QD-1541) is cloud-aws's and not part of this pipeline yet.
+- **The AWS price table.** The table each release publishes for the wizard's estimate (QD-1541) is cloud-aws's and not part of this pipeline yet.

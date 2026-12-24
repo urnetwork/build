@@ -501,7 +501,7 @@ func TestUrEntitlementsNameBothAppGroups(t *testing.T) {
 	}
 }
 
-// The postinstall makes both names on PATH links into the bundle, and copies nothing.
+// The postinstall makes the three names on PATH links into the bundle, and copies nothing.
 func TestPostinstallLinksAndNeverCopies(t *testing.T) {
 	script := filepath.Join(rolloutRoot(t), "ur", "macos", "postinstall")
 	data, err := os.ReadFile(script)
@@ -518,7 +518,7 @@ func TestPostinstallLinksAndNeverCopies(t *testing.T) {
 	if output, err := exec.Command("sh", script, "/tmp/ur.pkg", "/", volume).CombinedOutput(); err != nil {
 		t.Fatalf("postinstall: %v\n%s", err, output)
 	}
-	for _, name := range []string{"ur", "git-remote-ur"} {
+	for _, name := range []string{"ur", "git-remote-ur", "git-credential-ur"} {
 		target, err := os.Readlink(filepath.Join(volume, "usr", "local", "bin", name))
 		if err != nil || target != "/usr/local/lib/ur/ur.app/Contents/MacOS/ur" {
 			t.Errorf("%s is %q (%v), not a link to the bundle's ur", name, target, err)

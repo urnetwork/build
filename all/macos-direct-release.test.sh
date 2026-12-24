@@ -24,7 +24,7 @@ fail() {
 zsh -n "$run_sh" || fail "run.sh does not parse"
 
 # one region, after the App Store macOS block, before the desktop apps
-store_line=$(grep -En 'xcrun altool .*--upload-app --file build/URnetwork\.pkg -t macos' "$run_sh" | cut -d: -f1 | head -n 1)
+store_line=$(grep -En '^release_apple_upload macos "\$BUILD_HOME/apple/app/build/URnetwork\.pkg"' "$run_sh" | cut -d: -f1 | head -n 1)
 region_line=$(grep -En '^# macOS direct download:' "$run_sh" | cut -d: -f1)
 desktop_line=$(grep -En '^# Desktop apps:' "$run_sh" | cut -d: -f1)
 [ -n "$store_line" ] || fail "the App Store macOS pkg upload is gone"
@@ -76,9 +76,10 @@ echo "$region" | grep -E '^github_release_upload ' | cut -d'"' -f2 | tr '\n' '|'
   grep -q '^URnetwork-${EXTERNAL_WARP_VERSION}-macos.zip|URnetwork-${EXTERNAL_WARP_VERSION}-macos.dmg|$' ||
   fail "the region does not publish the zip and then the dmg: $(echo "$region" | grep -E '^github_release_upload ')"
 echo "$region" | grep -E '^github_release_upload ' | grep -q '\.pkg' && fail "the region publishes a pkg"
-assess_app_line=$(echo "$region" | grep -n 'spctl --assess --type execute -vv build/direct/URnetwork\.app' | cut -d: -f1)
+# twice: the app just built, and the one a release that goes on has kept (release_build)
+assess_app_lines=$(echo "$region" | grep -n 'spctl --assess --type execute -vv build/direct/URnetwork\.app' | cut -d: -f1)
 first_upload_line=$(echo "$region" | grep -n '^github_release_upload ' | head -n 1 | cut -d: -f1)
-[ "$(echo "$assess_app_line" | wc -l | tr -d ' ')" = 1 ] && [ "$assess_app_line" -lt "$first_upload_line" ] ||
+[ "$(echo "$assess_app_lines" | wc -l | tr -d ' ')" = 2 ] && [ "$(echo "$assess_app_lines" | tail -n 1)" -lt "$first_upload_line" ] ||
   fail "the app must pass its Gatekeeper assessment before either asset is published"
 zip_line=$(echo "$region" | grep -n 'ditto -c -k --keepParent build/direct/URnetwork\.app "build/\$MACOS_DIRECT_ZIP"' | cut -d: -f1)
 staple_line=$(echo "$region" | grep -n 'macos_notarize_and_staple build/direct/URnetwork\.app' | cut -d: -f1)

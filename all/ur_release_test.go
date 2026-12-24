@@ -14,12 +14,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
 const urTestVersion = "2026.11.6-1234567"
+
+// The sidecar commit the tests' releases say ur was built from.
+const urTestCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // Reading 9's names (plan-REPO-small-readings #9), written out apart from all/ur/artifacts.txt.
 func urReadingNineNames(version string) []string {
@@ -312,9 +316,9 @@ func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
 	}
 }
 
-// Each Linux .tar.gz holds ur, git-remote-ur as a link to it, LICENSE and NOTICE, stamped with the
+// Each Linux .tar.gz holds ur, git's two helpers as links to it, LICENSE and NOTICE, stamped with the
 // sidecar commit's time and not the caller's SOURCE_DATE_EPOCH.
-func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
+func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 	home := newUrBuildHome(t)
 	if code, output := home.run(); code != 0 {
 		t.Fatalf("build-ur.sh failed: %d\n%s", code, output)
@@ -342,8 +346,8 @@ func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
 		if header.ModTime.Unix() != 1762646400 {
 			t.Errorf("%s is stamped %v, not the sidecar commit's time", header.Name, header.ModTime)
 		}
-		if header.Name == "git-remote-ur" && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
-			t.Errorf("git-remote-ur is %c to %q, not a link to ur", header.Typeflag, header.Linkname)
+		if strings.HasPrefix(header.Name, "git-") && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
+			t.Errorf("%s is %c to %q, not a link to ur", header.Name, header.Typeflag, header.Linkname)
 		}
 		if header.Name == "ur" || header.Name == "ur-engine" {
 			content, err := io.ReadAll(reader)
@@ -355,7 +359,7 @@ func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"LICENSE", "NOTICE", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
+	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
 		t.Errorf("the archive holds %v, want %v", names, want)
 	}
 }
@@ -455,7 +459,9 @@ esac
 		}
 		stub += "printf 'new\\n' > \"$OUT_DIR/" + name + "\"\n"
 	}
-	setup = componentFunctions(t, "ur_artifact_names", "require_ur_artifacts") + `
+	setup = componentFunctions(t, "ur_artifact_names", "require_ur_artifacts", "ur_release_commit") + `
+# the harness records only that there was a message; these tests read its words
+builder_message() { printf 'message\n' >> "$event_log"; print -r -- "$1"; }
 mkdir -p "$BUILD_HOME/all/ur"
 command cp "` + filepath.Join(rolloutRoot(t), "ur", "artifacts.txt") + `" "$BUILD_HOME/all/ur/artifacts.txt"
 cat > "$BUILD_HOME/all/build-ur.sh" <<'UR_STUB'
@@ -482,6 +488,7 @@ go() {
     while (( $# >= 2 )); do
         case "$1" in
             -o) output="$2" ;;
+            -commit) record_component_step "commit:$2" || return $? ;;
             -also)
                 name="${2%%=*}"
                 case "$name" in
@@ -496,8 +503,38 @@ go() {
     [[ -n "$output" && $# == 0 ]] || return 43
     mkdir -p "$output" && printf 'release\n' > "$output/ur-release.json" && printf 'sums\n' > "$output/SHA256SUMS"
 }
-` + setup
+` + setup + `
+# the release's sidecar checkout, one commit, where the test brings none
+if [[ ! -e "$BUILD_HOME/sidecar" ]]; then
+    mkdir -p "$BUILD_HOME/sidecar"
+    print -r -- "package main" > "$BUILD_HOME/sidecar/main.go"
+    for arguments in "init -q -b sidecar" "add -A" "commit -q -m Release"; do
+        git -C "$BUILD_HOME/sidecar" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null ${=arguments} || return 44
+    done
+fi
+eval "${UR_TEST_SIDECAR_CHANGE:-}"
+`
 	return runComponent(t, region, setup, overrides...)
+}
+
+// The statement names the commit ur was built from, and a sidecar checkout with a changed file stops the
+// release before ur is built: nobody could build that ur again.
+func TestRunNamesTheCommitUrIsBuiltFrom(t *testing.T) {
+	result := runUrRegion(t, "")
+	commit := regexp.MustCompile(`(?m)^commit:[0-9a-f]{40}$`)
+	if result.exitCode != 0 || !commit.MatchString(result.events) {
+		t.Fatalf("the sums name no commit: %+v", result)
+	}
+	changed := runUrRegion(t, "", `UR_TEST_SIDECAR_CHANGE=print -r -- "// changed" >> "$BUILD_HOME/sidecar/main.go"`)
+	if changed.exitCode == 0 || stepCount(changed.events, "build-ur") != 0 || stepCount(changed.events, "sums") != 0 ||
+		!strings.Contains(changed.output, "main.go") {
+		t.Fatalf("a changed sidecar was built: %+v", changed)
+	}
+	// what git ignores or does not track is not part of the commit, and build output is always there
+	untracked := runUrRegion(t, "", `UR_TEST_SIDECAR_CHANGE=print -r -- "x" > "$BUILD_HOME/sidecar/build.log"`)
+	if untracked.exitCode != 0 {
+		t.Fatalf("an untracked file stopped the release: %+v", untracked)
+	}
 }
 
 func TestRunUploadsEveryUrArtifact(t *testing.T) {

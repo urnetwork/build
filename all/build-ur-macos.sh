@@ -15,7 +15,7 @@
 #      notarize and staple (macos-notarize.zsh, run.sh's own); spctl --assess --type execute.
 #   3. ur-<version>-darwin-<arch>.tar.gz of the stapled bundle, by urarchive, with LICENSE and NOTICE.
 #   4. ur-<version>-darwin-<arch>.pkg: pkgbuild of the bundle at /usr/local/lib/ur/ur.app with a
-#      postinstall that links /usr/local/bin/ur and /usr/local/bin/git-remote-ur to its executable;
+#      postinstall that links ur, git-remote-ur and git-credential-ur in /usr/local/bin to its executable;
 #      productbuild; productsign with the Developer ID Installer identity; notarize and staple;
 #      spctl --assess --type install.
 #

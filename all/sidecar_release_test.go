@@ -10,6 +10,7 @@ package allbuild
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -416,6 +417,53 @@ func TestSidecarReleasePublishesEachTagBeforeItsConsumerTidies(t *testing.T) {
 	}
 }
 
+// ur is built from the version branch's last commit, two after the tag, and its release is made at the tag. So
+// factury/release's ur-github channel (urVersionFilesOnly) lets nothing but the builder's version files differ between
+// the two: smtpproof moved as it was into its version folder, and the go.mod and go.sum of smtpproof, cli and
+// mlsinterop. A step added to the release that changes any other file there would stop ur's release.
+func TestSidecarReleaseChangesOnlyVersionFilesAfterTheTag(t *testing.T) {
+	tree := newSidecarReleaseTree(t, "")
+	tree.mustRun(t, "sidecar_release_edit && sidecar_release_publish")
+	files := func(commit string) map[string]string {
+		blobs := map[string]string{}
+		for _, line := range strings.Split(runGit(t, tree.sidecar, "ls-tree", "-r", commit), "\n") {
+			object, path, found := strings.Cut(line, "\t")
+			if !found {
+				t.Fatalf("git ls-tree wrote %q", line)
+			}
+			// the mode, the type and the blob
+			blobs[path] = object
+		}
+		return blobs
+	}
+	tagged, built := files("refs/tags/v"+sidecarTestVersion+"^{commit}"), files("HEAD")
+	if len(tagged) == 0 || maps.Equal(tagged, built) {
+		t.Fatal("the release made no commit after the tag")
+	}
+	versionFiles := []string{}
+	for _, directory := range []string{"smtpproof", "smtpproof/v2026", "cli", "mlsinterop"} {
+		versionFiles = append(versionFiles, directory+"/go.mod", directory+"/go.sum")
+	}
+	for path, object := range tagged {
+		after := built[path]
+		if name, found := strings.CutPrefix(path, "smtpproof/"); found && after == "" {
+			after = built["smtpproof/v2026/"+name]
+		}
+		if after != object && !slices.Contains(versionFiles, path) {
+			t.Errorf("%s changes after the tag", path)
+		}
+	}
+	for path := range built {
+		before := tagged[path]
+		if name, found := strings.CutPrefix(path, "smtpproof/v2026/"); found && before == "" {
+			before = tagged["smtpproof/"+name]
+		}
+		if before == "" && !slices.Contains(versionFiles, path) {
+			t.Errorf("%s is added after the tag", path)
+		}
+	}
+}
+
 // Go finds .../smtpproof/v2026 through a tag under smtpproof/, without the /v2026 directory.
 func TestRunTagsSmtpproofUnderItsDirectory(t *testing.T) {
 	tree := newSidecarReleaseTree(t, "")
@@ -578,7 +626,7 @@ func TestRunReleasesSidecarBetweenConnectAndSdk(t *testing.T) {
 			t.Errorf("sidecar does not follow connect: %q at %d, %q at %d", pair[0], connect, pair[1], sidecar)
 		}
 	}
-	for _, want := range []string{"(cd $BUILD_HOME && rm -rf sidecar)", "(cd $BUILD_HOME && rm -rf operator-core)", "for scan_dir in warp sdk server operator-core sidecar; do"} {
+	for _, want := range []string{"(cd $BUILD_HOME && rm -rf sidecar)", "(cd $BUILD_HOME && rm -rf operator-core)", "for scan_dir in warp sdk server quic-go operator-core sidecar; do"} {
 		if !strings.Contains(source, want) {
 			t.Errorf("run.sh lacks %q", want)
 		}
