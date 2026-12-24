@@ -108,6 +108,8 @@ elif name=="plutil":
     else: print(values[key])
 elif name=="jq":
     if args[:2]==["-r","--arg"]: print("false"); sys.exit(0)
+    if args[:2]==["-er",".registries | keys[]"]:
+        print("\\n".join(sorted(json.loads(pathlib.Path(args[2]).read_text())["registries"]))); sys.exit(0)
     value=json.load(sys.stdin)
     if args==["-r",".id"]: print(value["id"])
     else: print(json.dumps(value))
