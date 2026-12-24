@@ -43,7 +43,7 @@ func TestBrowserOriginServesTheSignedPromotion(t *testing.T) {
 		{"service":"dns","host":"dns.example.test","tcp":443},
 		{"service":"platform","host":"platform.example.test","tcp":443}
 	]}`)
-	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n")
+	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_page_wasm:\n\ttest ! -e wasm/sidecar_page.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm\\nbuild\\t-tags=sidecar_page\\n' > wasm/sidecar_page.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n")
 	transport := t.TempDir()
 	curl := filepath.Join(transport, "curl")
 	copyTestContent(t, curl, `#!/bin/sh
