@@ -5,5 +5,5 @@
 #
 # A release whose check fails takes itself back and passes its line on to the next
 # one. It needs no line here.
-github.com/urnetwork/connect v2026.12.3-1114856960 v2026.12.22-1131888770
-github.com/urnetwork/sdk v2026.12.3-1114856960 v2026.12.22-1131888770
+github.com/urnetwork/connect v2026.12.3-1114856960 v2026.12.24-1133129840
+github.com/urnetwork/sdk v2026.12.3-1114856960 v2026.12.24-1133129840

@@ -205,7 +205,7 @@ func (g *goReleases) latest(module string) string {
 	return g.run(dir, "go", "list", "-mod=mod", "-m", "-f", "{{.Version}}", module+"@latest")
 }
 
-const knownConnect = "v2026.12.3-1114856960 v2026.12.22-1131888770"
+const knownConnect = "v2026.12.3-1114856960 v2026.12.24-1133129840"
 
 // The known broken versions stay named in every release, a good one doesn't name
 // itself.
