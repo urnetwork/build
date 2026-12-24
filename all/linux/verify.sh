@@ -142,19 +142,42 @@ unlock_check() {
   fi
 }
 
-# no_ur — a listing of paths on stdin names some, and none of them is ur or
-# ur-engine. The app runs the sidecar in its own process (sidecar DESIGN.md
+# no_ur [<folder>] — a listing of paths on stdin names some, and none of them is
+# ur or its native Go compiler, or an ur-engine or a go-apps folder outside of
+# <folder>. The app runs the sidecar in its own process (sidecar DESIGN.md
 # 18.4), and ur comes from its own release alone: a second one in a package
-# would run a second daemon on the person's files. ur is also Urdu's folder in
-# a locale tree, so the listings give folders with a slash at the end, or none.
+# would run a second daemon on the person's files. ur-engine and go-apps are the
+# window program's, so only a package with it has them. ur is also Urdu's folder
+# in a locale tree, so the listings give folders with a slash at the end, or
+# none.
 no_ur() {
-  awk -F/ '{ n++ } $NF == "ur" || $NF == "ur-engine" { print "holds ur: " $0 > "/dev/stderr"; bad = 1 } END { exit bad || !n }'
+  awk -F/ -v folder="${1:-}" '{ n++ }
+    $NF == "ur" || $NF == "ur-go-tool" || ($NF == "ur-engine" || $0 ~ /(^|\/)go-apps\//) && (folder == "" || index($0, folder "/") != 1) {
+      print "holds what it must not: " $0 > "/dev/stderr"; bad = 1 }
+    END { exit bad || !n }'
 }
 deb_holds_no_ur()     { dpkg-deb --fsys-tarfile "${DEB}" | tar -tf - >"${WORK}/deb-paths.txt" && no_ur <"${WORK}/deb-paths.txt"; }
 rpm_holds_no_ur()     { rpm -qp --qf '[%{FILEMODES:perms} %{FILENAMES}\n]' "${RPM}" 2>/dev/null | sed -n '/^d/!s/^[^ ]* //p' >"${WORK}/rpm-paths.txt" && no_ur <"${WORK}/rpm-paths.txt"; }
 arch_holds_no_ur()    { tar --zstd -tf "${ARCH_PKG}" >"${WORK}/arch-paths.txt" && no_ur <"${WORK}/arch-paths.txt"; }
 tarball_holds_no_ur() { tar -tzf "${TARBALL}" >"${WORK}/tarball-paths.txt" && no_ur <"${WORK}/tarball-paths.txt"; }
-appdir_holds_no_ur()  { find "${APPDIR}" ! -type d >"${WORK}/appdir-paths.txt" && no_ur <"${WORK}/appdir-paths.txt"; }
+appdir_holds_no_ur()  { find "${APPDIR}" ! -type d >"${WORK}/appdir-paths.txt" && no_ur "${APPDIR}/usr/lib/urnetwork" <"${WORK}/appdir-paths.txt"; }
+
+# helper_check <label> <cmd...> — check what the app has beside itself, or say
+# why not when this build was given none (build-arch.sh's UR_HELPER_DIR)
+helper_check() {
+  local label="$1"; shift
+  if [ -n "${UR_HELPER_DIR:-}" ]; then
+    check "${label}" "$@"
+  else
+    skip "${label}" "this build was given no ur-engine and go-apps (UR_HELPER_DIR)"
+  fi
+}
+
+# go_apps_whole <folder> — the compiler of Go apps and its library as
+# app-helpers.sh hands them over, and nothing in it to start
+go_apps_whole() {
+  diff -r "${UR_HELPER_DIR}/go-apps" "$1" && [ -z "$(find "$1" -type f -perm /111)" ]
+}
 
 # exclude_launcher_runs — the installed launcher executes and prints its usage.
 # --help returns before it looks at cgroups or systemd, so this runs anywhere.
@@ -236,6 +259,8 @@ else
     check "AppDir: AppRun"                    test -x "${APPDIR}/AppRun"
     check "AppDir: usr/bin/urnetwork-gui"     test -x "${APPDIR}/usr/bin/urnetwork-gui"
     check "AppDir: holds no ur"               appdir_holds_no_ur
+    helper_check "AppDir: ur-engine, beside the sdk" test -x "${APPDIR}/usr/lib/urnetwork/ur-engine"
+    helper_check "AppDir: go-apps, whole and nothing to start" go_apps_whole "${APPDIR}/usr/lib/urnetwork/go-apps"
     check "AppDir: libURnetworkSdk.so"        test -f "${APPDIR}/usr/lib/urnetwork/libURnetworkSdk.so"
     check "AppDir: desktop entry"             test -f "${APPDIR}/${APP_ID}.desktop"
     check "AppDir: .DirIcon"                  test -f "${APPDIR}/.DirIcon"

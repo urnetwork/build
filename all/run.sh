@@ -288,7 +288,7 @@ require_build_artifacts () {
     done
 }
 
-# Refuse an app that holds ur, its engine or its bundle. The app runs the
+# Refuse a Mac app that holds ur, its engine, its native Go compiler or its bundle. The app runs the
 # sidecar in its own process (sidecar's DESIGN.md 18.4), and ur comes from its
 # own release alone: a second one would run a second daemon on the person's
 # files. The Linux and Windows packages are checked where they are made
@@ -300,7 +300,7 @@ require_no_ur () {
         return 1
     fi
     # a folder ur alone is Urdu's
-    found=$(find "$app" \( ! -type d \( -name ur -o -name ur-engine \) -o -name ur.app -o -name ur-engine.app \) -print) || return $?
+    found=$(find "$app" \( ! -type d \( -name ur -o -name ur-engine -o -name ur-go-tool \) -o -name ur.app -o -name ur-engine.app \) -print) || return $?
     if [ -n "$found" ]; then
         builder_message "error: ${app:t} holds ur, which no app ships: ${found//$'\n'/, }"
         return 1
@@ -4005,6 +4005,14 @@ builder_message "macos direct download \`${EXTERNAL_WARP_VERSION}\` available - 
 
 DESKTOP_OUT="${BUILD_OUT:-$BUILD_HOME/out}/desktop"
 
+# What the Linux and Windows apps have beside themselves, made once for the three builds below that pack it.
+export UR_HELPER_DIR="$DESKTOP_OUT/helpers"
+if release_build app-helpers "$UR_HELPER_DIR"; then
+"$BUILD_HOME/all/app-helpers.sh" "$UR_HELPER_DIR" windows/amd64 windows/arm64 linux/amd64 linux/arm64
+error_trap 'desktop app helpers'
+release_complete app-helpers "$UR_HELPER_DIR"
+fi
+
 builder_message "building windows app (cgo sdk + MSI in the local QEMU ARM Windows VM)"
 if release_build windows "$DESKTOP_OUT/windows" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"; then
 OUT_DIR="$DESKTOP_OUT/windows" "$BUILD_HOME/all/build-windows.sh"
@@ -4028,7 +4036,7 @@ builder_message "windows \`${EXTERNAL_WARP_VERSION}\` available - https://github
 
 builder_message "building linux app (cgo sdk + deb/install-tarball/rpm/arch on ubuntu 22.04 + AppImage on ubuntu 24.04, each verified in-container; then Flatpak in its dependency-complete Linux container)"
 if release_build linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"; then
-UR_REQUIRE_UNLOCK=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
+UR_REQUIRE_UNLOCK=true UR_REQUIRE_HELPERS=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
 error_trap 'linux build'
 release_complete linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 fi
@@ -4126,6 +4134,7 @@ if release_build flatpak "$DESKTOP_OUT/linux"; then
 VERSION="${EXTERNAL_WARP_VERSION}" \
 LINUX_DIR="$BUILD_HOME/linux" \
 OUT_DIR="$DESKTOP_OUT/linux" \
+UR_REQUIRE_HELPERS=true \
     bash "$BUILD_HOME/all/linux/build-flatpak.sh"
 error_trap 'flatpak build'
 require_linux_artifacts "$DESKTOP_OUT/linux" "$EXTERNAL_WARP_VERSION"

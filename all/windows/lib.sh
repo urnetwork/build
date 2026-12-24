@@ -295,6 +295,7 @@ win_ssh() {
   ssh -i "$SSH_KEY" -p "$SSH_PORT" "${WIN_SSH_OPTS[@]}" builder@127.0.0.1 "$@"
 }
 win_scp_to()   { scp -i "$SSH_KEY" -P "$SSH_PORT" "${WIN_SSH_OPTS[@]}" "$1" "builder@127.0.0.1:$2"; }
+win_scp_folder_to() { scp -r -i "$SSH_KEY" -P "$SSH_PORT" "${WIN_SSH_OPTS[@]}" "$1" "builder@127.0.0.1:$2"; }
 win_scp_from() { scp -i "$SSH_KEY" -P "$SSH_PORT" "${WIN_SSH_OPTS[@]}" "builder@127.0.0.1:$1" "$2"; }
 
 # Enforce the hermetic-guest policy on EVERY throwaway overlay, not only when

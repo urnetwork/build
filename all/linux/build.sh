@@ -54,6 +54,10 @@
 #                     have none
 #   UR_REQUIRE_UNLOCK true: a daemon package without ur-unlock is an error
 #                     (default false)
+#   UR_HELPER_DIR     ur-engine and go-apps/, <dir>/linux/<arch>/, mounted at
+#                     /ur-helpers for the gui container; unset, the AppImage has
+#                     neither
+#   UR_REQUIRE_HELPERS true: an AppImage without them is an error (default false)
 #   UR_SKIP_VERIFY=1  build + package only, skip the verification stage
 #
 # SPDX-License-Identifier: MPL-2.0
@@ -127,14 +131,23 @@ rm -f "${OUT_DIR}/"*.deb "${OUT_DIR}/"*.install.tar.gz "${OUT_DIR}/"*.rpm \
     "${OUT_DIR}/"*.pkg.tar.zst "${OUT_DIR}/"*.flatpak \
       "${OUT_DIR}/"*.AppImage "${OUT_DIR}/"*.AppImage.zsync
 
-# ur-unlock is the daemon packages' alone. A missing one is named here, before
-# the slow image build.
+# ur-unlock is the daemon packages' alone, ur-engine and go-apps the
+# AppImage's. A missing one is named here, before the slow image build.
 for arch in ${ARCHES}; do
   have_role daemon && [ -n "${UR_UNLOCK_DIR:-}" ] || continue
   if [ ! -s "${UR_UNLOCK_DIR}/linux/${arch}/ur-unlock" ]; then
     echo "ERROR: ${UR_UNLOCK_DIR}/linux/${arch}/ur-unlock is missing — UR_UNLOCK_DIR must hold it for every arch" >&2
     exit 1
   fi
+done
+for arch in ${ARCHES}; do
+  have_role gui && [ -n "${UR_HELPER_DIR:-}" ] || continue
+  for name in ur-engine go-apps/go-tool.wasm; do
+    if [ ! -s "${UR_HELPER_DIR}/linux/${arch}/${name}" ]; then
+      echo "ERROR: ${UR_HELPER_DIR}/linux/${arch}/${name} is missing — UR_HELPER_DIR must hold it for every arch" >&2
+      exit 1
+    fi
+  done
 done
 
 for arch in ${ARCHES}; do
@@ -152,12 +165,15 @@ for arch in ${ARCHES}; do
     # the copy is kept because the container runs as root and must never write
     # build junk into the macOS checkout — the ro mount enforces it.
     # bash 3.2 again: never an empty array under set -u
-    unlock_mount=(-e UR_REQUIRE_UNLOCK)
+    helper_mount=(-e UR_REQUIRE_UNLOCK -e UR_REQUIRE_HELPERS)
     if [ "${role}" = daemon ] && [ -n "${UR_UNLOCK_DIR:-}" ]; then
-      unlock_mount=(-e UR_REQUIRE_UNLOCK -e UR_UNLOCK_DIR=/ur-unlock -v "${UR_UNLOCK_DIR}/linux/${arch}:/ur-unlock:ro")
+      helper_mount+=(-e UR_UNLOCK_DIR=/ur-unlock -v "${UR_UNLOCK_DIR}/linux/${arch}:/ur-unlock:ro")
+    fi
+    if [ "${role}" = gui ] && [ -n "${UR_HELPER_DIR:-}" ]; then
+      helper_mount+=(-e UR_HELPER_DIR=/ur-helpers -v "${UR_HELPER_DIR}/linux/${arch}:/ur-helpers:ro")
     fi
     docker run --rm --platform "linux/${arch}" \
-      "${unlock_mount[@]}" \
+      "${helper_mount[@]}" \
       -v "${LINUX_DIR}:/src:ro" \
       -v "${OUT_DIR}:/out" \
       -v "${here}/build-arch.sh:/build-arch.sh:ro" \

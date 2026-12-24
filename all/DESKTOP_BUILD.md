@@ -102,7 +102,7 @@ the Arch package needs only `zstd` (for its payload assertion), all added to
 
 **RPM and Arch packages are required by `run.sh`.** It unconditionally passes
 `UR_REQUIRE_RPM=true` and `UR_REQUIRE_ARCH_PKG=true` to the existing Linux builder, and
-`UR_REQUIRE_UNLOCK=true` with them (below).
+`UR_REQUIRE_UNLOCK=true` and `UR_REQUIRE_HELPERS=true` with them (below).
 The standalone script's defaults remain unchanged, but a release must not continue
 with a missing or failed package. Run-level output checks also require nonempty
 artifacts for every selected role/architecture and the existing single Flatpak.
@@ -111,8 +111,8 @@ Either way a failed `.rpm` or Arch package never reaches the output directory:
 it.
 
 **No desktop app carries `ur`.** Each runs the sidecar in its own process, from the sdk's library it links (sidecar's
-DESIGN.md section 18.4), and `ur` comes from its own release alone (`build-ur.sh`). A package that holds a `ur` or
-`ur-engine` is refused where it is made:
+DESIGN.md section 18.4), and `ur` comes from its own release alone (`build-ur.sh`). A package that holds a `ur` is
+refused where it is made:
 
 | App | Refused by |
 |---|---|
@@ -123,6 +123,15 @@ DESIGN.md section 18.4), and `ur` comes from its own release alone (`build-ur.sh
 
 The `.deb`, `.rpm` and Arch package carry `ur-unlock`, the helper behind the system's unlock prompt, built from
 `sidecar/cli/ur-unlock` on the host or taken from `UR_UNLOCK_DIR` (`linux/<arch>/`).
+
+The AppImage, the Flatpak and the MSIs carry what the app runs while a person uses it. `app-helpers.sh` makes it from
+`sidecar/cli` once for a release (`UR_HELPER_DIR`, `<os>/<arch>/`):
+
+- `ur-engine[.exe]`, the confined program for a local model. Not on Windows on arm64, which has no engine.
+- `go-apps/`, the compiler of Go apps as one wasm file, which the app runs itself, and its library.
+
+The Mac apps have neither, and no package has `ur`'s native Go compiler, `ur-go-tool`. One in a place that isn't its own is
+refused as `ur` is.
 
 ## run.sh flow (added after the macOS app build)
 
@@ -142,7 +151,7 @@ error_trap 'required windows artifacts'
 # all/build-linux.sh: cgo SDK zip (native macOS cross-build: zig)
 #                     + deb/install-tarball/rpm/arch (Ubuntu 22.04 container)
 #                     + AppImage (Ubuntu 24.04 container), both amd64+arm64
-UR_REQUIRE_UNLOCK=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true \
+UR_REQUIRE_UNLOCK=true UR_REQUIRE_HELPERS=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true \
   OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
 error_trap 'linux build'
 # Build the existing single-architecture Flatpak, checking its exit status.

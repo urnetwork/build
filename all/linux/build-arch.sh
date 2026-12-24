@@ -38,6 +38,9 @@
 #   UR_UNLOCK_DIR  ur-unlock and its four files for ARCH (/ur-unlock, mounted
 #                read-only), which the daemon packages carry; unset for none
 #   UR_REQUIRE_UNLOCK  true: a daemon package without it is an error
+#   UR_HELPER_DIR  ur-engine and go-apps/ for ARCH (/ur-helpers, mounted
+#                read-only), which the AppImage carries; unset for none
+#   UR_REQUIRE_HELPERS  true: an AppImage without them is an error
 #
 # Each script produces its NORMATIVE artifact name in OUT_DIR
 # (linux/MIGRATION.md "Artifact filenames" — the pipeline greps for these):
@@ -305,6 +308,8 @@ export SDK_DIR="${sdk_dir}"
 export UR_GLIBC_CEILING
 export UR_REQUIRE_UNLOCK="${UR_REQUIRE_UNLOCK:-false}"
 [ -z "${UR_UNLOCK_DIR:-}" ] || export UR_UNLOCK_DIR="${root}${UR_UNLOCK_DIR}"
+export UR_REQUIRE_HELPERS="${UR_REQUIRE_HELPERS:-false}"
+[ -z "${UR_HELPER_DIR:-}" ] || export UR_HELPER_DIR="${root}${UR_HELPER_DIR}"
 
 expect_artifact() {
   local name="$1" label="$2"

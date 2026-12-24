@@ -2,13 +2,15 @@ package allbuild
 
 // No desktop app ships ur: each runs the sidecar in its own process, and ur comes from its own release (sidecar's DESIGN.md
 // 18.4). What refuses a package that holds one: run.sh's require_no_ur for both Mac apps, linux/verify.sh's no_ur for the
-// Linux packages, and build-flatpak-container.sh for the Flatpak. The Windows MSI's check is the windows repository's.
+// Linux packages, and build-flatpak-container.sh for the Flatpak. The Windows MSI's check is the windows repository's. Beside it
+// what an app does have beside itself, which app-helpers.sh makes.
 
 import (
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,6 +34,7 @@ require_no_ur "$2"`, "no-ur", helper, app).CombinedOutput()
 		"Contents/Helpers/ur.app/Contents/MacOS/other":                true,
 		"Contents/MacOS/ur":                                           true,
 		"Contents/Helpers/a b/ur-engine":                              true,
+		"Contents/MacOS/ur-go-tool":                                   true,
 		"Contents/Helpers/ur-engine.app/Contents/MacOS/other-program": true,
 	} {
 		app := filepath.Join(t.TempDir(), "URnetwork.app")
@@ -63,20 +66,28 @@ func TestLinuxVerifyRefusesAPackageThatHoldsUr(t *testing.T) {
 	if function == "" {
 		t.Fatal("linux/verify.sh has no no_ur")
 	}
+	const place = "/w/usr/lib/urnetwork"
 	for _, c := range []struct {
-		name    string
-		paths   string
+		name  string
+		paths string
+		// where this package has what the app runs beside itself
+		folder  string
 		refused bool
 	}{
-		{"a daemon package", "./usr/lib/urnetwork/\n./usr/lib/urnetwork/urnetworkd\n./usr/lib/urnetwork/ur-unlock\n", false},
-		{"Urdu's catalog", "usr/share/locale/ur/LC_MESSAGES/urnetwork.mo\n", false},
-		{"Urdu's folder, as tar lists it", "usr/share/locale/ur/\nusr/share/locale/ur/LC_MESSAGES/urnetwork.mo\n", false},
-		{"ur", "./usr/lib/urnetwork/urnetworkd\n./usr/lib/urnetwork/ur\n", true},
-		{"ur-engine", "/usr/lib/urnetwork/ur-engine\n", true},
-		{"ur in an AppDir", "/work/squashfs-root/usr/bin/ur\n", true},
-		{"an empty listing", "", true},
+		{"a daemon package", "./usr/lib/urnetwork/\n./usr/lib/urnetwork/urnetworkd\n./usr/lib/urnetwork/ur-unlock\n", "", false},
+		{"Urdu's catalog", "usr/share/locale/ur/LC_MESSAGES/urnetwork.mo\n", "", false},
+		{"Urdu's folder, as tar lists it", "usr/share/locale/ur/\nusr/share/locale/ur/LC_MESSAGES/urnetwork.mo\n", "", false},
+		{"ur", "./usr/lib/urnetwork/urnetworkd\n./usr/lib/urnetwork/ur\n", "", true},
+		{"ur-engine in a daemon package", "/usr/lib/urnetwork/ur-engine\n", "", true},
+		{"go-apps in a daemon package", "./usr/lib/urnetwork/go-apps/go-tool.wasm\n", "", true},
+		{"both in the AppDir", place + "/ur-engine\n" + place + "/go-apps/lib/fmt.a\n/w/AppRun\n", place, false},
+		{"ur-engine elsewhere in the AppDir", "/w/usr/bin/ur-engine\n", place, true},
+		{"go-apps elsewhere in the AppDir", "/w/usr/share/go-apps/manifest.json\n", place, true},
+		{"ur beside them", place + "/ur-engine\n" + place + "/ur\n", place, true},
+		{"the native compiler beside them", place + "/ur-engine\n" + place + "/ur-go-tool\n", place, true},
+		{"an empty listing", "", "", true},
 	} {
-		command := exec.Command("bash", "-c", function+"no_ur")
+		command := exec.Command("bash", "-c", function+`no_ur "$1"`, "no-ur", c.folder)
 		command.Stdin = strings.NewReader(c.paths)
 		if output, err := command.CombinedOutput(); (err != nil) != c.refused {
 			t.Errorf("%s: err %v, want refused %t:\n%s", c.name, err, c.refused, output)
@@ -101,5 +112,126 @@ func TestRunMacosStoreRefusesAnAppThatHoldsUr(t *testing.T) {
 	result := runComponent(t, source, "", "ARTIFACT_EXTENSION=pkg", "ARTIFACT_MODE=complete", "ARCHIVED_UR=1")
 	if result.exitCode == 0 || !strings.Contains(result.events, "archive\n") || strings.Contains(result.events, "export") || strings.Contains(result.events, "store-upload") {
 		t.Fatalf("an app that holds ur went on: %+v", result)
+	}
+}
+
+// What the container script says of the folder a Flatpak was made of, with the helpers it was given.
+func TestFlatpakRefusesWhatItMustNotHold(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(rolloutRoot(t), "linux", "build-flatpak-container.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, checks, found := strings.Cut(string(data), "\nrefuse() {\n")
+	if !found {
+		t.Fatal("build-flatpak-container.sh has no refuse")
+	}
+	whole := []string{"bin/urnetwork-gui", "share/locale/ur/LC_MESSAGES/urnetwork.mo", "lib/urnetwork/ur-engine", "lib/urnetwork/go-apps/go-tool.wasm", "lib/urnetwork/go-apps/lib/fmt.a"}
+	for _, c := range []struct {
+		name  string
+		files []string
+		says  string
+	}{
+		{"whole", whole, ""},
+		{"with ur", append([]string{"bin/ur"}, whole...), "holds what it must not"},
+		{"with the native compiler", append([]string{"lib/urnetwork/ur-go-tool"}, whole...), "holds what it must not"},
+		{"with a second ur-engine", append([]string{"bin/ur-engine"}, whole...), "holds what it must not"},
+		{"without ur-engine", append([]string{}, whole[0], whole[3], whole[4]), "has no ur-engine"},
+		{"without the library", whole[:4], "is not the one it was given"},
+	} {
+		directory := t.TempDir()
+		for _, name := range c.files {
+			writeTestScript(t, filepath.Join(directory, "build-flatpak", "files", name), "x\n")
+		}
+		for _, name := range whole[2:] {
+			writeTestScript(t, filepath.Join(directory, "helpers", strings.TrimPrefix(name, "lib/urnetwork/")), "x\n")
+		}
+		command := exec.Command("bash", "-c", "set -euo pipefail\nrefuse() {\n"+checks)
+		command.Dir = directory
+		command.Env = append(os.Environ(), "VERSION=0.0.0-1", "ARCH=amd64", "UR_HELPER_DIR="+filepath.Join(directory, "helpers"))
+		output, err := command.CombinedOutput()
+		if (err != nil) != (c.says != "") || !strings.Contains(string(output), c.says) {
+			t.Errorf("%s: err %v, want %q:\n%s", c.name, err, c.says, output)
+		}
+	}
+}
+
+// app-helpers.sh lays out ur-engine for the three targets that have one and go-apps for all four, without the native
+// compilers, and stops when sidecar/cli made less.
+func TestAppHelpersLaysOutEachTarget(t *testing.T) {
+	run := func(broken string, targets ...string) (string, string, error) {
+		home := t.TempDir()
+		writeTestScript(t, filepath.Join(home, "tools", "make"), `#!/bin/sh
+for argument in "$@"; do
+	case "$argument" in OUT=*) out="${argument#OUT=}" ;; ENGINE_TARGETS=*) engines="${argument#ENGINE_TARGETS=}" ;; esac
+done
+case "$3" in
+engine)
+	for target in $engines; do
+		case "$target" in windows/*) name=ur-engine.exe ;; *) name=ur-engine ;; esac
+		mkdir -p "$out/$target"; [ "$BROKEN" = ur-engine ] || echo "$target" > "$out/$target/$name"
+	done ;;
+go-apps)
+	mkdir -p "$out/go-apps/lib/net" "$out/go-apps/native/linux-amd64"
+	for name in manifest.json go-tool.wasm LICENSE go-build.wasm native/linux-amd64/go-tool lib/fmt.a lib/net/http.a; do
+		[ "$BROKEN" = "$name" ] || { echo "$name" > "$out/go-apps/$name"; chmod 755 "$out/go-apps/$name"; }
+	done
+	[ "$BROKEN" != lib ] || rm -rf "$out/go-apps/lib" ;;
+*) exit 41 ;;
+esac
+`)
+		folder := filepath.Join(home, "helpers")
+		command := exec.Command("bash", append([]string{filepath.Join(rolloutRoot(t), "app-helpers.sh"), folder}, targets...)...)
+		command.Env = environmentWith("BUILD_HOME="+home, "BROKEN="+broken, "PATH="+filepath.Join(home, "tools")+string(os.PathListSeparator)+os.Getenv("PATH"))
+		output, err := command.CombinedOutput()
+		return folder, string(output), err
+	}
+
+	folder, output, err := run("", "windows/amd64", "windows/arm64", "linux/amd64", "linux/arm64")
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, output)
+	}
+	got := []string{}
+	if err := filepath.WalkDir(folder, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		name := strings.TrimPrefix(path, folder+"/")
+		if started := info.Mode()&0o111 != 0; started != strings.Contains(name, "/ur-engine") {
+			t.Errorf("%s has the mode %s", name, info.Mode())
+		}
+		got = append(got, name)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{}
+	for _, target := range []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"} {
+		for _, name := range []string{"LICENSE", "go-tool.wasm", "lib/fmt.a", "lib/net/http.a", "manifest.json"} {
+			want = append(want, target+"/go-apps/"+name)
+		}
+		switch target {
+		case "windows/amd64":
+			want = append(want, target+"/ur-engine.exe")
+		case "linux/amd64", "linux/arm64":
+			want = append(want, target+"/ur-engine")
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the helpers are %q, want %q", got, want)
+	}
+
+	for _, broken := range []string{"ur-engine", "manifest.json", "go-tool.wasm", "LICENSE", "lib"} {
+		if _, output, err := run(broken, "linux/amd64"); err == nil {
+			t.Errorf("it went on without %s:\n%s", broken, output)
+		}
+	}
+	for _, targets := range [][]string{{}, {"darwin/arm64"}, {"linux/386"}} {
+		if _, output, err := run("", targets...); err == nil {
+			t.Errorf("it took the targets %q:\n%s", targets, output)
+		}
 	}
 }

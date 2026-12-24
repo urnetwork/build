@@ -630,8 +630,8 @@ for architecture in amd64 arm64; do
 done
 printf 'flatpak\n' > "$DESKTOP_OUT/linux/URnetwork-$EXTERNAL_WARP_VERSION-arm64.flatpak"
 printf '#!/bin/sh\nprintf "windows-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = windows-build ]; then exit 37; fi\n' > "$BUILD_HOME/all/build-windows.sh"
-printf '#!/bin/sh\nprintf "linux-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = linux-build ]; then exit 37; fi\nif [ "$UR_REQUIRE_RPM" != true ] || [ "$UR_REQUIRE_ARCH_PKG" != true ] || [ "$UR_REQUIRE_UNLOCK" != true ]; then exit 41; fi\n' > "$BUILD_HOME/all/build-linux.sh"
-printf '#!/bin/sh\nprintf "flatpak-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = flatpak-build ]; then exit 37; fi\n' > "$BUILD_HOME/all/linux/build-flatpak.sh"
+printf '#!/bin/sh\nprintf "linux-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = linux-build ]; then exit 37; fi\nif [ "$UR_REQUIRE_RPM" != true ] || [ "$UR_REQUIRE_ARCH_PKG" != true ] || [ "$UR_REQUIRE_UNLOCK" != true ] || [ "$UR_REQUIRE_HELPERS" != true ]; then exit 41; fi\n' > "$BUILD_HOME/all/build-linux.sh"
+printf '#!/bin/sh\nprintf "flatpak-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = flatpak-build ]; then exit 37; fi\nif [ "$UR_REQUIRE_HELPERS" != true ]; then exit 41; fi\n' > "$BUILD_HOME/all/linux/build-flatpak.sh"
 chmod 700 "$BUILD_HOME/all/build-windows.sh" "$BUILD_HOME/all/build-linux.sh" "$BUILD_HOME/all/linux/build-flatpak.sh"
 `
 
