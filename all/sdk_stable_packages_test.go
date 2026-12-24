@@ -116,6 +116,9 @@ go() {
             printf 'stable %s build %s\n' "$name" "$build" > "$BUILD_HOME/sdk/packaging/release/assets/$name"
         done
     fi
+    if [[ -n "$INDEX" ]]; then
+        print -r -- "$INDEX" > "$BUILD_HOME/sdk/packaging/release/assets/` + sdkStableIndex + `"
+    fi
     return "${GO_STATUS:-0}"
 }
 `
@@ -168,7 +171,7 @@ func runSDKStableWith(t *testing.T, runs int, extraSetup string, overrides ...st
 	run := sdkStableStageRegion(t) + sdkStableLaterUploads + sdkStableUploadRegion(t) + "printf 'run-finished\\n' >> \"$event_log\"\n"
 	setup := componentFunctions(t, "github_release_upload_staged") + sdkStableSetup + extraSetup
 	defaults := []string{"STATE=" + state, "SDK_PHASE=stable", "NIGHTLY_ASSETS=" + sdkNightlyAsset, "LATER_ASSETS=", "INTERRUPTED=", "LEFTOVER_ASSETS=",
-		"GO_MODE=", "GO_STATUS=", "FAIL_ASSET=", "REFUSE_ASSET=", "VERDICT_ASSET=", "VT_BUDGET=0"}
+		"GO_MODE=", "GO_STATUS=", "INDEX=", "FAIL_ASSET=", "REFUSE_ASSET=", "VERDICT_ASSET=", "VT_BUDGET=0"}
 	return runComponent(t, strings.Repeat(run, runs)+sdkStableEpilogue, setup, append(defaults, overrides...)...), state
 }
 
@@ -417,5 +420,25 @@ func TestRunSDKStableResumeAfterInterruptedAttempt(t *testing.T) {
 		if nightly != "" && (strings.Count(result.events, "asset:"+nightly+"\n") != 1 || !strings.Contains(result.events, "assets-dir:"+nightly+"\n")) {
 			t.Fatalf("the nightly SDK asset was not kept and published: %+v", result)
 		}
+	}
+}
+
+// The warning names each language that failed, with the first line of its error.
+func TestRunSDKStableWarningNamesTheFailedLanguages(t *testing.T) {
+	const warning = "message:warning: not every stable SDK package was staged for `0.0.0-123`: "
+	for _, test := range []struct{ index, want string }{
+		{`{"languages":{"java":"failed: no AAR","python":"ok","rust":"failed: make package: exit status 2\nmore"}}`,
+			"java failed: no AAR; rust failed: make package: exit status 2; see factury/release plan\n"},
+		{`{"languages":{"python":"ok"}}`, "the index names no failed language; see factury/release plan\n"},
+		{`{"languages":`, "the phase ended without its index; see factury/release plan\n"},
+	} {
+		result, _ := runSDKStable(t, 1, "GO_STATUS=2", "INDEX="+test.index)
+		if result.exitCode != 0 || !strings.Contains(result.events, warning+test.want) {
+			t.Errorf("%s: %+v", test.index, result)
+		}
+	}
+	result, _ := runSDKStable(t, 1, "GO_STATUS=2", "GO_MODE=none")
+	if !strings.Contains(result.events, warning+"the phase ended without its index; see factury/release plan\n") {
+		t.Errorf("no index: %+v", result)
 	}
 }

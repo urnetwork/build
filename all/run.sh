@@ -63,7 +63,7 @@ umask 022
 # (optional) SDK registry credentials: NPM_TOKEN (or existing npm login),
 #            TWINE_PASSWORD/PYPI_TOKEN, NUGET_API_KEY, GEM_HOST_API_KEY,
 #            CARGO_REGISTRY_TOKEN, MAVEN_CENTRAL_USERNAME/PASSWORD plus
-#            SDK_GPG_KEY_ID, SDK_SWIFT_GIT_TOKEN, COCOAPODS_TRUNK_TOKEN.
+#            SDK_GPG_KEY_ID, SDK_SWIFT_GIT_TOKEN,
 #            CONAN_LOGIN_USERNAME + CONAN_PASSWORD + SDK_CONAN_REMOTE_URL,
 #            SDK_VCPKG_GIT_TOKEN. A registry without credentials is skipped.
 #            See sdk/PACKAGEMANAGERS.md.
@@ -197,11 +197,10 @@ if [ "$GEM_HOST_API_KEY" ]; then required_build_tools+=(ruby gem); fi
 if [ "$MAVEN_CENTRAL_USERNAME" ] && [ "$MAVEN_CENTRAL_PASSWORD" ] && [ "$SDK_GPG_KEY_ID" ]; then
     required_build_tools+=(mvn javadoc gpg)
 fi
-if [ "$SDK_SWIFT_GIT_TOKEN" ] || [ "$COCOAPODS_TRUNK_TOKEN" ]; then required_build_tools+=(swift); fi
+if [ "$SDK_SWIFT_GIT_TOKEN" ]; then required_build_tools+=(swift); fi
 if [ "$SDK_VCPKG_GIT_TOKEN" ] || { [ "$CONAN_LOGIN_USERNAME" ] && [ "$CONAN_PASSWORD" ]; }; then
     required_build_tools+=(cmake zig)
 fi
-if [ "$COCOAPODS_TRUNK_TOKEN" ]; then required_build_tools+=(pod); fi
 
 missing_build_tools=()
 for build_tool in "${required_build_tools[@]}"; do
@@ -1499,6 +1498,22 @@ if [ ! "$BUILD_SKIP_VULN_SCAN" ]; then
     builder_message "dependency vulnerability scan passed."
 fi
 
+# The tests of the programs that build, check and publish the SDK packages, on
+# every nightly, BUILD_TEST or not: a fault there otherwise shows up hours later,
+# in a package stage. They use fake registries and see no publishing credential.
+# A failure is a warning: these tests ran only on developers' machines so far,
+# and a package stage that fails does not stop the release either.
+builder_message "testing the SDK package programs"
+if ! sdk_program_tests=$(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOKEN NUGET_API_KEY GEM_HOST_API_KEY \
+    CARGO_REGISTRY_TOKEN MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SDK_GPG_KEY_ID \
+    SDK_SWIFT_GIT_TOKEN CONAN_LOGIN_USERNAME CONAN_PASSWORD SDK_VCPKG_GIT_TOKEN \
+    SDK_PACKAGE_VERSION SDK_PACKAGE_CHANNEL WARP_VERSION EXTERNAL_WARP_VERSION
+    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -timeout 10m . 2>&1); then
+    print -r -- "$sdk_program_tests"
+    sdk_program_failures=$(print -r -- "$sdk_program_tests" | sed -n 's/^--- FAIL: \([^ ]*\).*/\1/p' | head -10 | paste -sd ' ' -)
+    builder_message "WARNING: the tests of the SDK package programs failed (${sdk_program_failures:-they did not run to the end}). The build goes on; the SDK packages of this nightly need a look before they are published. The full output is in the build log."
+fi
+
 # Cross-platform build guards (owner 2026-12-21). A native run type-checks only
 # the host's files, so a test or file in connect, sdk or server that reaches a
 # symbol another platform lacks (syscall.Dup2 on linux/arm64, a macOS-only
@@ -2645,6 +2660,16 @@ error_trap 'npm SDK publishing credential check'
     go_link_check "$BUILD_HOME/sdk/js/wasm" &&
     make publish)
 error_trap 'js-sdk publish'
+# npm has the package under a second name, `urnetwork`. The release needs only
+# the first, so a failed upload of the second is a warning with npm's reason.
+sdk_npm_name="$BUILD_HOME/sdk/js/release/npm-name.json"
+if [[ -f "$sdk_npm_name" ]]; then
+    sdk_npm_name_failed=$(jq -r --arg version "$EXTERNAL_WARP_VERSION" 'select(.version == $version) | .failed // empty | split("\n")[0][:400]' "$sdk_npm_name" 2>/dev/null) ||
+        sdk_npm_name_failed="its result is unreadable"
+    if [[ -n "$sdk_npm_name_failed" ]]; then
+        builder_message "warning: npm \`urnetwork\` was not published for \`${EXTERNAL_WARP_VERSION}\`: ${sdk_npm_name_failed}; see factury/release plan --channel sdk-npm"
+    fi
+fi
 
 
 (cd $BUILD_HOME/sn &&
@@ -2907,7 +2932,10 @@ if [[ -n "${BUILD_RESUME:-}" ]]; then
     release_state restore-prepared "${RELEASE_PREPARED_OUTPUTS[@]}"
     error_trap 'restore verified preparation outputs'
 fi
-for sdk_registry in npm pypi nuget rubygems crates maven swift cocoapods conan vcpkg; do
+# The plan names the registries of the SDK this release was sealed with.
+sdk_registries=$(jq -er '.registries | keys[]' "$BUILD_HOME/sdk/packaging/release/plan.json")
+error_trap 'read sealed SDK registries'
+for sdk_registry in ${(f)sdk_registries}; do
     sdk_expected=$(jq -r --arg registry "$sdk_registry" '.registries[$registry]' "$BUILD_HOME/sdk/packaging/release/plan.json")
     error_trap 'read sealed SDK publisher selection'
     sdk_actual=$(go -C "$BUILD_HOME/sdk/packaging" run . credential "$sdk_registry")
@@ -3957,7 +3985,7 @@ error_trap 'record native SDK publication completion'
 release_complete sdk-desktop "${sdk_desktop_outputs[@]}"
 fi
 # Stable SDK packages: every native registry package (PyPI, NuGet, RubyGems,
-# crates.io, Maven, SwiftPM/CocoaPods, Conan/vcpkg) built and checked again with
+# crates.io, Maven, SwiftPM, Conan/vcpkg) built and checked again with
 # the app's release version, attached to this nightly and not published.
 # factury/release publishes them when this nightly ships as the stable release.
 # A language that fails here is reported there; it does not stop the nightly,
@@ -3994,13 +4022,22 @@ sdk_stable_stage () {
     done
     return $result
 }
+# The languages that failed and the first line of each one's error, from the
+# index the phase writes: one language's fault is not the others'.
+sdk_stable_failures () {
+    local index="$sdk_stable_dir/URnetworkSdk-stable-${EXTERNAL_WARP_VERSION}.json" failures
+    if ! failures=$(jq -er '.languages | to_entries | map(select(.value != "ok") | "\(.key) \(.value | split("\n")[0][:300])") | join("; ")' "$index" 2>/dev/null); then
+        failures="the phase ended without its index"
+    fi
+    print -r -- "${failures:-the index names no failed language}"
+}
 sdk_stable_uploads=()
 if ! grep -qsF 'case "stable":' "$BUILD_HOME/sdk/packaging/release.go"; then
     echo "info: the sdk has no stable release phase (sdk/packaging/release.go); stable SDK packages are not staged for ${EXTERNAL_WARP_VERSION}"
 else
     if release_build sdk-stable "$sdk_stable_dir"; then
         sdk_stable_stage ||
-            builder_message "warning: not every stable SDK package was staged for \`${EXTERNAL_WARP_VERSION}\`; see URnetworkSdk-stable-${EXTERNAL_WARP_VERSION}.json and factury/release plan"
+            builder_message "warning: not every stable SDK package was staged for \`${EXTERNAL_WARP_VERSION}\`: $(sdk_stable_failures); see factury/release plan"
         sdk_stable_assets=("$sdk_stable_dir/"*(N.L+0))
         if (( ${#sdk_stable_assets} )); then
             release_complete sdk-stable "$sdk_stable_dir"
