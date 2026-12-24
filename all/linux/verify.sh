@@ -131,27 +131,30 @@ rpm_roots_alone() {
     roots_alone <"${WORK}/rpm-owners.txt"
 }
 
-# ur_check <label> <cmd...> — check the app's own ur, or say why not when this
-# build was given none (build-arch.sh's UR_BIN_DIR)
-ur_check() {
+# unlock_check <label> <cmd...> — check the unlock helper, or say why not when
+# this build was given none (build-arch.sh's UR_UNLOCK_DIR)
+unlock_check() {
   local label="$1"; shift
-  if [ -n "${UR_BIN_DIR:-}" ]; then
+  if [ -n "${UR_UNLOCK_DIR:-}" ]; then
     check "${label}" "$@"
   else
-    skip "${label}" "this build was given no ur (UR_BIN_DIR)"
+    skip "${label}" "this build was given no ur-unlock (UR_UNLOCK_DIR)"
   fi
 }
 
-# app_ur_answers — the installed ur runs, and tells the app that no daemon runs
-# without starting one: the app's own question, on a home of its own.
-app_ur_answers() {
-  local version out
-  version="$(/usr/lib/urnetwork/ur --version)" || return 1
-  mkdir -p "${WORK}/ur-home" "${WORK}/ur-run" && chmod 0700 "${WORK}/ur-run"
-  out="$(env -i HOME="${WORK}/ur-home" XDG_RUNTIME_DIR="${WORK}/ur-run" PATH=/usr/bin:/bin \
-    /usr/lib/urnetwork/ur app-daemon look --app-version="${version#ur }")" || return 1
-  case "${out}" in *'"result":"none"'*) return 0 ;; *) return 1 ;; esac
+# no_ur — a listing of paths on stdin names some, and none of them is ur or
+# ur-engine. The app runs the sidecar in its own process (sidecar DESIGN.md
+# 18.4), and ur comes from its own release alone: a second one in a package
+# would run a second daemon on the person's files. ur is also Urdu's folder in
+# a locale tree, so the listings give folders with a slash at the end, or none.
+no_ur() {
+  awk -F/ '{ n++ } $NF == "ur" || $NF == "ur-engine" { print "holds ur: " $0 > "/dev/stderr"; bad = 1 } END { exit bad || !n }'
 }
+deb_holds_no_ur()     { dpkg-deb --fsys-tarfile "${DEB}" | tar -tf - >"${WORK}/deb-paths.txt" && no_ur <"${WORK}/deb-paths.txt"; }
+rpm_holds_no_ur()     { rpm -qp --qf '[%{FILEMODES:perms} %{FILENAMES}\n]' "${RPM}" 2>/dev/null | sed -n '/^d/!s/^[^ ]* //p' >"${WORK}/rpm-paths.txt" && no_ur <"${WORK}/rpm-paths.txt"; }
+arch_holds_no_ur()    { tar --zstd -tf "${ARCH_PKG}" >"${WORK}/arch-paths.txt" && no_ur <"${WORK}/arch-paths.txt"; }
+tarball_holds_no_ur() { tar -tzf "${TARBALL}" >"${WORK}/tarball-paths.txt" && no_ur <"${WORK}/tarball-paths.txt"; }
+appdir_holds_no_ur()  { find "${APPDIR}" ! -type d >"${WORK}/appdir-paths.txt" && no_ur <"${WORK}/appdir-paths.txt"; }
 
 # exclude_launcher_runs — the installed launcher executes and prints its usage.
 # --help returns before it looks at cgroups or systemd, so this runs anywhere.
@@ -232,6 +235,7 @@ else
     # A missing GSettings schema is a HARD ABORT in GTK4, not a degradation.
     check "AppDir: AppRun"                    test -x "${APPDIR}/AppRun"
     check "AppDir: usr/bin/urnetwork-gui"     test -x "${APPDIR}/usr/bin/urnetwork-gui"
+    check "AppDir: holds no ur"               appdir_holds_no_ur
     check "AppDir: libURnetworkSdk.so"        test -f "${APPDIR}/usr/lib/urnetwork/libURnetworkSdk.so"
     check "AppDir: desktop entry"             test -f "${APPDIR}/${APP_ID}.desktop"
     check "AppDir: .DirIcon"                  test -f "${APPDIR}/.DirIcon"
@@ -429,6 +433,7 @@ else
   pass ".deb present ($(du -h "${DEB}" | cut -f1))"
   check ".deb metadata readable (dpkg-deb --info)" dpkg-deb --info "${DEB}"
   check "everything in the .deb is root's, writable by nobody else" deb_roots_alone
+  check "the .deb holds no ur" deb_holds_no_ur
 
   if dpkg -i "${DEB}" >"${WORK}/dpkg-i.log" 2>&1; then
     pass "dpkg -i installs the daemon package"
@@ -439,10 +444,7 @@ else
 
   check "installed: /usr/lib/urnetwork/urnetworkd"          test -x /usr/lib/urnetwork/urnetworkd
   check "installed: /usr/lib/urnetwork/libURnetworkSdk.so"  test -f /usr/lib/urnetwork/libURnetworkSdk.so
-  ur_check "installed: /usr/lib/urnetwork/ur (the app's own)"  test -x /usr/lib/urnetwork/ur
-  ur_check "installed: /usr/lib/urnetwork/ur-engine"        test -x /usr/lib/urnetwork/ur-engine
-  ur_check "the installed ur answers the app"               app_ur_answers
-  ur_check "installed: the unlock helper, root's, not setuid" unlock_helper_installed
+  unlock_check "installed: the unlock helper, root's, not setuid" unlock_helper_installed
   check "installed: /usr/bin/urnetwork (launcher)"          test -x /usr/bin/urnetwork
   exclude_check "installed: ${EXCLUDE_LAUNCHER} (split tunnel launcher)" test -x "${EXCLUDE_LAUNCHER}"
   exclude_check "split tunnel launcher runs (--help prints its usage)"   exclude_launcher_runs
@@ -489,8 +491,7 @@ else
     tail -20 "${WORK}/dpkg-P.log" | sed 's/^/       /' >&2
   fi
   check "purge removed /usr/lib/urnetwork/urnetworkd"  test ! -e /usr/lib/urnetwork/urnetworkd
-  ur_check "purge removed /usr/lib/urnetwork/ur"       test ! -e /usr/lib/urnetwork/ur
-  ur_check "purge removed the unlock helper"           test ! -e /usr/lib/urnetwork/ur-unlock
+  unlock_check "purge removed the unlock helper"       test ! -e /usr/lib/urnetwork/ur-unlock
   check "purge removed /usr/bin/urnetwork"             test ! -e /usr/bin/urnetwork
   exclude_check "purge removed ${EXCLUDE_LAUNCHER}"    test ! -e "${EXCLUDE_LAUNCHER}"
 fi
@@ -546,8 +547,8 @@ else
     fail "rpm arch tag is ${RPM_ARCH} (got '${rpm_pkg_arch:-unreadable}') — an rpm from the other arch's leg?"
   fi
 
-  ur_check "rpm ships /usr/lib/urnetwork/ur, executable" rpm_ships_executable "${RPM}" /usr/lib/urnetwork/ur
-  ur_check "rpm ships the unlock helper, executable" rpm_ships_executable "${RPM}" /usr/lib/urnetwork/ur-unlock
+  check "the rpm holds no ur" rpm_holds_no_ur
+  unlock_check "rpm ships the unlock helper, executable" rpm_ships_executable "${RPM}" /usr/lib/urnetwork/ur-unlock
   check "everything in the rpm is root's, writable by nobody else" rpm_roots_alone
   exclude_check "rpm ships ${EXCLUDE_LAUNCHER}, executable" rpm_ships_executable "${RPM}" "${EXCLUDE_LAUNCHER}"
 fi
@@ -585,9 +586,8 @@ else
     fail "Arch package arch tag is ${PKG_ARCH} (got '${pkg_tag_arch:-unreadable}') — a package from the other arch's leg?"
   fi
 
-  ur_check "Arch package ships /usr/lib/urnetwork/ur, executable" \
-    arch_pkg_ships_executable "${ARCH_PKG}" usr/lib/urnetwork/ur
-  ur_check "Arch package ships the unlock helper, executable" \
+  check "the Arch package holds no ur" arch_holds_no_ur
+  unlock_check "Arch package ships the unlock helper, executable" \
     arch_pkg_ships_executable "${ARCH_PKG}" usr/lib/urnetwork/ur-unlock
   check "everything in the Arch package is root's, writable by nobody else" arch_roots_alone
   exclude_check "Arch package ships ${EXCLUDE_LAUNCHER}, executable" \
@@ -601,6 +601,7 @@ if [ ! -f "${TARBALL}" ]; then
   fail "install tarball present at ${TARBALL}"
 else
   pass "install tarball present ($(du -h "${TARBALL}" | cut -f1))"
+  check "the install tarball holds no ur" tarball_holds_no_ur
 
   EXTRACT="${WORK}/tar"; mkdir -p "${EXTRACT}"
   tar xzf "${TARBALL}" -C "${EXTRACT}"
@@ -644,8 +645,7 @@ else
     tail -25 "${WORK}/install.log" | sed 's/^/       /' >&2
   fi
   check "install.sh placed the daemon"   test -x /usr/lib/urnetwork/urnetworkd
-  ur_check "install.sh placed the app's ur" test -x /usr/lib/urnetwork/ur
-  ur_check "the ur install.sh placed answers the app" app_ur_answers
+  check "install.sh placed no ur" test ! -e /usr/lib/urnetwork/ur
   check "install.sh placed the launcher" test -x /usr/bin/urnetwork
   exclude_check "install.sh placed the split tunnel launcher" test -x "${EXCLUDE_LAUNCHER}"
   check "install.sh wrote the tarball manifest" test -s /usr/lib/urnetwork/.install-manifest
@@ -709,7 +709,6 @@ else
     tail -25 "${WORK}/uninstall.log" | sed 's/^/       /' >&2
   fi
   check "purge removed the daemon"   test ! -e /usr/lib/urnetwork/urnetworkd
-  ur_check "purge removed the app's ur" test ! -e /usr/lib/urnetwork/ur
   check "purge removed the launcher" test ! -e /usr/bin/urnetwork
   exclude_check "purge removed the split tunnel launcher" test ! -e "${EXCLUDE_LAUNCHER}"
 fi

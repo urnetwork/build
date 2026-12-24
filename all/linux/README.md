@@ -173,13 +173,16 @@ Env knobs: `UR_GLIBC_FLOOR` (daemon floor, default `2.35` — must match
 nfpm.yaml's `Depends: libc6`), `UR_GLIBC_CEILING` (the AppImage's own gate,
 default `2.39`), `UR_REQUIRE_RPM` (default `false` — make a missing or failed
 `.rpm` fatal instead of a warning), `UR_REQUIRE_ARCH_PKG` (the same for the Arch
-package), `UR_BIN_DIR` and `UR_REQUIRE_UR` (below), `UR_SKIP_VERIFY`, `ARCHES`, `ROLES`.
+package), `UR_UNLOCK_DIR` and `UR_REQUIRE_UNLOCK` (below), `UR_SKIP_VERIFY`, `ARCHES`, `ROLES`.
 
-The daemon packages carry the app's own `ur` and `ur-engine` in `/usr/lib/urnetwork`, which the app starts as the person
-signed in to reach the sidecar (the linux repo's `packaging/lib/common.sh`, `stage_ur`). `build-linux.sh` builds both from
-`sidecar/cli` at the app's version and passes them in `UR_BIN_DIR` (`<dir>/linux/<arch>/`); without them a standalone build
-warns, and with `UR_REQUIRE_UR=true`, which `run.sh` sets, it stops. They are not the separate `ur` packages of
-`build-ur.sh`, which own `/usr/bin/ur`.
+The app runs the sidecar in its own process, so no package carries `ur`: `verify.sh` refuses a `.deb`, `.rpm`, Arch package,
+install tarball or AppImage that holds a `ur` or `ur-engine`, and `build-flatpak-container.sh` a Flatpak that does. `ur` comes from its
+own release (`build-ur.sh`), which owns `/usr/bin/ur`.
+
+The `.deb`, `.rpm` and Arch package carry `ur-unlock`, the helper behind the system's unlock prompt (the linux repo's
+`packaging/lib/common.sh`, `stage_ur_unlock`). `build-linux.sh` builds it from `sidecar/cli/ur-unlock` and passes it with its
+four files in `UR_UNLOCK_DIR` (`<dir>/linux/<arch>/`); without them a standalone build warns, and with
+`UR_REQUIRE_UNLOCK=true`, which `run.sh` sets, it stops.
 
 `ROLES` (default `daemon gui`, the same knob `setup.sh` has always had) picks
 which halves to build (they are separate base images, and the GUI half is the

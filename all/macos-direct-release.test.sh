@@ -48,7 +48,9 @@ echo "$region" | grep -E 'xcodebuild archive' | grep -Eq 'allowProvisioningUpdat
 [ "$(grep -c 'xcodebuild archive -allowProvisioningUpdates \$XCODEBUILD_AUTH .* -scheme URnetwork -archivePath build\.xcarchive' "$run_sh")" = 2 ] ||
   fail "the App Store archives lost -allowProvisioningUpdates"
 expect 'require_build_artifacts build/direct/URnetwork\.app/Contents/MacOS/URnetwork' "app executable gate"
-expect 'UR_APPLICATION_IDENTITY="\$MACOS_DIRECT_IDENTITY" "\$BUILD_HOME/all/macos-app-ur\.zsh" build/direct/URnetwork\.app &&$' "the app's own ur"
+expect '^    require_no_ur build/direct/URnetwork\.app &&$' "the refusal of an app that holds ur"
+grep -Eq '^    require_no_ur build\.xcarchive/Products/Applications/URnetwork\.app &&$' "$run_sh" ||
+  fail "the App Store macOS app is not checked for ur"
 expect 'macos_notarize_and_staple build/direct/URnetwork\.app' "app notarization + staple"
 expect '^    ditto -c -k --keepParent build/direct/URnetwork\.app "build/\$MACOS_DIRECT_ZIP" &&$' "updater zip of the stapled app with --keepParent"
 expect 'require_build_artifacts "build/\$MACOS_DIRECT_ZIP"' "zip artifact gate"

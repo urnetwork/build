@@ -48,3 +48,14 @@ ARCH="${ARCH}" \
 RUNTIME_VERSION="${RUNTIME_VERSION}" \
 OUT_DIR=/out \
   bash packaging/make-flatpak.sh --bundle
+
+# The app runs the sidecar in its own process, so its Flatpak holds no ur (build.sh's verify.sh says so of the others).
+# Read from the folder the bundle was made of, which make-flatpak.sh leaves.
+[ -d build-flatpak/files ] || { echo "ERROR: make-flatpak.sh left no build-flatpak/files to check" >&2; exit 1; }
+# A folder ur is Urdu's.
+found="$(find build-flatpak/files ! -type d \( -name ur -o -name ur-engine \) -print)"
+if [ -n "${found}" ]; then
+  rm -f "/out/URnetwork-${VERSION}-${ARCH}.flatpak"
+  echo "ERROR: the Flatpak holds ur, which no app ships: ${found}" >&2
+  exit 1
+fi

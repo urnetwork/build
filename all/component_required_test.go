@@ -99,6 +99,9 @@ xcodebuild() {
         *-exportArchive*) step=export ;;
     esac
     record_component_step "$step" || return $?
+    if [[ "$step" == archive ]]; then
+        mkdir -p "build.xcarchive/Products/Applications/URnetwork.app${ARCHIVED_UR:+/Contents/Helpers/ur.app}"
+    fi
     if [[ "$step" == export ]]; then
         case "$ARTIFACT_MODE" in
             complete) printf 'new artifact\n' > "build/URnetwork.$ARTIFACT_EXTENSION" ;;
@@ -178,7 +181,7 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign", "go_link_check")
+	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_no_ur", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign", "go_link_check")
 	if strings.Contains(source, "sdk_package_stage desktop") {
 		stage := componentFunctions(t, "sdk_package_stage")
 		if stage == "" {
@@ -627,7 +630,7 @@ for architecture in amd64 arm64; do
 done
 printf 'flatpak\n' > "$DESKTOP_OUT/linux/URnetwork-$EXTERNAL_WARP_VERSION-arm64.flatpak"
 printf '#!/bin/sh\nprintf "windows-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = windows-build ]; then exit 37; fi\n' > "$BUILD_HOME/all/build-windows.sh"
-printf '#!/bin/sh\nprintf "linux-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = linux-build ]; then exit 37; fi\nif [ "$UR_REQUIRE_RPM" != true ] || [ "$UR_REQUIRE_ARCH_PKG" != true ]; then exit 41; fi\n' > "$BUILD_HOME/all/build-linux.sh"
+printf '#!/bin/sh\nprintf "linux-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = linux-build ]; then exit 37; fi\nif [ "$UR_REQUIRE_RPM" != true ] || [ "$UR_REQUIRE_ARCH_PKG" != true ] || [ "$UR_REQUIRE_UNLOCK" != true ]; then exit 41; fi\n' > "$BUILD_HOME/all/build-linux.sh"
 printf '#!/bin/sh\nprintf "flatpak-build\\n" >> "$BUILD_HOME/events"\nif [ "$FAIL_STEP" = flatpak-build ]; then exit 37; fi\n' > "$BUILD_HOME/all/linux/build-flatpak.sh"
 chmod 700 "$BUILD_HOME/all/build-windows.sh" "$BUILD_HOME/all/build-linux.sh" "$BUILD_HOME/all/linux/build-flatpak.sh"
 `
@@ -887,7 +890,7 @@ func macosDirectRegion(t *testing.T) string {
 // built, notarized, stapled and Gatekeeper-assessed, then published twice --
 // the updater zip (ditto --keepParent of the stapled app) first, the DMG
 // second -- each upload scanned. "scan" and "publish" therefore occur twice.
-var macosDirectSteps = []string{"identity", "profile:download", "profile:extension", "profile:splittunnel", "profile:ur", "clean", "archive", "export", "app-ur", "zip", "notarize-app", "staple-app", "assess-app", "zip-asset", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.zip", "stage", "dmg", "sign-dmg", "notarize-dmg", "staple-dmg", "assess-dmg", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.dmg", "release-continued"}
+var macosDirectSteps = []string{"identity", "profile:download", "profile:extension", "profile:splittunnel", "profile:ur", "clean", "archive", "export", "zip", "notarize-app", "staple-app", "assess-app", "zip-asset", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.zip", "stage", "dmg", "sign-dmg", "notarize-dmg", "staple-dmg", "assess-dmg", "scan", "publish", "asset:URnetwork-0.0.0-123-macos.dmg", "release-continued"}
 
 // The synthetic Developer ID Application certificate: the identity stub prints
 // its SHA-1 (as security find-identity does) and the healthy profile fixtures
@@ -927,16 +930,6 @@ case "${UR_PROFILE_MODE:-healthy}" in
     wrong-name) write_profile ur "ur" 44444444-4444-4444-4444-444444444444 2099-01-01T00:00:00Z SYNTHETIC_CERT_BASE64 ;;
     wrong-cert) write_profile ur "ur Download" 44444444-4444-4444-4444-444444444444 2099-01-01T00:00:00Z b3RoZXIgY2VydGlmaWNhdGU= ;;
 esac
-mkdir -p "$BUILD_HOME/all"
-cat > "$BUILD_HOME/all/macos-app-ur.zsh" <<'APPUR'
-#!/bin/sh
-printf 'app-ur\n' >> "$BUILD_HOME/events"
-if [ "$FAIL_STEP" = app-ur ]; then exit 37; fi
-if [ "$UR_APPLICATION_IDENTITY" != SYNTHETIC_CERT_SHA1 ]; then exit 41; fi
-mkdir -p "$1/Contents/Helpers/ur.app/Contents/MacOS"
-printf 'ur\n' > "$1/Contents/Helpers/ur.app/Contents/MacOS/ur"
-APPUR
-chmod 700 "$BUILD_HOME/all/macos-app-ur.zsh"
 security() {
     if [[ "$1" == cms ]]; then
         record_component_step "profile:$(basename "$4" .provisionprofile)" || return $?
@@ -958,6 +951,9 @@ xcodebuild() {
         case "$DIRECT_APP_MODE" in
             complete) printf 'new app\n' > build/direct/URnetwork.app/Contents/MacOS/URnetwork ;;
             empty) : > build/direct/URnetwork.app/Contents/MacOS/URnetwork ;;
+            holds-ur)
+                printf 'new app\n' > build/direct/URnetwork.app/Contents/MacOS/URnetwork
+                mkdir -p build/direct/URnetwork.app/Contents/Helpers/ur.app ;;
         esac
     fi
 }

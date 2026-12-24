@@ -1,8 +1,6 @@
 #!/usr/bin/env zsh
-# ur.app, made and signed (DESIGN.md §4.10, D-CORE-12): build-ur-macos.sh's, which it packs by itself, and
-# macos-app-ur.zsh's, which the direct-download app carries. One recipe, so both are network.ur.cli with
-# the same profile, entitlements and keychain group. Sourced; the caller sets here (build/all), VERSION_BASE,
-# VERSION_RELEASE and MACOS_PROFILES_INSTALL_DIR, and has err_exit on.
+# ur.app, made and signed (DESIGN.md §4.10, D-CORE-12), for build-ur-macos.sh, which packs it by itself. Sourced; the
+# caller sets here (build/all), VERSION_BASE, VERSION_RELEASE and MACOS_PROFILES_INSTALL_DIR, and has err_exit on.
 #
 # SPDX-License-Identifier: MPL-2.0
 
