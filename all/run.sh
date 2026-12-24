@@ -4304,15 +4304,6 @@ for cli_package in "${cli_packages[@]}"; do
     github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
 done
 
-# The stable SDK package assets go last: every asset of the nightly itself is
-# attached and scanned first, so on a quota-limited VirusTotal key the stable
-# assets are the ones left without a verdict. They still go before the release
-# is published, as a published release takes no new assets.
-for sdk_stable_asset in "${sdk_stable_uploads[@]}"; do
-    github_release_upload_staged "$(basename "$sdk_stable_asset")" "$sdk_stable_asset"
-done
-
-
 # =============================================================================
 # ur, the sidecar's command (DESIGN.md §4.10; REPO-M1-01 to REPO-M1-03).
 # all/build-ur.sh builds it for six targets from sidecar/cli and makes the 14
@@ -4404,6 +4395,13 @@ github_release_upload "ur-release.json" "$UR_SUMS_OUT/ur-release.json"
 github_release_upload "SHA256SUMS" "$UR_SUMS_OUT/SHA256SUMS"
 builder_message "ur \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
+# The stable SDK package assets go last: every asset of the nightly itself is
+# attached and scanned first, so on a quota-limited VirusTotal key the stable
+# assets are the ones left without a verdict. They still go before the release
+# is published, as a published release takes no new assets.
+for sdk_stable_asset in "${sdk_stable_uploads[@]}"; do
+    github_release_upload_staged "$(basename "$sdk_stable_asset")" "$sdk_stable_asset"
+done
 
 github_create_release
 
