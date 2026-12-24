@@ -214,6 +214,15 @@ workspace. Rollout deploys mmm first in every wave before load balancers route
 its hostnames. Proxy closes every wave, so a quarter of its blocks restarts per
 25/50/75/100% wave instead of all at once; gossip deploys once at 100%.
 
+ur.io's browser module is compiled from the checkouts beside mmm (`$WARP_HOME/sdk`
+and the ones `sdk/js/go.mod` replaces with a directory), not from the submodules.
+A push between the two pulls can leave them at other commits than the submodules:
+a full run then checks out the submodule's commit there, before the first build,
+and commits the generated connect IP tables in `$WARP_HOME/connect`, both on no
+branch. The checkouts stay clean, and the next run returns them to `main`. A
+checkout that is missing or has changes of its own stops the release. A resumed
+release does not repeat this step.
+
 Every rollout promotion except config-updater's (which restarts nothing) first
 waits for the SN25 validator to be idle (`deploy-rollout.zsh`): its newest
 intent, read from its health gauges through Grafana with the vault's Grafana
