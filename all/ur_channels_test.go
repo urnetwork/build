@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // ur's v1 package channels (REPO-M6-01): ur-channels.zsh renders a Homebrew cask and formula and
-// winget's manifests from a release that ur-sign-release.zsh signed, run for real here with throwaway
-// RSA-4096 and ML-DSA-87 keys, and from nothing else. apt and yum are not v1 channels
+// winget's manifests from a release that ur calls verified, and from nothing else. It runs for real
+// here, with a stand-in ur (ur_signed_release_test.go). apt and yum are not v1 channels
 // (plan-REPO-v1-channels, QD-023), so nothing renders a tree for them.
 
 package allbuild
@@ -23,21 +23,17 @@ func channelGoldenDir(t *testing.T) string {
 	return filepath.Join(rolloutRoot(t), "testdata", "ur-channels")
 }
 
-// A release signed with a throwaway key: the key's private half, its published half and the release's
-// directory.
-func signChannelsRelease(t *testing.T) (string, string, string) {
+// A published release's signed sums, as ur release fetch writes them.
+func newChannelsRelease(t *testing.T) string {
 	t.Helper()
-	key, public := throwawayReleaseKey(t)
-	release := writeSignTestRelease(t, urTestVersion)
-	if result := runSign(t, urTestVersion, "sign", urTestVersion, key, release); result.exitCode != 0 {
-		t.Fatalf("signing %s failed: %+v", urTestVersion, result)
-	}
-	return key, public, release
+	release := writeTestSums(t, urTestVersion)
+	signTestRelease(t, release)
+	return release
 }
 
 // ur-channels.zsh with curl and wget ahead of the rest of PATH, each logging its call and failing,
 // so any download shows: the result, and the downloads it tried.
-func runChannels(t *testing.T, releaseKey string, release string, out string, version string) (componentResult, []string) {
+func runChannels(t *testing.T, release string, out string, version string) (componentResult, []string) {
 	t.Helper()
 	stubs := t.TempDir()
 	downloads := filepath.Join(stubs, "downloads.log")
@@ -48,7 +44,7 @@ func runChannels(t *testing.T, releaseKey string, release string, out string, ve
 		}
 	}
 	command := exec.Command("zsh", filepath.Join(rolloutRoot(t), "ur-channels.zsh"), version, release)
-	command.Env = environmentWith("PATH="+stubs+":"+os.Getenv("PATH"), "UR_RELEASE_KEY="+releaseKey, "UR_RELEASE_KEY_MLDSA="+releaseMldsaPublic(releaseKey), "UR_SIGN="+urSignProgram(t), "UR_CHANNELS_OUT="+out)
+	command.Env = environmentWith("PATH="+stubs+":"+os.Getenv("PATH"), "UR="+urStandInProgram(t), "UR_CHANNELS_OUT="+out)
 	output, err := command.CombinedOutput()
 	result := componentResult{output: string(output)}
 	if exitError, ok := err.(*exec.ExitError); ok {
@@ -66,9 +62,9 @@ func runChannels(t *testing.T, releaseKey string, release string, out string, ve
 // A release's channels, rendered into a temporary directory.
 func renderChannels(t *testing.T) (string, string) {
 	t.Helper()
-	_, public, release := signChannelsRelease(t)
+	release := newChannelsRelease(t)
 	out := filepath.Join(t.TempDir(), "channels")
-	result, downloads := runChannels(t, public, release, out, urTestVersion)
+	result, downloads := runChannels(t, release, out, urTestVersion)
 	if result.exitCode != 0 {
 		t.Fatalf("ur-channels.zsh exited %d\n%s", result.exitCode, result.output)
 	}
@@ -242,69 +238,41 @@ func TestChannelsTakeEveryChecksumFromTheSums(t *testing.T) {
 	}
 }
 
-// A release that is not signed by the published key, or not of this version, renders nothing, and an
-// earlier render stays as it was.
+// A release that ur does not verify, or not of this version, renders nothing, and an earlier render stays as it was.
 func TestChannelsRefuseAnUnsignedRelease(t *testing.T) {
 	for _, refusal := range []struct {
-		label  string
-		spoil  func(t *testing.T, key string, public string, release string) (string, string)
-		reason string
+		label   string
+		spoil   func(t *testing.T, release string)
+		version string
+		reason  string
 	}{
-		{label: "no signature", reason: "holds no SHA256SUMS.sig", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
-			if err := os.Remove(filepath.Join(release, "SHA256SUMS.sig")); err != nil {
-				t.Fatal(err)
+		{label: "no signature", reason: "release verify refuses", spoil: func(t *testing.T, release string) {
+			for _, name := range []string{"SHA256SUMS.sig", "SHA256SUMS.sigs"} {
+				if err := os.Remove(filepath.Join(release, name)); err != nil {
+					t.Fatal(err)
+				}
 			}
-			return public, urTestVersion
 		}},
-		{label: "another key's signature", reason: "does not verify", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
-			otherKey, _ := throwawayReleaseKey(t)
-			sums := filepath.Join(release, "SHA256SUMS")
-			os.Remove(sums + ".sig")
-			if output, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-f", otherKey, "-n", "ur-release", sums).CombinedOutput(); err != nil {
-				t.Fatalf("ssh-keygen: %v\n%s", err, output)
-			}
-			return public, urTestVersion
-		}},
-		{label: "no ML-DSA-87 signature", reason: "holds no SHA256SUMS.mldsa", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
-			if err := os.Remove(filepath.Join(release, "SHA256SUMS.mldsa")); err != nil {
-				t.Fatal(err)
-			}
-			return public, urTestVersion
-		}},
-		{label: "another key's ML-DSA-87 signature", reason: "SHA256SUMS.mldsa does not verify", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
-			otherKey, _ := throwawayReleaseKey(t)
-			resignMldsa(t, otherKey, filepath.Join(release, "SHA256SUMS"))
-			return public, urTestVersion
-		}},
-		{label: "sums changed after signing", reason: "does not verify", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
+		{label: "sums changed after signing", reason: "release verify refuses", spoil: func(t *testing.T, release string) {
 			path := filepath.Join(release, "SHA256SUMS")
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
 			sums := signedSums(t, release)
-			changed := strings.Replace(string(data), sums["ur-"+urTestVersion+"-darwin-arm64.tar.gz"], strings.Repeat("0", 64), 1)
-			copyTestContent(t, path, changed)
-			return public, urTestVersion
+			copyTestContent(t, path, strings.Replace(readTestFile(t, path), sums["ur-"+urTestVersion+"-darwin-arm64.tar.gz"], strings.Repeat("0", 64), 1))
 		}},
-		{label: "no published key", reason: "the release key ceremony (EXT-3) has not run", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
-			return filepath.Join(t.TempDir(), "RELEASE-KEY.pub"), urTestVersion
-		}},
-		{label: "another version's release", reason: "lists no one ur-2026.11.7-7654321-", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
-			return public, "2026.11.7-7654321"
-		}},
-		{label: "no release", reason: "only a published release has channels", spoil: func(t *testing.T, key string, public string, release string) (string, string) {
+		{label: "another version's release", version: "2026.11.7-7654321", reason: "lists no one ur-2026.11.7-7654321-", spoil: func(t *testing.T, release string) {}},
+		{label: "no release", reason: "only a published release has channels", spoil: func(t *testing.T, release string) {
 			if err := os.Remove(filepath.Join(release, "SHA256SUMS")); err != nil {
 				t.Fatal(err)
 			}
-			return public, urTestVersion
 		}},
 	} {
-		key, public, release := signChannelsRelease(t)
-		releaseKey, version := refusal.spoil(t, key, public, release)
+		release := newChannelsRelease(t)
+		refusal.spoil(t, release)
+		if refusal.version == "" {
+			refusal.version = urTestVersion
+		}
 		out := filepath.Join(t.TempDir(), "channels")
 		copyTestContent(t, filepath.Join(out, "earlier-render"), "an earlier render\n")
-		result, downloads := runChannels(t, releaseKey, release, out, version)
+		result, downloads := runChannels(t, release, out, refusal.version)
 		if result.exitCode != 1 || !strings.Contains(result.output, refusal.reason) {
 			t.Errorf("%s: ur-channels.zsh exited %d without saying %q\n%s", refusal.label, result.exitCode, refusal.reason, result.output)
 		}
@@ -322,7 +290,7 @@ func TestChannelsRefuseAnUnsignedRelease(t *testing.T) {
 
 // Signed sums that lack an artifact a channel needs render nothing either.
 func TestChannelsRefuseSumsWithoutAnArtifact(t *testing.T) {
-	key, public, release := signChannelsRelease(t)
+	release := newChannelsRelease(t)
 	path := filepath.Join(release, "SHA256SUMS")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -335,13 +303,9 @@ func TestChannelsRefuseSumsWithoutAnArtifact(t *testing.T) {
 		}
 	}
 	copyTestContent(t, path, strings.Join(lines, "\n"))
-	os.Remove(path + ".sig")
-	if output, err := exec.Command("ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", "ur-release", path).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v\n%s", err, output)
-	}
-	resignMldsa(t, key, path)
+	signTestRelease(t, release)
 	out := filepath.Join(t.TempDir(), "channels")
-	result, _ := runChannels(t, public, release, out, urTestVersion)
+	result, _ := runChannels(t, release, out, urTestVersion)
 	if result.exitCode != 1 || !strings.Contains(result.output, "lists no one ur-"+urTestVersion+"-windows-arm64.zip") {
 		t.Errorf("ur-channels.zsh exited %d over sums without the arm64 zip\n%s", result.exitCode, result.output)
 	}

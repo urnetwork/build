@@ -4346,8 +4346,8 @@ done
 # template the apps embed, with its image mapping filled with the release's AMIs. This step checks that
 # manifest against this release's version and sidecar commit, and that template against the manifest and
 # against cloud_aws_stack.json at that commit filled again. It then adds both to the sums with -also, so
-# the two holders sign the images' digests, cloud ids, measurements and the template's hash. Nothing here
-# is public: ur-promote.zsh shares the images and uploads the template only on promotion. Without
+# the release's signatures cover the images' digests, cloud ids, measurements and the template's hash. Nothing
+# here is public: ur-cloud-publish.zsh shares the images and uploads the template, from the signed release. Without
 # UR_CLOUD_IMAGES the release carries no cloud image, and the apps' cloud wizard refuses it.
 ur_cloud_sums=()
 if [[ -n "${UR_CLOUD_IMAGES:-}" ]]; then

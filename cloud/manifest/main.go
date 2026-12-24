@@ -5,9 +5,9 @@
 // holds each image's raw-disk digest and cloud ids: a GCP image name in the publishing project, and an AWS AMI
 // for each region. It also holds the SEV-SNP launch measurement for each offered machine type of AWS's
 // enclave image, and the CloudFormation template's name, digest and S3 location. run.sh puts this file and
-// the template in the release's SHA256SUMS with ursums' -also. Both holders sign those sums, and ur-promote
-// makes the images public and uploads the template only after both signatures verify. A device admits a
-// measurement only when the signed sums and the signed policy both hold it (FS-145).
+// the template in the release's SHA256SUMS with ursums' -also. The release is signed over those sums, and
+// all/ur-cloud-publish.zsh makes the images public and uploads the template only after both signatures
+// verify. A device admits a measurement only when the signed sums and the signed policy both hold it (FS-145).
 //
 //	manifest write -version <v> -sidecar-commit <c> -o <directory>
 //	    -image <role>/<cloud>=<raw disk>... -gcp <gcp.tsv> -aws <aws.tsv>

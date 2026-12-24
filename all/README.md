@@ -205,6 +205,12 @@ on it again before it copies a file. ur.io's signed-out page reads the same
 release's statement at `/app/ur/latest.json`. While urnetwork/sidecar has no
 release of ur, the image has neither copy.
 
+Two scripts read a published release, as `ur release fetch` writes it, and both
+ask `ur release verify` first (`ur-verified-release.zsh`): `ur-channels.zsh`
+renders the Homebrew and winget files, and `ur-cloud-publish.zsh` makes a
+release's cloud images public (`cloud/README.md`). Nothing in this repository
+signs a release of ur.
+
 A run that stops with "these files of sidecar are not as commit ... has them"
 found a changed sidecar checkout: ur-release.json names the commit ur was built
 from, so that anyone can build it again, and ur is built from nothing else.

@@ -14,33 +14,6 @@ import (
 	"testing"
 )
 
-// The ur of this test: `release fetch` copies $TEST_PUBLISHED's files, exits 3 while that holds none, and `release
-// verify` prints each good file as ur does (sidecar/cli's cmd_release_fetch.go and cmd_release_verify.go; their own tests
-// hold the signature checks). Both read the sums only.
-const urBrowserStandIn = `#!/bin/sh
-set -eu
-test "$1" = release
-test -n "$XDG_STATE_HOME"
-verb=$2
-directory=$3
-shift 3
-if [ "$verb" = fetch ]; then
-    test ! -e "$TEST_PUBLISHED/refused" || exit 1
-    test -e "$TEST_PUBLISHED/ur-release.json" || exit 3
-    mkdir "$directory"
-    for name in SHA256SUMS ur-release.json "$@"; do cp "$TEST_PUBLISHED/$name" "$directory/$name"; done
-    echo "$TEST_RELEASE"
-    exit 0
-fi
-test "$verb" = verify
-cd "$directory"
-for name in *; do
-    test "$name" != SHA256SUMS || continue
-    grep -qxF "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name" SHA256SUMS || { echo "refused: $name" >&2; exit 1; }
-    echo "$name: good"
-done
-`
-
 // ur.io's build copies (mmm's Makefile and sidecar.ur.io/promoted.py) serve exactly what ur's check of its newest release
 // passed: the four browser files the release built, and its statement as the signed-out page's latest.json. A refused, a
 // changed or an unfetched release stops the build, and with none published there is no copy at all.
@@ -72,7 +45,7 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
-	copyTestContent(t, filepath.Join(tools, "ur"), urBrowserStandIn)
+	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
 	copyTestContent(t, filepath.Join(tools, "go"), `#!/bin/sh
 set -eu
 test "$PWD" = "$TEST_CLI" && test "$GOWORK" = off
@@ -133,6 +106,7 @@ builder_message() { :; }
 	if output, err := publish.CombinedOutput(); err != nil {
 		t.Fatalf("publish the browser assets and the statement: %v\n%s", err, output)
 	}
+	signTestRelease(t, published)
 	makeTarget("fetch-promoted-sidecar", true, "fetched ur "+urTestVersion)
 	makeTarget("stage-sidecar-image", true, "")
 	served := channelFiles(t, origin)
