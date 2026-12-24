@@ -59,6 +59,7 @@ const (
 	fixtureInternalVersion = "2026.11.6+1234567"
 	fixtureSidecarRoot     = "github.com/urnetwork/sidecar/v2026"
 	fixtureSmtpproof       = "github.com/urnetwork/sidecar/smtpproof/v2026"
+	fixtureCli             = "github.com/urnetwork/sidecar/cli"
 	fixtureConnectRoot     = "github.com/urnetwork/connect/v2026"
 	fixtureSdkRoot         = "github.com/urnetwork/sdk/v2026"
 	// a package of sdk's untagged cgo module, which cgo's tests import by cgo's own path
@@ -113,14 +114,17 @@ const (
 	fixtureStepsCgo     = "export CGO_ENABLED=0\n"
 )
 
-// run.sh's own blocks, start and end, in the order it runs them. proxy and userwireguard are left
-// out, because nothing here requires them. operator-core's follows connect's, since sidecar requires
-// its tag (owner decision 251).
+// run.sh's own blocks, start and end, in the order it runs them. operator-core's follows connect's,
+// since sidecar requires its tag (owner decision 251), and proxy's comes before sdk's, whose hotspot
+// proxy imports it.
 var fixtureRegions = [][2]string{
 	{"(cd $BUILD_HOME/glog &&\n    go_mod_edit_module", "error_trap 'glog push branch'"},
+	{"(cd $BUILD_HOME/quic-go &&\n    go_mod_edit_module", "error_trap 'quic-go push branch'"},
+	{"(cd $BUILD_HOME/userwireguard &&\n    go_mod_edit_module", "error_trap 'userwireguard push branch'"},
+	{"(cd $BUILD_HOME/goidenticons &&\n    go_mod_edit_module", "error_trap 'goidenticons push branch'"},
 	{"(cd $BUILD_HOME/connect &&\n    go_mod_edit_module", "error_trap 'connect push branch'"},
 	{"(cd $BUILD_HOME/operator-core &&\n    go_edit_require_subpackages", "error_trap 'operator-core push branch'"},
-	{"(cd $BUILD_HOME/goidenticons &&\n    go_mod_edit_module", "error_trap 'goidenticons push branch'"},
+	{"(cd $BUILD_HOME/proxy &&\n    go_mod_edit_module", "error_trap 'proxy push branch'"},
 	{"(cd $BUILD_HOME/sidecar &&\n    sidecar_release_edit)", fixtureSidecarRegionEnd},
 	{"(cd $BUILD_HOME/sdk/build &&\n    go_mod_edit_gvisor", "error_trap 'sdk push branch'"},
 }
@@ -137,6 +141,9 @@ error_trap () {
 }
 go_mod_edit_gvisor () { return 0 }
 npm_fork_update () { return 0 }
+# connect's region checks that its provider scripts moved with the module, which is another test's matter
+provider_release_scripts=()
+require_build_artifacts () { return 0 }
 git_commit () {
     git add . &&
     if ! (git diff --quiet && git diff --cached --quiet); then
@@ -161,6 +168,8 @@ type releaseFixture struct {
 	environment []string
 	// whether the release runs on to run.sh's make check, which reads the real tree's siblings
 	makeCheck bool
+	// the commands beside ur that were built for Linux, by import path
+	linuxCommands []string
 }
 
 // The module cache's download directory, which the proxy falls back on for third-party modules.
@@ -272,6 +281,20 @@ func (self *releaseFixture) archive(name string) {
 // Writes a small repository in place of a real one, for the runs that plant a failure.
 func (self *releaseFixture) write(name string, files map[string]string) {
 	self.t.Helper()
+	self.commitCopy(self.writeFiles(name, files))
+}
+
+// Adds files to a repository write made, in a commit of their own.
+func (self *releaseFixture) add(name string, files map[string]string) {
+	self.t.Helper()
+	destination := self.writeFiles(name, files)
+	runGit(self.t, destination, "add", "-f", ".")
+	runGit(self.t, destination, "commit", "-q", "-m", "add")
+}
+
+// Writes files into the copy called name, and answers its directory.
+func (self *releaseFixture) writeFiles(name string, files map[string]string) string {
+	self.t.Helper()
 	destination := filepath.Join(self.buildHome, name)
 	for file, content := range files {
 		filePath := filepath.Join(destination, filepath.FromSlash(file))
@@ -282,7 +305,7 @@ func (self *releaseFixture) write(name string, files map[string]string) {
 			self.t.Fatal(err)
 		}
 	}
-	self.commitCopy(destination)
+	return destination
 }
 
 // run.sh's regions, as one script. With withMakeCheck, sidecar's region runs on through run.sh's
@@ -551,6 +574,28 @@ func (self *releaseFixture) descriptorFindings(module string, packagePath string
 	return descriptorListingFindings(listing, wantPaths)
 }
 
+// The commands beside ur in its module, such as ur-unlock, which the Linux desktop packages carry: each builds for
+// Linux at the tags with build-linux.sh's flags, whatever system releases. ur itself is built above.
+func (self *releaseFixture) linuxCommandFindings(module string) []string {
+	self.t.Helper()
+	linux := []string{"GOOS=linux", "GOARCH=amd64"}
+	listing, err := self.goCommand(module, linux, "list", "-e", "-f", `{{if eq .Name "main"}}{{.ImportPath}}{{end}}`, "./...")
+	if err != nil {
+		return []string{fmt.Sprintf("the commands of ur's module do not list: %v", err)}
+	}
+	findings := []string{}
+	for _, command := range strings.Fields(listing) {
+		if command == fixtureCli {
+			continue
+		}
+		self.linuxCommands = append(self.linuxCommands, command)
+		if _, err := self.goCommand(module, linux, "build", "-trimpath", "-ldflags", "-s -w", "-o", os.DevNull, command); err != nil {
+			findings = append(findings, fmt.Sprintf("%s does not build for Linux at the tags: %v", command, err))
+		}
+	}
+	return findings
+}
+
 // ur from a copy of cli/ with its replaces stripped: it builds at the tags, prints the release's
 // version, and shows one root path.
 func (self *releaseFixture) urFindings() []string {
@@ -584,6 +629,7 @@ func (self *releaseFixture) urFindings() []string {
 	} else if want := "ur " + fixtureInternalVersion + "\n"; string(output) != want {
 		findings = append(findings, fmt.Sprintf("ur --version prints %q, want %q", output, want))
 	}
+	findings = append(findings, self.linuxCommandFindings(copied)...)
 	moduleList, err := self.moduleList(copied)
 	if err != nil {
 		return append(findings, fmt.Sprintf("go list -m all in ur's module: %v", err))
@@ -769,7 +815,7 @@ func (self *releaseFixture) findings() []string {
 // The real repositories at HEAD, through the real release code.
 func TestSidecarReleaseFixture(t *testing.T) {
 	fixture := newReleaseFixture(t)
-	for _, name := range []string{"glog", "connect", "operator-core", "goidenticons", "sidecar", "sdk"} {
+	for _, name := range []string{"glog", "quic-go", "userwireguard", "goidenticons", "connect", "operator-core", "proxy", "sidecar", "sdk"} {
 		fixture.archive(name)
 	}
 	fixture.makeCheck = true
@@ -789,6 +835,10 @@ func TestSidecarReleaseFixture(t *testing.T) {
 	for _, finding := range fixture.findings() {
 		t.Error(finding)
 	}
+	// each command beside ur that the module lists was built; the Linux packages carry this one
+	if !slices.Contains(fixture.linuxCommands, fixtureCli+"/ur-unlock") {
+		t.Errorf("the commands beside ur are %q, which leaves ur-unlock out", fixture.linuxCommands)
+	}
 	// the sdk check reads a list, so an empty one would pass it, as would a prover the root's graph
 	// already holds
 	if provers := fixture.proverModules(); !slices.Contains(provers, "github.com/consensys/gnark") {
@@ -803,6 +853,13 @@ func newSmallReleaseFixture(t *testing.T) *releaseFixture {
 	fixture := newReleaseFixture(t)
 	fixture.write("glog", map[string]string{"go.mod": "module github.com/urnetwork/glog\n\ngo 1.27.3\n", "glog.go": "package glog\n"})
 	fixture.write("goidenticons", map[string]string{"go.mod": "module github.com/urnetwork/goidenticons\n\ngo 1.27.3\n", "identicon.go": "package goidenticons\n"})
+	// every later module's edit requires these at the release, whether or not the module imports them
+	fixture.write("quic-go", map[string]string{"go.mod": "module github.com/urnetwork/quic-go\n\ngo 1.27.3\n", "quic.go": "package quic\n"})
+	fixture.write("userwireguard", map[string]string{"go.mod": "module github.com/urnetwork/userwireguard\n\ngo 1.27.3\n", "wireguard.go": "package userwireguard\n"})
+	fixture.write("proxy", map[string]string{
+		"go.mod":   "module github.com/urnetwork/proxy\n\ngo 1.27.3\n\nrequire (\n\tgithub.com/urnetwork/connect v0.0.0\n\tgithub.com/urnetwork/userwireguard v0.0.0\n)\n\nreplace github.com/urnetwork/connect => ../connect\n\nreplace github.com/urnetwork/glog => ../glog\n\nreplace github.com/urnetwork/userwireguard => ../userwireguard\n",
+		"proxy.go": "package proxy\n\nimport (\n\t_ \"github.com/urnetwork/connect\"\n\t_ \"github.com/urnetwork/userwireguard\"\n)\n",
+	})
 	fixture.write("connect", map[string]string{
 		"go.mod":               "module github.com/urnetwork/connect\n\ngo 1.27.3\n\nrequire github.com/urnetwork/glog v0.0.0\n\nreplace github.com/urnetwork/glog => ../glog\n",
 		"connect.go":           "package connect\n\nimport _ \"github.com/urnetwork/glog\"\n",
@@ -1056,6 +1113,22 @@ func TestFixtureFailsOnAnEmptyVersion(t *testing.T) {
 	findings := fixture.urFindings()
 	if !slices.ContainsFunc(findings, func(finding string) bool { return strings.Contains(finding, "ur --version prints") }) {
 		t.Fatalf("an empty version passed: %q", findings)
+	}
+}
+
+// A command beside ur ships too: one that builds passes, and one that does not is a finding, though ur builds.
+func TestFixtureFailsOnACommandBesideUrThatDoesNotBuild(t *testing.T) {
+	fixture := newSmallReleaseFixture(t)
+	fixture.add("sidecar", map[string]string{
+		"cli/unlock/main_linux.go": "package main\n\nimport _ \"github.com/urnetwork/sidecar/protocol\"\n\nfunc main() {}\n",
+		"cli/broken/main_linux.go": "package main\n\nimport \"github.com/urnetwork/sidecar\"\n\nfunc main() { _ = sidecar.Missing }\n",
+	})
+	if output, err := fixture.release(nil); err != nil {
+		t.Fatalf("the release step failed: %v\n%s", err, output)
+	}
+	findings := fixture.urFindings()
+	if len(findings) != 1 || !strings.HasPrefix(findings[0], fixtureCli+"/broken does not build for Linux at the tags") {
+		t.Fatalf("the findings are %q", findings)
 	}
 }
 
