@@ -63,11 +63,11 @@ var buildSystems = [][]string{nil, {"GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0
 var majorVersion = regexp.MustCompile(`^v([0-9]+)$`)
 
 // The build's environment has the keys of the places it publishes to. go and git
-// fetch public modules here and need none of them. go's own names stay, and
-// git's, which has settings like GIT_CONFIG_KEY_0.
+// fetch public modules here and need none of them. Only git's settings look like
+// one and stay: GIT_CONFIG_KEY_0.
 var (
-	keyName  = regexp.MustCompile(`(?i)token|password|passphrase|secret|credential|webhook|key|username`)
-	toolName = regexp.MustCompile(`^(GIT_|GO)`)
+	keyName    = regexp.MustCompile(`(?i)token|password|passphrase|secret|credential|webhook|key|username`)
+	gitSetting = regexp.MustCompile(`^GIT_CONFIG_`)
 )
 
 // What the program outside gets of the build's environment, which is all it
@@ -217,7 +217,7 @@ func outsideEnv(ctx context.Context, dir, module, origin string) ([]string, erro
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
 		return name == "GIT_DIR" || name == "GIT_INDEX_FILE" || name == "GIT_WORK_TREE" ||
-			keyName.MatchString(name) && !toolName.MatchString(name)
+			keyName.MatchString(name) && !gitSetting.MatchString(name)
 	})
 	count, err := strconv.Atoi(cmpOr(os.Getenv("GIT_CONFIG_COUNT"), "0"))
 	if err != nil {

@@ -235,7 +235,7 @@ func TestGoVersionThatBuildsOutsideIsNotTakenBack(t *testing.T) {
 func TestGoVersionCheckKeepsTheBuildsKeysToItself(t *testing.T) {
 	g := newGoReleases(t)
 	const version = "v2026.12.30-1139000000"
-	keys := []string{"NPM_TOKEN", "MAVEN_CENTRAL_USERNAME", "MAVEN_CENTRAL_PASSWORD", "GITHUB_API_KEY", "SLACK_WEBHOOK"}
+	keys := []string{"NPM_TOKEN", "MAVEN_CENTRAL_USERNAME", "MAVEN_CENTRAL_PASSWORD", "GITHUB_API_KEY", "GOOGLE_API_KEY", "SLACK_WEBHOOK"}
 	for _, key := range keys {
 		g.env = append(g.env, key+"=stand-in")
 	}
