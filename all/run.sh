@@ -4353,7 +4353,8 @@ ur_cloud_sums=()
 if [[ -n "${UR_CLOUD_IMAGES:-}" ]]; then
     ur_cloud_manifest="$UR_CLOUD_IMAGES/ur-cloud-images.json"
     ur_cloud_template="$UR_CLOUD_IMAGES/ur-cloud-aws-$EXTERNAL_WARP_VERSION.json"
-    ur_cloud_source="$BUILD_HOME/sidecar/cloud_aws_stack.json"
+    # sidecar's root module is in its version directory since its release above
+    ur_cloud_source="$BUILD_HOME/sidecar/v${GO_MOD_VERSION}/cloud_aws_stack.json"
     ur_cloud_commit=$(git -C "$BUILD_HOME/sidecar" rev-parse --verify 'HEAD^{commit}')
     error_trap 'ur cloud images: the sidecar release commit'
     [[ -s "$ur_cloud_manifest" && -s "$ur_cloud_template" && -s "$ur_cloud_source" ]] || {
@@ -4384,8 +4385,13 @@ for ur_artifact in uninstall.sh uninstall.ps1; do
     ur_uninstall_sums+=(-also "$ur_artifact=$ur_script")
     github_release_upload "$ur_artifact" "$ur_script"
 done
+# The list of AI models that the api serves from its mirror (sidecar's DESIGN-COMPUTE.md §6.5): sidecarctl
+# serves a list only once a release's signed sums name it.
+ur_model_list="$BUILD_HOME/sidecar/v${GO_MOD_VERSION}/infer_manifest.json"
+[[ -s "$ur_model_list" ]] || { builder_message "error: sidecar's release has no infer_manifest.json"; exit 1; }
+github_release_upload "infer_manifest.json" "$ur_model_list"
 (cd "$BUILD_HOME/all" &&
-    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -commit "$ur_commit" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_uninstall_sums[@]}" "${ur_cloud_sums[@]}")
+    GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -commit "$ur_commit" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_uninstall_sums[@]}" -also "infer_manifest.json=$ur_model_list" "${ur_cloud_sums[@]}")
 error_trap 'ur sums'
 if (( ${#ur_cloud_sums} )); then
     github_release_upload "ur-cloud-images.json" "$ur_cloud_manifest"

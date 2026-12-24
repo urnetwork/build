@@ -467,6 +467,7 @@ command cp "` + filepath.Join(rolloutRoot(t), "ur", "artifacts.txt") + `" "$BUIL
 cat > "$BUILD_HOME/all/build-ur.sh" <<'UR_STUB'
 ` + stub + `UR_STUB
 chmod 0700 "$BUILD_HOME/all/build-ur.sh"
+GO_MOD_VERSION=2026
 MACOS_DIRECT_IDENTITY=SYNTHETIC
 UR_INSTALLER_IDENTITY=SYNTHETIC
 APPLE_API_KEY_P8=
@@ -493,6 +494,7 @@ go() {
                 name="${2%%=*}"
                 case "$name" in
                     uninstall.sh|uninstall.ps1) [[ "$2" == "$name=$WARP_HOME/mmm/ur.io/astro/public/app/$name" ]] || return 42 ;;
+                    infer_manifest.json) [[ "$2" == "$name=$BUILD_HOME/sidecar/v2026/$name" ]] || return 42 ;;
                     *) [[ "$2" == "$name=$UR_BROWSER_OUT/v1/$name" ]] || return 42 ;;
                 esac
                 record_component_step "also:$name" || return $?
@@ -506,8 +508,9 @@ go() {
 ` + setup + `
 # the release's sidecar checkout, one commit, where the test brings none
 if [[ ! -e "$BUILD_HOME/sidecar" ]]; then
-    mkdir -p "$BUILD_HOME/sidecar"
+    mkdir -p "$BUILD_HOME/sidecar/v2026"
     print -r -- "package main" > "$BUILD_HOME/sidecar/main.go"
+    print -r -- "{}" > "$BUILD_HOME/sidecar/v2026/infer_manifest.json"
     for arguments in "init -q -b sidecar" "add -A" "commit -q -m Release"; do
         git -C "$BUILD_HOME/sidecar" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null ${=arguments} || return 44
     done
@@ -542,7 +545,7 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 	if result.exitCode != 0 || !strings.Contains(result.events, "release-continued") {
 		t.Fatalf("the ur region failed: %+v", result)
 	}
-	extras := append([]string{"uninstall.sh", "uninstall.ps1"}, browserTestFiles...)
+	extras := append([]string{"uninstall.sh", "uninstall.ps1", "infer_manifest.json"}, browserTestFiles...)
 	artifacts := append(urTableNames(t, "0.0.0-123"), extras...)
 	before, after, found := strings.Cut(result.events, "sums\n")
 	if !found || stepCount(result.events, "sums") != 1 {
@@ -565,6 +568,14 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 	listing := strings.Index(after, "asset:SHA256SUMS\n")
 	if release < 0 || listing < release {
 		t.Errorf("release metadata and checksums must be uploaded last, in order: %+v", result)
+	}
+}
+
+// A release whose sidecar has no list of models stops before its sums: the mirror could serve none from it.
+func TestRunRefusesASidecarWithoutItsModelList(t *testing.T) {
+	result := runUrRegion(t, "", `UR_TEST_SIDECAR_CHANGE=git -C "$BUILD_HOME/sidecar" -c user.name=test -c user.email=test@example.com -c core.hooksPath=/dev/null rm -q v2026/infer_manifest.json && git -C "$BUILD_HOME/sidecar" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m Remove`)
+	if result.exitCode == 0 || stepCount(result.events, "sums") != 0 || !strings.Contains(result.output, "infer_manifest.json") {
+		t.Fatalf("a release with no model list reached its sums: %+v", result)
 	}
 }
 
