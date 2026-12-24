@@ -1,9 +1,9 @@
 #!/bin/sh
 # Tests bringyour-provider.sh, the community provider image's wrapper, against
 # a fake provider. It runs as root on Linux, where the image runs it:
-#   docker run --rm -v "$PWD:/t:ro" -v "$(mktemp -d):/ro:ro" ubuntu:22.04 sh /t/bringyour-provider.test.sh
-# (community_provider_test.go runs it so). /ro, a read-only mount, is
-# optional; without it the read-only case is skipped.
+#   docker run --rm -v "$PWD:/t:ro" --tmpfs /ro:ro,mode=0755 ubuntu:22.04 sh /t/bringyour-provider.test.sh
+# (community_provider_test.go runs it so). /ro, a read-only mount that root
+# owns, is optional; without it the read-only case is skipped.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)

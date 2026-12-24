@@ -27,7 +27,9 @@ func writeCommunityExecutable(t *testing.T, path string, body string) {
 
 // The image's wrapper runs as root on the image's base, so its tests run
 // there: bringyour-provider.test.sh in an ubuntu:22.04 container, with a
-// read-only mount for the read-only case.
+// read-only mount for the read-only case. The mount is the container's own, so
+// root owns it: a folder of the user who runs this test is refused for its
+// owner before anything asks whether it can be written.
 func TestCommunityProviderWrapper(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker required")
@@ -35,10 +37,9 @@ func TestCommunityProviderWrapper(t *testing.T) {
 	if err := exec.Command("docker", "info").Run(); err != nil {
 		t.Skip("docker daemon required")
 	}
-	readOnly := t.TempDir()
 	command := exec.Command("docker", "run", "--rm",
 		"-v", communityProviderDir(t)+":/t:ro",
-		"-v", readOnly+":/ro:ro",
+		"--tmpfs", "/ro:ro,mode=0755",
 		"ubuntu:22.04", "sh", "/t/bringyour-provider.test.sh")
 	output, err := command.CombinedOutput()
 	if err != nil || !strings.Contains(string(output), "PASS: bringyour-provider.sh") {

@@ -48,7 +48,14 @@ func TestRunChecksTheSmtpEdgeImagesFileCapability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(checkpoints), `docker buildx imagetools inspect --raw "bringyour/${BUILD_ENV}-${service}:${EXTERNAL_WARP_VERSION}"`) {
+	// the receipt reads bringyour/<repository>, which is the environment's own name for the service unless a caller
+	// names another, and this stage names none
+	receipt := string(checkpoints)
+	receipt = receipt[max(0, strings.Index(receipt, "release_image_receipt() {")):]
+	receipt = receipt[:max(0, strings.Index(receipt, "\n}\n"))]
+	if !strings.Contains(receipt, `local service="$1" repository="${2:-${BUILD_ENV}-$1}" `) ||
+		!strings.Contains(receipt, `docker buildx imagetools inspect --raw "bringyour/${repository}:${EXTERNAL_WARP_VERSION}"`) ||
+		!strings.Contains(stage, "\nrelease_image_receipt smtpedge\n") {
 		t.Fatal("the receipt reads another image than the check")
 	}
 }
