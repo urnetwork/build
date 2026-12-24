@@ -182,7 +182,7 @@ func writeSignTestSums(t *testing.T, version string, browser string) string {
 		t.Fatalf("build ursums: %v\n%s", err, output)
 	}
 	release := t.TempDir()
-	args := []string{"-dir", artifacts, "-version", version, "-table", filepath.Join(rolloutRoot(t), "ur", "artifacts.txt"), "-o", release}
+	args := []string{"-dir", artifacts, "-version", version, "-commit", urTestCommit, "-table", filepath.Join(rolloutRoot(t), "ur", "artifacts.txt"), "-o", release}
 	args = append(args, writeRemovalFixtures(t, release)...)
 	if browser != "" {
 		for _, name := range browserTestFiles {

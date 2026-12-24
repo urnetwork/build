@@ -13,16 +13,17 @@
 #   3. sidecar's TestHygieneReleaseBinary over all ten, the row that refuses a release leg built with
 #      sidecar_testhooks.
 #   4. This host's ur runs --version, and on a release tree prints the release's version.
-#   5. The Linux .tar.gz of each arch: ur, git-remote-ur as a link to it, ur-engine, LICENSE and NOTICE.
+#   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine,
+#      LICENSE and NOTICE.
 #   6. build-ur-macos.sh: the notarized ur.app's .tar.gz and .pkg (REPO-M1-02).
 #   7. build-ur-linux.sh: the .deb, .rpm and .pkg.tar.zst (REPO-M1-03).
 #   8. build-ur-windows.sh: the signed .zip (REPO-M1-03).
 #   9. OUT_DIR then holds exactly the table's 14 names.
 #
-# git-remote-ur is a link to ur in every tar and package and a copy in the Windows zip, since git finds
-# it on PATH and ur dispatches on argv[0]. Archives come from all/urarchive, sorted, owned by 0:0 and
+# git-remote-ur and git-credential-ur are links to ur in every tar and package and copies in the Windows
+# zip, since git finds them on PATH and ur dispatches on argv[0]. Archives come from all/urarchive, sorted, owned by 0:0 and
 # stamped with SOURCE_DATE_EPOCH, the sidecar commit's time. Reproducible builds are a goal, not a gate
-# (R-REPO-7). No self-updater in v0.
+# (R-REPO-7).
 #
 # This is run.sh's ur step, as a script so it also runs standalone against the local branches as they
 # stand, as build-linux.sh does: nothing here pulls, checks out or edits a source.
@@ -140,7 +141,7 @@ echo ">>> $host_target: $version_line"
 
 for arch in amd64 arm64; do
   "$URARCHIVE" tar -o "$OUT_DIR/ur-$EXTERNAL_WARP_VERSION-linux-$arch.tar.gz" -mtime "$SOURCE_DATE_EPOCH" \
-    "ur=$work/bin/linux/$arch/ur" "git-remote-ur@ur" "ur-engine=$work/bin/linux/$arch/ur-engine" \
+    "ur=$work/bin/linux/$arch/ur" "git-remote-ur@ur" "git-credential-ur@ur" "ur-engine=$work/bin/linux/$arch/ur-engine" \
     "LICENSE=$sidecar_module/LICENSE" "NOTICE=$sidecar_module/NOTICE"
 done
 

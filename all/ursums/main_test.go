@@ -14,7 +14,10 @@ import (
 	"testing"
 )
 
-const testVersion = "2026.11.6-1234567"
+const (
+	testVersion = "2026.11.6-1234567"
+	testCommit  = "0123456789abcdef0123456789abcdef01234567"
+)
 
 // A table of three names, as all/ur/artifacts.txt is written, and the artifacts it names.
 func writeTestRelease(t *testing.T) (string, string) {
@@ -39,7 +42,7 @@ func writeTestRelease(t *testing.T) (string, string) {
 func TestSumsAreSortedAndComplete(t *testing.T) {
 	table, artifacts := writeTestRelease(t)
 	output := t.TempDir()
-	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output}); err != nil {
+	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", output}); err != nil {
 		t.Fatal(err)
 	}
 	sums, err := os.ReadFile(filepath.Join(output, "SHA256SUMS"))
@@ -76,7 +79,7 @@ func TestSumsAreSortedAndComplete(t *testing.T) {
 	if err := json.Unmarshal(data, &release); err != nil {
 		t.Fatal(err)
 	}
-	if release.Version != testVersion || len(release.Artifacts) != 3 || !slices.IsSorted(release.Artifacts) {
+	if release.Version != testVersion || release.Commit != testCommit || len(release.Artifacts) != 3 || !slices.IsSorted(release.Artifacts) {
 		t.Errorf("ur-release.json is %+v", release)
 	}
 	for _, name := range release.Artifacts {
@@ -104,7 +107,7 @@ func TestSumsRefuseAMissingArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := t.TempDir()
-	err := run([]string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output})
+	err := run([]string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", output})
 	if err == nil || !strings.Contains(err.Error(), "ur_"+testVersion+"_amd64.deb") {
 		t.Fatalf("a missing artifact was summed: %v", err)
 	}
@@ -118,7 +121,7 @@ func TestSumsRefuseAnEmptyArtifact(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(artifacts, "ur-"+testVersion+"-darwin-arm64.pkg"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", t.TempDir()}); err == nil {
+	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", t.TempDir()}); err == nil {
 		t.Fatal("an empty artifact was summed")
 	}
 }
@@ -131,7 +134,7 @@ func TestSumsTakeAFileBesideTheTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := t.TempDir()
-	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output, "-also", "sidecar.wasm=" + wasm}); err != nil {
+	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", output, "-also", "sidecar.wasm=" + wasm}); err != nil {
 		t.Fatal(err)
 	}
 	sums, err := os.ReadFile(filepath.Join(output, "SHA256SUMS"))
@@ -141,7 +144,7 @@ func TestSumsTakeAFileBesideTheTable(t *testing.T) {
 	if !strings.Contains(string(sums), "  sidecar.wasm\n") {
 		t.Errorf("the sums lack sidecar.wasm:\n%s", sums)
 	}
-	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output, "-also", "../escape=" + wasm}); err == nil {
+	if err := run([]string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", output, "-also", "../escape=" + wasm}); err == nil {
 		t.Errorf("a name outside the directory was summed")
 	}
 }
@@ -175,7 +178,7 @@ func TestSumsRefuseADuplicateExpandedTableArtifact(t *testing.T) {
 		}
 	}
 
-	err = run([]string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output})
+	err = run([]string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", output})
 	if err == nil || !strings.Contains(err.Error(), repeated+" is named twice") {
 		t.Fatalf("repeated expanded artifact yielded %v", err)
 	}
@@ -215,7 +218,7 @@ func TestSumsRefuseGeneratedOutputAsArtifact(t *testing.T) {
 			}
 		}
 
-		args := []string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output}
+		args := []string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", output}
 		source := "-also"
 		if test.fromTable {
 			source = "table"
@@ -255,7 +258,7 @@ func TestSumsTakeCloudImageManifestBesideTheTable(t *testing.T) {
 	}
 
 	output := t.TempDir()
-	args := []string{"-dir", artifacts, "-version", testVersion, "-table", table, "-o", output, "-also", manifestName + "=" + manifest}
+	args := []string{"-dir", artifacts, "-version", testVersion, "-commit", testCommit, "-table", table, "-o", output, "-also", manifestName + "=" + manifest}
 	if err := run(args); err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +307,21 @@ func TestSumsTakeCloudImageManifestBesideTheTable(t *testing.T) {
 		}
 		if string(data) != string(file.want) {
 			t.Errorf("a refused release changed %s", filepath.Base(file.path))
+		}
+	}
+}
+
+// Without the full id of a commit nobody could build the release again, so nothing is written.
+func TestSumsRefuseAReleaseOfNoCommit(t *testing.T) {
+	table, artifacts := writeTestRelease(t)
+	for _, commit := range []string{"", testCommit[:12], testCommit + "0", "HEAD", strings.ToUpper(testCommit)} {
+		output := t.TempDir()
+		err := run([]string{"-dir", artifacts, "-version", testVersion, "-commit", commit, "-table", table, "-o", output})
+		if err == nil || !strings.Contains(err.Error(), "commit") {
+			t.Errorf("%q: %v", commit, err)
+		}
+		if entries, _ := os.ReadDir(output); len(entries) != 0 {
+			t.Errorf("%q: a refused run wrote %d files", commit, len(entries))
 		}
 	}
 }

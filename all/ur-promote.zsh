@@ -18,6 +18,11 @@
 # fetches the artifact from the GitHub release. ur's artifacts are not copied here: GitHub serves them, and
 # the signed sums bind them.
 #
+# Owner decision 1149 moved the release: factury/release's ur-github channel publishes it, signed, on
+# github.com/urnetwork/sidecar/releases, where ur update, install.sh and ur.io's build read it, and nothing
+# reads this tree's sums any more. This stays for the two holders' keys while the owner has not chosen which
+# keys sign: it prepares the statement they sign, makes the cloud images public and publishes the two keys.
+#
 #   ur-promote.zsh --refresh <new-directory>
 #       after 30 days, stage the newest release for both holders to sign and promote again
 #   ur-promote.zsh --prepare <release-directory> <work-directory>

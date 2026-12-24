@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// ursums writes ur's release sums (DESIGN.md §4.10; REPO-M3-01): ur-release.json, the version and the
-// names of every artifact all/ur/artifacts.txt lists, and SHA256SUMS over those artifacts and
-// ur-release.json, in `shasum -a 256`'s format and sorted by name. The two holders sign SHA256SUMS
-// offline (ur-sign-release.zsh), and a promotion publishes the signature and a copy of ur-release.json
-// as latest.json (ur-promote.zsh), whose version the signed sums therefore cover
-// (plan-REPO-release-signature-flow, decided 2026-11-06).
+// ursums writes ur's release sums (DESIGN.md §4.10; REPO-M3-01): ur-release.json, the version, the
+// sidecar commit ur was built from, and the name and size of every artifact all/ur/artifacts.txt lists,
+// and SHA256SUMS over those artifacts and ur-release.json, in `shasum -a 256`'s format and sorted by
+// name. Neither is signed here. factury/release's ur-github channel takes the nightly's files, adds the
+// time it signs at and the time that expires to ur-release.json, writes SHA256SUMS again over it, signs
+// that, and publishes all of them as a release of github.com/urnetwork/sidecar, where ur update reads
+// them (owner decision 1149). The signed sums therefore cover the version and the commit.
 //
-//	ursums -dir <artifacts> -version <EXTERNAL_WARP_VERSION> -table <artifacts.txt> -o <directory> [-also <name>=<path>]...
+//	ursums -dir <artifacts> -version <EXTERNAL_WARP_VERSION> -commit <sidecar commit> -table <artifacts.txt> -o <directory> [-also <name>=<path>]...
 //
 // It runs after every artifact is final, since notarization, stapling and Authenticode all change the
 // bytes. -also adds a file beside the table's, as the loader and sidecar.wasm join the sums from M4
@@ -35,12 +36,16 @@ import (
 // What ur-release.json holds.
 type urRelease struct {
 	Version   string           `json:"version"`
+	Commit    string           `json:"commit"`
 	Artifacts []string         `json:"artifacts"`
 	Sizes     map[string]int64 `json:"sizes"`
 }
 
 // The release version's shape: run.sh's EXTERNAL_WARP_VERSION, yyyy.m.d-code.
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$`)
+
+// A full commit id: the one anyone can check out and build again.
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // The name an artifact may have: a plain file name, so a sums line can never point outside its directory.
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
@@ -125,6 +130,7 @@ func run(arguments []string) error {
 	flags := flag.NewFlagSet("ursums", flag.ContinueOnError)
 	directory := flags.String("dir", "", "the directory holding the table's artifacts")
 	version := flags.String("version", "", "EXTERNAL_WARP_VERSION")
+	commit := flags.String("commit", "", "the sidecar commit the artifacts were built from")
 	tablePath := flags.String("table", "", "all/ur/artifacts.txt")
 	outputDirectory := flags.String("o", "", "where ur-release.json and SHA256SUMS go")
 	also := alsoFlags{}
@@ -133,10 +139,13 @@ func run(arguments []string) error {
 		return err
 	}
 	if *directory == "" || *version == "" || *tablePath == "" || *outputDirectory == "" || flags.NArg() != 0 {
-		return errors.New("usage: ursums -dir <artifacts> -version <version> -table <artifacts.txt> -o <directory> [-also <name>=<path>]...")
+		return errors.New("usage: ursums -dir <artifacts> -version <version> -commit <sidecar commit> -table <artifacts.txt> -o <directory> [-also <name>=<path>]...")
 	}
 	if !versionPattern.MatchString(*version) {
 		return fmt.Errorf("%q is not a release version yyyy.m.d-code", *version)
+	}
+	if !commitPattern.MatchString(*commit) {
+		return fmt.Errorf("%q is not the full id of the sidecar commit ur was built from (-commit)", *commit)
 	}
 	names, err := readTable(*tablePath, *version)
 	if err != nil {
@@ -192,7 +201,7 @@ func run(arguments []string) error {
 		sums[name] = sum
 	}
 
-	release, err := json.MarshalIndent(urRelease{Version: *version, Artifacts: artifactNames, Sizes: sizes}, "", "  ")
+	release, err := json.MarshalIndent(urRelease{Version: *version, Commit: *commit, Artifacts: artifactNames, Sizes: sizes}, "", "  ")
 	if err != nil {
 		return err
 	}

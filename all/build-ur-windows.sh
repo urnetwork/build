@@ -4,11 +4,11 @@
 # arm64 has no engine build and gets remote models only (DESIGN-COMPUTE §6.5; INFER-M11-05), go to the
 # build VM (build/all/windows's helpers), where ur/windows/sign-ur.ps1 signs each with the Authenticode
 # certificate behind the VM's URN_SIGN_THUMBPRINT and verifies it (signtool verify /pa /all). Then each
-# ur-<version>-windows-<arch>.zip holds the signed ur.exe, git-remote-ur.exe copied from it, on amd64
+# ur-<version>-windows-<arch>.zip holds the signed ur.exe, git-remote-ur.exe and git-credential-ur.exe copied from it, on amd64
 # the signed ur-engine.exe, LICENSE, NOTICE and README.txt.
 #
 # Signing is the gate (owner decision 77): unlike windows/app/build.ps1, which skips signing when no
-# thumbprint is set, this fails. The copy is made only after signing, so both exes are the signed bytes,
+# thumbprint is set, this fails. The copies are made only after signing, so all three exes are the signed bytes,
 # and SHA256SUMS comes later still, since a signature changes the file. No wintun.dll
 # (plan-BRIDGE-windows-tun-driver): ur tun looks for one beside ur.exe and checks it before loading.
 #
@@ -59,7 +59,10 @@ for arch in amd64 arm64; do
   if cmp -s "$work/$arch/ur.exe" "$UR_BIN_DIR/windows/$arch/ur.exe"; then
     ur_die "the ur.exe that came back for $arch is the unsigned one"
   fi
-  cp "$work/$arch/ur.exe" "$work/$arch/git-remote-ur.exe"
+  # git finds each helper on PATH by its name, and a zip holds no link
+  for helper in git-remote-ur git-credential-ur; do
+    cp "$work/$arch/ur.exe" "$work/$arch/$helper.exe"
+  done
   engine=()
   if [ "$arch" = amd64 ]; then
     win_scp_from "$guest/$arch/ur-engine.exe" "$work/$arch/ur-engine.exe"
@@ -72,7 +75,8 @@ for arch in amd64 arm64; do
   name="ur-$EXTERNAL_WARP_VERSION-windows-$arch.zip"
   rm -f "$OUT_DIR/$name"
   "$URARCHIVE" zip -o "$OUT_DIR/$name" -mtime "$SOURCE_DATE_EPOCH" \
-    "ur.exe=$work/$arch/ur.exe" "git-remote-ur.exe=$work/$arch/git-remote-ur.exe" ${engine[@]+"${engine[@]}"} \
+    "ur.exe=$work/$arch/ur.exe" "git-remote-ur.exe=$work/$arch/git-remote-ur.exe" \
+    "git-credential-ur.exe=$work/$arch/git-credential-ur.exe" ${engine[@]+"${engine[@]}"} \
     "LICENSE=$sidecar_module/LICENSE" "NOTICE=$sidecar_module/NOTICE" "README.txt=$here/ur/windows/README.txt"
   echo ">>> $name"
 done

@@ -91,6 +91,10 @@ globalThis.fetch = async () => {
         (self.root / "warp.json").write_text(json.dumps({"dockerNamespace": "fixture"}))
         (self.root / "version.json").write_text(json.dumps({
             "stagedVersion": "2026.10.17", "stagedVersionCode": 1230}))
+        # what fetch-promoted-sidecar leaves while no release of ur is published
+        releases = self.root / ".release-checkpoints"
+        (releases / "ur-site").mkdir(parents=True)
+        (releases / "ur-site/none").write_text("no release of ur is published\n")
         self.events = self.root / "events.jsonl"
         self.fetches = self.root / "fetches"
         self.published = self.root / "published"
@@ -100,6 +104,7 @@ globalThis.fetch = async () => {
                     "REAL_WARPCTL": str(WARPCTL), "FETCH_PRELOAD": str(self.preload),
                     "FETCHES": str(self.fetches), "EVENTS": str(self.events),
                     "PUBLISHED": str(self.published), "NVM_DIR": str(nvm),
+                    "UR_BROWSER_RELEASES": str(releases),
                     "WARP_HOME": str(self.root), "BUILD_HOME": str(self.build),
                     "BUILD_ENV": "main", "mmm_go_work_dir": str(self.root / "workspace"),
                     "PUBLIC_WALLETCONNECT_PROJECT_ID": "synthetic-public-project",

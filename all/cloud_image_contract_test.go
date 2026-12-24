@@ -380,7 +380,7 @@ func writeCloudSignedRelease(t *testing.T, key string, pipeline *cloudPipeline) 
 	}
 	release := t.TempDir()
 	templateName := "ur-cloud-aws-" + pipeline.version + ".json"
-	arguments := []string{"-dir", artifacts, "-version", pipeline.version, "-table", filepath.Join(rolloutRoot(t), "ur", "artifacts.txt"), "-o", release,
+	arguments := []string{"-dir", artifacts, "-version", pipeline.version, "-commit", urTestCommit, "-table", filepath.Join(rolloutRoot(t), "ur", "artifacts.txt"), "-o", release,
 		"-also", "ur-cloud-images.json=" + pipeline.manifest, "-also", templateName + "=" + pipeline.template}
 	for _, name := range browserTestFiles {
 		arguments = append(arguments, "-also", name+"="+filepath.Join(browser, name))

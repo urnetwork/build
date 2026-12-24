@@ -157,8 +157,8 @@ func TestWindowsStepFailsWithoutAThumbprint(t *testing.T) {
 	}
 }
 
-// Both exes are the signed bytes: git-remote-ur.exe is copied from ur.exe after signing.
-func TestZipHoldsBothExesByteEqual(t *testing.T) {
+// Every exe is the signed bytes: git's two helpers are copied from ur.exe after signing.
+func TestZipHoldsTheHelpersByteEqual(t *testing.T) {
 	harness := newUrWindowsHarness(t)
 	if result := harness.run(); result.exitCode != 0 {
 		t.Fatalf("build-ur-windows.sh failed: %+v", result)
@@ -168,8 +168,10 @@ func TestZipHoldsBothExesByteEqual(t *testing.T) {
 		if contents["ur.exe"] != "MZ ur "+arch+"\nSIGNATURE" {
 			t.Errorf("%s's ur.exe is %q, not the signed one", arch, contents["ur.exe"])
 		}
-		if contents["git-remote-ur.exe"] != contents["ur.exe"] {
-			t.Errorf("%s's git-remote-ur.exe differs from ur.exe", arch)
+		for _, helper := range []string{"git-remote-ur.exe", "git-credential-ur.exe"} {
+			if contents[helper] != contents["ur.exe"] {
+				t.Errorf("%s's %s differs from ur.exe", arch, helper)
+			}
 		}
 	}
 	// the helper is the signed one, amd64's alone
@@ -192,9 +194,9 @@ func TestZipHoldsNoWintun(t *testing.T) {
 				}
 			}
 		})
-		want := []string{"LICENSE", "NOTICE", "README.txt", "git-remote-ur.exe", "ur.exe"}
+		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur.exe"}
 		if arch == "amd64" {
-			want = []string{"LICENSE", "NOTICE", "README.txt", "git-remote-ur.exe", "ur-engine.exe", "ur.exe"}
+			want = []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur.exe"}
 		}
 		if !slices.Equal(names, want) {
 			t.Errorf("%s's zip holds %v, want %v", arch, names, want)
@@ -211,6 +213,11 @@ func TestZipHoldsNoWintun(t *testing.T) {
 	}
 	if !strings.Contains(string(readme), `%LOCALAPPDATA%\Programs\URnetwork\`) || !strings.Contains(string(readme), "PATH") {
 		t.Errorf("README.txt does not name the folder and the PATH step")
+	}
+	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "https://github.com/urnetwork/sidecar/releases"} {
+		if !strings.Contains(string(readme), want) {
+			t.Errorf("README.txt does not name %s", want)
+		}
 	}
 }
 
