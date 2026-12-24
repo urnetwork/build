@@ -600,7 +600,7 @@ func TestRunReleasesSidecarBetweenConnectAndSdk(t *testing.T) {
 			t.Errorf("sidecar does not follow connect: %q at %d, %q at %d", pair[0], connect, pair[1], sidecar)
 		}
 	}
-	for _, want := range []string{"(cd $BUILD_HOME && rm -rf sidecar)", "(cd $BUILD_HOME && rm -rf operator-core)", "for scan_dir in warp sdk server operator-core sidecar; do"} {
+	for _, want := range []string{"(cd $BUILD_HOME && rm -rf sidecar)", "(cd $BUILD_HOME && rm -rf operator-core)", "for scan_dir in warp sdk server quic-go operator-core sidecar; do"} {
 		if !strings.Contains(source, want) {
 			t.Errorf("run.sh lacks %q", want)
 		}

@@ -4650,7 +4650,7 @@ builder_message "service gkm \`${EXTERNAL_WARP_VERSION}\` available"
 # services.yml runs, which `warpctl ls config-services` lists (QD-1458's eleventh answer), as manager's is
 # under app: warpctl names an image after its Makefile's directory, and the bare name dnssigner is no
 # service. dns joins the rollout's staged waves; the signers deploy host by host in its single pass, the NS
-# hosts' last (deploy-rollout.zsh, DNS_NS_SIGNERS).
+# hosts' last (DNS_NS_SIGNERS).
 if release_build image-dns "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-dns.json"; then
 release_image_publication_begin dns
 error_trap 'verify unpublished dns image'

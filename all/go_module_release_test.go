@@ -871,8 +871,9 @@ git_tag
 // that connect and the server import, so a release publishes it the way it
 // publishes glog: pulled, branched, renamed to its versioned path and tagged
 // before connect's edit resolves it, and required at that version, with no
-// replace, by every published module that requires glog. The build repository
-// carries it as a submodule beside glog.
+// replace, by every published module that requires glog. operator-core is there
+// twice, for its coretest module. The build repository carries quic-go as a
+// submodule beside glog.
 func TestRunReleasesQuicGoLikeGlog(t *testing.T) {
 	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
 	if err != nil {
@@ -907,7 +908,7 @@ func TestRunReleasesQuicGoLikeGlog(t *testing.T) {
 			t.Errorf("%s requires the released glog but not the released quic-go", block[1])
 		}
 	}
-	wantPublished := []string{"connect", "proxy", "sdk/build", "sdk/cgo", "sdk/js", "sdk", "sn", "server", "openwrt"}
+	wantPublished := []string{"connect", "operator-core", "operator-core", "proxy", "sdk/build", "sdk/cgo", "sdk/js", "sdk", "sn", "server", "openwrt"}
 	if strings.Join(published, " ") != strings.Join(wantPublished, " ") {
 		t.Errorf("published module edits = %v, want %v", published, wantPublished)
 	}
