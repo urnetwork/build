@@ -33,7 +33,7 @@ apt-cache -o Dir::Etc="$root/etc/apt" -o Dir::State="$root/state" -o Dir::State:
     awk '$1 == "Package:" { name = $2 } $0 == "Multi-Arch: same" { print name, "same" }' | sort -u > "$root/same"
 for role in container guest; do
     # what mkosi installs first, and then the recipe's list
-    apt -qq --simulate install '?essential' base-files $(cat "$recipe/$role/packages") > "$root/$role"
+    apt -qq --simulate install '?essential' base-files $(cat "$recipe/$role/packages"; cat "$recipe/$role/packages.$distribution" 2>/dev/null) > "$root/$role"
     # dpkg-query names a package that may stand beside another architecture's with its own
     sed -n 's/^Inst \([^ ]*\) (\([^ ]*\) .*/\1 \2/p' "$root/$role" | sed 's/:amd64 / /' | sort -u |
         join -a 1 - "$root/same" | awk '{ print $1 (NF == 3 ? ":amd64" : "") "=" $2 }' | sort -u > "$out/$role.packages.lock"
