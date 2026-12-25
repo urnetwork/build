@@ -49,6 +49,9 @@ redundancy: fdroiddata's recipe declares `VercodeOperation: ['%c + 2', '%c + 3']
 for the ABI-split APKs and fdroidserver matches changelog files by exact
 filename, so a base-code-only file means F-Droid shows no changelog at all.
 
+Set `UR_PHONE_GO_APPS=NO` to build the iPhone and iPad app without Go apps, in case
+App Review refuses them. `YES` is the default, and no other value is taken.
+
 Set `BUILD_URIO_CHANGELOG=0` to turn the generated changelog off: the store
 notes and the release body are then the static changelog alone, in the same
 files and formats (nothing is written only when the release note has no text).

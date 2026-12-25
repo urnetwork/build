@@ -1046,9 +1046,17 @@ remove_retired_submodule_checkouts () {
 # What the apps, ur and ur.io build Go apps with (sidecar DESIGN-COMPUTE.md 58.3): the folder go-apps, ur's native compilers
 # in <os>/<arch> and its library's zip. Made once, in the preparation below, and taken from here by all of them.
 export UR_GO_APPS_DIR="${BUILD_OUT:-$BUILD_HOME/out}/go-apps"
+# Whether the iPhone's and iPad's app has them (owner's decision 1351): UR_PHONE_GO_APPS=NO leaves them out, in case App
+# Review refuses them. The other apps always have them.
+export UR_PHONE_GO_APPS="${UR_PHONE_GO_APPS:-YES}"
 # Each repository's part in it has to be there before the hours of work, and before anything is pushed.
 go_apps_preflight () {
     local part
+    # Xcode takes any other value, "no" and "0" too, as YES
+    if [[ "${UR_PHONE_GO_APPS:-YES}" != (YES|NO) ]]; then
+        builder_message "error: UR_PHONE_GO_APPS is ${UR_PHONE_GO_APPS}; it can be YES or NO"
+        return 1
+    fi
     if ! grep -q '^go-apps:' "$BUILD_HOME/sidecar/cli/Makefile" 2>/dev/null; then
         builder_message "error: sidecar/cli/Makefile has no go-apps target, so no app could build Go apps"
         return 1
@@ -1079,6 +1087,19 @@ go_apps_pack () {
 # 1265). Git ignores what go_apps_pack wrote, and this takes just that away.
 go_apps_unpack () {
     git -C "$BUILD_HOME/android" clean -qfdX -- app/app/goapp/goapp
+}
+# The archived iPhone app has the toolchain, or with UR_PHONE_GO_APPS=NO nothing of it.
+go_apps_in_ios_app () {
+    if [[ ! -d "$1" ]]; then
+        print -u2 -- "ERROR: there is no app at $1"
+        return 1
+    fi
+    case "${UR_PHONE_GO_APPS:-YES}" in
+        YES) [[ -s "$1/goapp/manifest.json.z" ]] && return 0 ;;
+        NO) [[ ! -e "$1/goapp" ]] && return 0 ;;
+    esac
+    print -u2 -- "ERROR: with UR_PHONE_GO_APPS=${UR_PHONE_GO_APPS:-YES}, the toolchain of Go apps in $1 is not as it should be"
+    return 1
 }
 # An APK holds the compiler once, or with "none" it doesn't.
 go_apps_in_apk () {
@@ -4271,7 +4292,8 @@ if release_build ios "$BUILD_HOME/apple/app/build/URnetwork.ipa"; then
 (cd $BUILD_HOME/apple/app &&
     rm -f build/URnetwork.ipa &&
     xcodebuild -scheme URnetwork clean &&
-    xcodebuild archive -allowProvisioningUpdates $XCODEBUILD_AUTH -workspace app.xcodeproj/project.xcworkspace -config Release -scheme URnetwork -archivePath build.xcarchive -destination generic/platform=iOS &&
+    xcodebuild archive -allowProvisioningUpdates $XCODEBUILD_AUTH -workspace app.xcodeproj/project.xcworkspace -config Release -scheme URnetwork -archivePath build.xcarchive -destination generic/platform=iOS UR_PHONE_GO_APPS=$UR_PHONE_GO_APPS &&
+    go_apps_in_ios_app build.xcarchive/Products/Applications/URnetwork.app &&
     $BUILD_HOME/sdk/build/check_apple_size.sh \
         --sdk $BUILD_HOME/sdk/build/apple/URnetworkSdk.xcframework \
         --extension-sdk $BUILD_HOME/sdk/build/apple/URnetworkExtensionSdk.xcframework \

@@ -21,7 +21,7 @@ func runGoApps(t *testing.T, directory string, commands string) (string, error) 
 		t.Fatal(err)
 	}
 	functions := ""
-	for _, name := range []string{"go_apps_build", "go_apps_check", "go_apps_pack", "go_apps_unpack", "go_apps_in_apk"} {
+	for _, name := range []string{"go_apps_build", "go_apps_check", "go_apps_pack", "go_apps_unpack", "go_apps_in_apk", "go_apps_in_ios_app"} {
 		_, body, found := strings.Cut(string(source), "\n"+name+" () {\n")
 		body, _, ended := strings.Cut(body, "\n}\n")
 		if !found || !ended {
@@ -143,6 +143,44 @@ func TestGoAppsInAnApk(t *testing.T) {
 	}
 }
 
+// The iPhone's app has the toolchain unless the release leaves it out, and then nothing of it.
+func TestGoAppsInTheIosApp(t *testing.T) {
+	directory := t.TempDir()
+	with, without, empty := filepath.Join(directory, "with.app"), filepath.Join(directory, "without.app"), filepath.Join(directory, "empty.app")
+	copyTestContent(t, filepath.Join(with, "goapp", "manifest.json.z"), "manifest\n")
+	copyTestContent(t, filepath.Join(without, "Info.plist"), "app\n")
+	copyTestContent(t, filepath.Join(empty, "goapp", "page.html"), "page\n")
+	for _, c := range []struct {
+		command string
+		good    bool
+	}{
+		{"UR_PHONE_GO_APPS=YES; go_apps_in_ios_app " + with, true},
+		{"UR_PHONE_GO_APPS=YES; go_apps_in_ios_app " + without, false},
+		{"UR_PHONE_GO_APPS=YES; go_apps_in_ios_app " + empty, false},
+		{"UR_PHONE_GO_APPS=NO; go_apps_in_ios_app " + with, false},
+		{"UR_PHONE_GO_APPS=NO; go_apps_in_ios_app " + empty, false},
+		{"UR_PHONE_GO_APPS=NO; go_apps_in_ios_app " + without, true},
+		{"UR_PHONE_GO_APPS=NO; go_apps_in_ios_app " + filepath.Join(directory, "missing.app"), false},
+	} {
+		if output, err := runGoApps(t, directory, c.command); (err == nil) != c.good {
+			t.Errorf("%s: %v\n%s", c.command, err, output)
+		}
+	}
+}
+
+// Xcode reads anything but NO as YES, so the release takes these two words only.
+func TestGoAppsPreflightRefusesAnotherPhoneSetting(t *testing.T) {
+	for _, value := range []string{"no", "0", "false", "YES NO"} {
+		command := exec.Command("zsh", "-f", "-c", `builder_message() { print -r -- "$1" }
+eval "$1"
+go_apps_preflight`, "preflight", componentFunctions(t, "go_apps_preflight"))
+		command.Env = environmentWith("BUILD_HOME="+t.TempDir(), "WARP_HOME="+t.TempDir(), "UR_PHONE_GO_APPS="+value)
+		if output, err := command.CombinedOutput(); err == nil || !strings.Contains(string(output), "it can be YES or NO") {
+			t.Errorf("UR_PHONE_GO_APPS=%s: %v\n%s", value, err, output)
+		}
+	}
+}
+
 // A release whose sidecar, sdk or site lacks its part stops at its start and names it.
 func TestGoAppsPreflightNamesTheMissingPart(t *testing.T) {
 	parts := map[string]string{
@@ -189,6 +227,7 @@ func TestRunHandsTheGoAppsOn(t *testing.T) {
 	for _, step := range []string{
 		"\ngo_apps_preflight\n", "\ngo_apps_build\n", "node scripts/stage-go-toolchain.mjs ", `(cd "$WARP_HOME/mmm/mmm" && URNETWORK_ROOT="$BUILD_HOME" make check)`,
 		"goAppToolchain.gen.js \\\n", "\ngo_apps_check\n", `go_apps_pack "$BUILD_HOME/apple/app/goapp"`, "if release_build ios ",
+		" -destination generic/platform=iOS UR_PHONE_GO_APPS=$UR_PHONE_GO_APPS &&\n    go_apps_in_ios_app build.xcarchive/Products/Applications/URnetwork.app &&\n",
 		`"$BUILD_HOME/all/app-helpers.sh"`, `go_apps_pack "$BUILD_HOME/android/app/app/goapp/goapp"`, "if release_build android ",
 		"\ngo_apps_unpack\n", "if release_build fdroid ", `-github-universal-release.apk" none`, "if release_build cli-ur ",
 	} {
