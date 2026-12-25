@@ -71,6 +71,25 @@ warpctl() {
         return 0
     fi
 
+    # the hosts' log of config-updater's closing lines, as warpctl prints it: CONFIG_COMPLETE and CONFIG_FAILED hold
+    # <host>:<seconds after the rollout's start>, and CONFIG_LOG=fail refuses the log
+    if [[ "$1" = logs ]]; then
+        local entry line
+        if [[ "${CONFIG_LOG:-ok}" = fail ]]; then
+            return 2
+        fi
+        for entry in ${(z)CONFIG_FAILED-} ${(z)CONFIG_COMPLETE-edge-a:0 edge-b:0 edge-c:0}; do
+            (( $(fake_now) >= fake_start + ${entry#*:} )) || continue
+            line="Config version ${CONFIG_LOG_VERSION:-$WARP_VERSION} is complete."
+            if [[ " ${CONFIG_FAILED-} " = *" $entry "* ]]; then
+                line="Config version $WARP_VERSION failed: no space left on device"
+            fi
+            [[ "$line" = *"${4#--query=}"* ]] || continue
+            printf '[%s][config-updater][%s][cid:0123456789ab][2026-12-25T01:02:03.000000Z]2026/12/25 01:02:03 main.go:120: %s\n' "$entry" "${entry%%:*}" "$line"
+        done
+        return 0
+    fi
+
     if [[ "$1" = ls ]]; then
         local sample_index=0
         if [[ -r "$sample_count_file" ]]; then
@@ -87,6 +106,15 @@ warpctl() {
 
     if [[ -n "${FAIL_SERVICE:-}" && "$3" = "$FAIL_SERVICE" && "$5" = "--percent=${FAIL_PERCENT}" ]]; then
         return "${FAIL_CODE:-37}"
+    fi
+
+    # one block of config-updater a host
+    if [[ "$1" = deploy && "$3" = config-updater ]]; then
+        local host
+        printf 'Selected version %s\n' "$4" >&2
+        for host in ${(z)CONFIG_HOSTS-edge-a edge-b edge-c}; do
+            printf 'Deployed registry/main-config-updater:%s -> registry/main-config-updater:%s-latest\n' "${4/+/-}" "$host" >&2
+        done
     fi
 }
 
@@ -609,6 +637,8 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 		"message\tmain[0%] services: ```sample-1```",
 		deployEvent("config-updater", 100, false),
 		deployMessage("config-updater", 100, false),
+		rolloutConfigLogEvent("is complete."),
+		"message\tmain: config `2026.9.3-1036806790` is on all 3 hosts",
 		gateRpcEvent,
 		gateGrafanaEvent,
 		"message\tmain[100%] grafana: SN25 validator idle: intent 26833 finalized, 42 min to the next boundary (head 9683512)",
@@ -666,6 +696,136 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 			strings.Join(result.events, "\n"),
 			strings.Join(expected, "\n"),
 		)
+	}
+}
+
+// The read of the hosts' log lines that say version's config is complete, or failed.
+func rolloutConfigLogEvent(outcome string) string {
+	return "warpctl\tlogs\tmain\tconfig-updater\t--query=Config version 2026.9.3+1036806790 " + outcome + "\t--since=72h"
+}
+
+// The rollout's messages about the config, without their "message" word.
+func rolloutConfigMessages(result rolloutResult) []string {
+	messages := []string{}
+	for _, event := range result.events {
+		if text, ok := strings.CutPrefix(event, "message\t"); ok && strings.Contains(text, "main: config") {
+			messages = append(messages, text)
+		}
+	}
+	return messages
+}
+
+// A rollout that ends at grafana, the first promotion after the config, whose refusal here spares the test the waves.
+// Its events up to there are all that the wait for the config makes.
+func runRolloutToGrafana(t *testing.T, environment ...string) rolloutResult {
+	t.Helper()
+	result := runRollout(t, append(environment, "FAIL_SERVICE=grafana", "FAIL_PERCENT=100", "FAIL_CODE=37")...)
+	if last := len(result.events) - 1; result.exitCode != 37 || last < 0 || result.events[last] != deployEvent("grafana", 100, true) {
+		t.Fatalf("rollout exit = %d, want 37 at grafana's promotion; events:\n%s\noutput=%s", result.exitCode, strings.Join(result.events, "\n"), result.output)
+	}
+	return result
+}
+
+// No service is promoted before every host has said that it has the release's config. A block that starts sooner
+// restarts once more when the config arrives, past the validator-idle gate and the epoch freeze (decision 1298).
+func TestRolloutWaitsForTheConfigOnEveryHost(t *testing.T) {
+	result := runRolloutToGrafana(t, "CONFIG_COMPLETE=edge-a:0 edge-b:30 edge-c:130")
+	messages := rolloutConfigMessages(result)
+	want := []string{
+		"main: config `2026.9.3-1036806790`: waiting for 2 of 3 hosts before the first wave",
+		"main: config `2026.9.3-1036806790` is on all 3 hosts after 3 min",
+	}
+	if !slices.Equal(messages, want) {
+		t.Errorf("messages:\n%s\nwant:\n%s", strings.Join(messages, "\n"), strings.Join(want, "\n"))
+	}
+	waits := 0
+	for _, event := range result.events {
+		if event == "sleep\t20" {
+			waits++
+		}
+	}
+	if waits != 7 {
+		t.Errorf("%d waits of 20 s before the first promotion, want 7 for the host that needs 130 s", waits)
+	}
+	if !strings.Contains(result.output, "still waiting (0 min) for edge-c") {
+		t.Errorf("the build's log does not name the host that is waited for:\n%s", result.output)
+	}
+}
+
+// What a host can do other than say yes: each case ends, names the host, and lets the rollout go on to grafana.
+func TestRolloutNamesTheHostsWithoutTheConfig(t *testing.T) {
+	const missing = " min. The rollout goes on: a service there starts with the config before it, and restarts once if this one still arrives."
+	waiting := func(count int) string {
+		return fmt.Sprintf("main: config `2026.9.3-1036806790`: waiting for %d of 3 hosts before the first wave", count)
+	}
+	const failed = "warning: main: config `2026.9.3-1036806790` is not on edge-b: Config version 2026.9.3+1036806790 failed: no space left on device"
+	tests := []struct {
+		name        string
+		environment []string
+		waits       int
+		messages    []string
+	}{
+		{
+			name:        "a host that says nothing, as one that can't pull the image",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-b:0"},
+			waits:       90,
+			messages:    []string{waiting(1), "warning: main: config `2026.9.3-1036806790` is missing on edge-c after 30" + missing},
+		},
+		{
+			name:        "a host that failed isn't waited for",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-c:0", "CONFIG_FAILED=edge-b:0"},
+			waits:       0,
+			messages:    []string{failed, "warning: main: config `2026.9.3-1036806790` is missing on edge-b after 0" + missing},
+		},
+		{
+			name:        "the others still are, and the failure is said once",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-c:50", "CONFIG_FAILED=edge-b:0"},
+			waits:       3,
+			messages:    []string{failed, waiting(1), "warning: main: config `2026.9.3-1036806790` is missing on edge-b after 1" + missing},
+		},
+		{
+			name:        "a host that failed and then has it",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-b:40 edge-c:50", "CONFIG_FAILED=edge-b:0"},
+			waits:       3,
+			messages:    []string{failed, waiting(1), "main: config `2026.9.3-1036806790` is on all 3 hosts after 1 min"},
+		},
+		{
+			name:        "another version's line doesn't count",
+			environment: []string{"CONFIG_LOG_VERSION=2026.9.3+103680679"},
+			waits:       90,
+			messages:    []string{waiting(3), "warning: main: config `2026.9.3-1036806790` is missing on edge-a, edge-b, edge-c after 30" + missing},
+		},
+		{
+			name:        "a log that can't be read",
+			environment: []string{"CONFIG_LOG=fail"},
+			waits:       90,
+			messages: []string{waiting(3), "warning: main: config `2026.9.3-1036806790` is missing on edge-a, edge-b, edge-c after 30 min (the hosts' log is unreadable)" +
+				strings.TrimPrefix(missing, " min")},
+		},
+		{
+			name:        "a promotion that names no host",
+			environment: []string{"CONFIG_HOSTS="},
+			waits:       0,
+			messages:    []string{"warning: main: config `2026.9.3-1036806790`: warpctl named no host for it, so the rollout goes on without knowing whether the hosts have it"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := runRolloutToGrafana(t, test.environment...)
+			messages := rolloutConfigMessages(result)
+			if !slices.Equal(messages, test.messages) {
+				t.Errorf("messages:\n%s\nwant:\n%s", strings.Join(messages, "\n"), strings.Join(test.messages, "\n"))
+			}
+			waits := 0
+			for _, event := range result.events {
+				if event == "sleep\t20" {
+					waits++
+				}
+			}
+			if waits != test.waits {
+				t.Errorf("%d waits of 20 s, want %d", waits, test.waits)
+			}
+		})
 	}
 }
 
