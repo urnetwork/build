@@ -436,7 +436,7 @@ warp_rollout_deploy() {
     local -a deploy_args
     local success_suffix=""
     local gated=yes
-    local code
+    local code output
 
     deploy_args=(
         deploy
@@ -489,8 +489,16 @@ warp_rollout_deploy() {
         warp_rollout_gates "$service" "$percent" || return $?
     fi
 
-    warpctl "${deploy_args[@]}"
-    code=$?
+    if [[ "$service" = config-updater && "${3:-}" != preflight ]]; then
+        # its output names the hosts that warp_rollout_config_wait waits for
+        output=$(warpctl "${deploy_args[@]}" 2>&1)
+        code=$?
+        print -r -- "$output"
+        warp_rollout_config_blocks "$output"
+    else
+        warpctl "${deploy_args[@]}"
+        code=$?
+    fi
     if (( code != 0 )); then
         return "$code"
     fi
@@ -498,6 +506,118 @@ warp_rollout_deploy() {
     if [[ "${3:-}" = preflight ]]; then return 0; fi
 
     builder_message "${BUILD_ENV}[${percent}%] ${service} \`${EXTERNAL_WARP_VERSION}\` deployed${success_suffix}"
+}
+
+# The release's config on every host before the first wave. A config with the
+# models in it takes a host minutes, and a block that starts before it restarts
+# once more when it arrives (warp's holdConfigVersion), past the validator-idle
+# gate and the epoch freeze.
+#
+# config-updater has one block a host and no status route, so each host's own
+# log says how it went, in one closing line for each version (warp's
+# config-updater/main.go):
+#   Config version <version> is complete.
+#   Config version <version> failed: <reason>
+# The line stays true, so one from an earlier run of the same release counts: a
+# host that has the version starts no updater for it again.
+ROLLOUT_CONFIG_POLL_SECONDS=20
+ROLLOUT_CONFIG_CAP_SECONDS=1800
+ROLLOUT_CONFIG_LOOKBACK=72h
+# the blocks that config-updater's promotion named, one a host
+ROLLOUT_CONFIG_BLOCKS=()
+
+# Read the blocks from the output of config-updater's `warpctl deploy`, which
+# names each as "Deployed <image> -> <image>:<block>-latest".
+warp_rollout_config_blocks() {
+    local line
+    local -a match mbegin mend
+    ROLLOUT_CONFIG_BLOCKS=()
+    for line in "${(@f)1}"; do
+        if [[ "$line" =~ 'Deployed [^ ]+ -> [^ ]+:([A-Za-z0-9._-]+)-latest$' ]]; then
+            ROLLOUT_CONFIG_BLOCKS+=("$match[1]")
+        fi
+    done
+    ROLLOUT_CONFIG_BLOCKS=("${(@u)ROLLOUT_CONFIG_BLOCKS}")
+}
+
+# Set reply to the last line that starts with $1 for each block of
+# config-updater, as block and line in turn. Nonzero when the log is unreadable.
+warp_rollout_config_lines() {
+    local answer line
+    local -A found
+    local -a match mbegin mend
+    reply=()
+    answer=$(warpctl logs "$BUILD_ENV" config-updater "--query=$1" "--since=$ROLLOUT_CONFIG_LOOKBACK" 2>/dev/null) || return 1
+    for line in "${(@f)answer}"; do
+        if [[ "$line" =~ '\[config-updater\]\[([^]]+)\]' ]]; then
+            found[$match[1]]="$1${line#*"$1"}"
+        fi
+    done
+    reply=("${(@kv)found}")
+}
+
+# Wait until each host has the release's config, for at most
+# ROLLOUT_CONFIG_CAP_SECONDS. A host that is down, or a log that cannot be
+# read, holds a release no longer than that: then the rollout goes on with a
+# warning that names the hosts. Returns nonzero only when a wait is interrupted.
+warp_rollout_config_wait() {
+    local label="${BUILD_ENV}: config \`${EXTERNAL_WARP_VERSION}\`"
+    local block unread
+    local -A complete failed
+    local -a missing waiting reply
+    local -i started now waited announced=0
+    if (( ! ${#ROLLOUT_CONFIG_BLOCKS} )); then
+        builder_message "warning: ${label}: warpctl named no host for it, so the rollout goes on without knowing whether the hosts have it"
+        return 0
+    fi
+    started=$(validator_idle_now)
+    while true; do
+        unread=""
+        if warp_rollout_config_lines "Config version ${WARP_VERSION} is complete."; then
+            complete=("${(@)reply}")
+        else
+            unread=yes
+        fi
+        missing=()
+        for block in "${ROLLOUT_CONFIG_BLOCKS[@]}"; do
+            (( ${+complete[$block]} )) || missing+=("$block")
+        done
+        now=$(validator_idle_now)
+        waited=$(( now - started ))
+        if (( ! ${#missing} )); then
+            if (( announced )); then
+                builder_message "${label} is on all ${#ROLLOUT_CONFIG_BLOCKS} hosts after $(( (waited + 59) / 60 )) min"
+            else
+                builder_message "${label} is on all ${#ROLLOUT_CONFIG_BLOCKS} hosts"
+            fi
+            return 0
+        fi
+        # an updater that failed ends and is not started again for this version
+        waiting=("${missing[@]}")
+        if [[ -z "$unread" ]] && warp_rollout_config_lines "Config version ${WARP_VERSION} failed: "; then
+            local -A lines=("${(@)reply}")
+            waiting=()
+            for block in "${missing[@]}"; do
+                if (( ! ${+lines[$block]} )); then
+                    waiting+=("$block")
+                elif (( ! ${+failed[$block]} )); then
+                    failed[$block]=yes
+                    builder_message "warning: ${label} is not on ${block}: ${lines[$block]}"
+                fi
+            done
+        fi
+        if (( ! ${#waiting} || waited >= ROLLOUT_CONFIG_CAP_SECONDS )); then
+            builder_message "warning: ${label} is missing on ${(j:, :)missing} after $(( waited / 60 )) min${unread:+ (the hosts' log is unreadable)}. The rollout goes on: a service there starts with the config before it, and restarts once if this one still arrives."
+            return 0
+        fi
+        if (( ! announced )); then
+            announced=1
+            builder_message "${label}: waiting for ${#waiting} of ${#ROLLOUT_CONFIG_BLOCKS} hosts before the first wave"
+        else
+            print -r -- "${label}: still waiting ($(( waited / 60 )) min) for ${(j:, :)waiting}"
+        fi
+        sleep "$ROLLOUT_CONFIG_POLL_SECONDS" || return $?
+    done
 }
 
 # Sample the rollout boundary and do not report it or advance after a failure.
@@ -565,6 +685,8 @@ warp_rollout() {
     # below, and a block the waves skip (--only-older) takes it at its next
     # deploy (see build_config_updater in run.sh).
     warp_rollout_deploy config-updater 100 || return $?
+    # before grafana, whose own restart interrupts the hosts' log
+    warp_rollout_config_wait || return $?
     warp_rollout_deploy grafana 100 || return $?
 
     for percent in 25 50 75 100; do
