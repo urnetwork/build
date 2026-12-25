@@ -42,9 +42,14 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 		{"service":"dns","host":"dns.example.test","tcp":443},
 		{"service":"platform","host":"platform.example.test","tcp":443}
 	]}`)
-	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n"+
+	// each program with the one that it is packed from, which the release keeps
+	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_page_wasm:\n\ttest ! -e wasm/sidecar_page.wasm\n\tmkdir -p wasm\n"+
+		"\tprintf 'candidate wasm\\nbuild\\t-tags=sidecar_page\\n' > wasm/sidecar_page.wasm\n\tprintf unpacked > wasm/sidecar_page.unpacked.wasm\n"+
+		"\tprintf '// matching runtime' > wasm/wasm_exec.js\n"+
 		"build_sidecar_store_wasm:\n\ttest ! -e wasm/sidecar-store.wasm\n\tprintf 'candidate store wasm' > wasm/sidecar-store.wasm\n"+
-		"build_sidecar_proof_wasm:\n\ttest ! -e wasm/sidecar-proof.wasm\n\tprintf 'candidate proof wasm' > wasm/sidecar-proof.wasm\n")
+		"\tprintf unpacked > wasm/sidecar-store.unpacked.wasm\n"+
+		"build_sidecar_proof_wasm:\n\ttest ! -e wasm/sidecar-proof.wasm\n\tprintf 'candidate proof wasm' > wasm/sidecar-proof.wasm\n"+
+		"\tprintf unpacked > wasm/sidecar-proof.unpacked.wasm\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
 	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
