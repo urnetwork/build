@@ -217,282 +217,6 @@
     },
     {
       "source": {
-        "path": "/Users/builder/urnetwork/build/server/third_party/pgx/go.mod",
-        "type": "lockfile"
-      },
-      "packages": [
-        {
-          "package": {
-            "name": "golang.org/x/text",
-            "version": "0.29.0",
-            "ecosystem": "Go"
-          },
-          "groups": [
-            {
-              "ids": [
-                "GO-2026-5970"
-              ],
-              "aliases": [
-                "CVE-2026-56852",
-                "GO-2026-5970"
-              ],
-              "max_severity": ""
-            },
-            {
-              "ids": [
-                "GO-2026-6629"
-              ],
-              "aliases": [
-                "CVE-2026-56851",
-                "GO-2026-6629"
-              ],
-              "max_severity": ""
-            }
-          ],
-          "vulnerabilities": [
-            {
-              "affected": [
-                {
-                  "database_specific": {
-                    "source": "https://vuln.go.dev/ID/GO-2026-5970.json"
-                  },
-                  "ecosystem_specific": {
-                    "imports": [
-                      {
-                        "path": "golang.org/x/text/unicode/norm",
-                        "symbols": [
-                          "Form.Append",
-                          "Form.AppendString",
-                          "Form.Bytes",
-                          "Form.FirstBoundary",
-                          "Form.FirstBoundaryInString",
-                          "Form.IsNormal",
-                          "Form.IsNormalString",
-                          "Form.LastBoundary",
-                          "Form.NextBoundary",
-                          "Form.NextBoundaryInString",
-                          "Form.Properties",
-                          "Form.PropertiesString",
-                          "Form.QuickSpan",
-                          "Form.QuickSpanString",
-                          "Form.Span",
-                          "Form.SpanString",
-                          "Form.String",
-                          "Form.Transform",
-                          "Iter.Init",
-                          "Iter.InitString",
-                          "Iter.Next",
-                          "Iter.Seek",
-                          "nextComposed",
-                          "normReader.Read",
-                          "normWriter.Write"
-                        ]
-                      }
-                    ]
-                  },
-                  "package": {
-                    "ecosystem": "Go",
-                    "name": "golang.org/x/text",
-                    "purl": "pkg:golang/golang.org/x/text"
-                  },
-                  "ranges": [
-                    {
-                      "events": [
-                        {
-                          "introduced": "0"
-                        },
-                        {
-                          "fixed": "0.39.0"
-                        }
-                      ],
-                      "type": "SEMVER"
-                    }
-                  ]
-                }
-              ],
-              "aliases": [
-                "CVE-2026-56852"
-              ],
-              "credits": [
-                {
-                  "name": "Viky Choi (\"vikychoi\" on GitHub)"
-                }
-              ],
-              "database_specific": {
-                "review_status": "REVIEWED",
-                "url": "https://pkg.go.dev/vuln/GO-2026-5970"
-              },
-              "details": "A norm.Iter can enter an infinite loop when handling input containing invalid UTF-8 bytes.",
-              "id": "GO-2026-5970",
-              "modified": "2026-11-23T21:12:29.269820156Z",
-              "published": "2026-07-14T17:29:56Z",
-              "references": [
-                {
-                  "type": "REPORT",
-                  "url": "https://go.dev/issue/80142"
-                },
-                {
-                  "type": "FIX",
-                  "url": "https://go.dev/cl/794100"
-                }
-              ],
-              "related": [
-                "RHSA-2026:40964",
-                "RHSA-2026:41020",
-                "RHSA-2026:42083",
-                "RHSA-2026:42230",
-                "RHSA-2026:42241",
-                "RHSA-2026:43015",
-                "RHSA-2026:43119",
-                "RHSA-2026:43311",
-                "RHSA-2026:43554",
-                "RHSA-2026:43581",
-                "RHSA-2026:43716",
-                "RHSA-2026:43797",
-                "RHSA-2026:43799",
-                "RHSA-2026:43801",
-                "RHSA-2026:43803",
-                "RHSA-2026:43852",
-                "RHSA-2026:43866",
-                "RHSA-2026:43873",
-                "RHSA-2026:43906",
-                "RHSA-2026:44151",
-                "RHSA-2026:44152",
-                "RHSA-2026:44162",
-                "RHSA-2026:44430",
-                "RHSA-2026:44451",
-                "RHSA-2026:44479",
-                "RHSA-2026:46953",
-                "RHSA-2026:46960",
-                "RHSA-2026:46988",
-                "RHSA-2026:48306",
-                "RHSA-2026:49317",
-                "RHSA-2026:49360",
-                "RHSA-2026:51065",
-                "RHSA-2026:52912",
-                "RHSA-2026:54364",
-                "RHSA-2026:54549",
-                "RHSA-2026:68334",
-                "RHSA-2026:68335",
-                "RHSA-2026:69258",
-                "RHSA-2026:70201",
-                "RHSA-2026:90330",
-                "RHSA-2026:92858",
-                "RHSA-2026:92859",
-                "RHSA-2026:92860",
-                "RHSA-2026:99824",
-                "RHSA-2026:99826",
-                "RHSA-2026:99827"
-              ],
-              "schema_version": "1.8.0",
-              "summary": "Infinite loop on invalid input in golang.org/x/text"
-            },
-            {
-              "affected": [
-                {
-                  "database_specific": {
-                    "source": "https://vuln.go.dev/ID/GO-2026-6629.json"
-                  },
-                  "ecosystem_specific": {
-                    "imports": [
-                      {
-                        "path": "golang.org/x/text/secure/precis",
-                        "symbols": [
-                          "Profile.Append",
-                          "Profile.AppendCompareKey",
-                          "Profile.Bytes",
-                          "Profile.Compare",
-                          "Profile.CompareKey",
-                          "Profile.NewTransformer",
-                          "Profile.String",
-                          "Transformer.Bytes",
-                          "Transformer.String",
-                          "Transformer.Transform",
-                          "nickAdditionalMapping.Transform"
-                        ]
-                      }
-                    ]
-                  },
-                  "package": {
-                    "ecosystem": "Go",
-                    "name": "golang.org/x/text",
-                    "purl": "pkg:golang/golang.org/x/text"
-                  },
-                  "ranges": [
-                    {
-                      "events": [
-                        {
-                          "introduced": "0"
-                        },
-                        {
-                          "fixed": "0.41.0"
-                        }
-                      ],
-                      "type": "SEMVER"
-                    }
-                  ]
-                }
-              ],
-              "aliases": [
-                "CVE-2026-56851"
-              ],
-              "credits": [
-                {
-                  "name": "Omkhar Arasaratnam (GitHub: omkhar)"
-                }
-              ],
-              "database_specific": {
-                "review_status": "REVIEWED",
-                "url": "https://pkg.go.dev/vuln/GO-2026-6629"
-              },
-              "details": "The Nickname profile can panic with an out-of-bounds slice error when transforming crafted input into a short destination buffer.",
-              "id": "GO-2026-6629",
-              "modified": "2026-11-23T21:12:29.495073874Z",
-              "published": "2026-10-07T14:09:43Z",
-              "references": [
-                {
-                  "type": "FIX",
-                  "url": "https://go.dev/cl/793360"
-                },
-                {
-                  "type": "REPORT",
-                  "url": "https://go.dev/issue/80112"
-                }
-              ],
-              "related": [
-                "RHSA-2026:58472",
-                "RHSA-2026:62391",
-                "RHSA-2026:68717",
-                "RHSA-2026:68729",
-                "RHSA-2026:70031",
-                "RHSA-2026:70537",
-                "RHSA-2026:70670",
-                "RHSA-2026:70700",
-                "RHSA-2026:72496",
-                "RHSA-2026:72570",
-                "RHSA-2026:72750",
-                "RHSA-2026:73401",
-                "RHSA-2026:73522",
-                "RHSA-2026:73523",
-                "RHSA-2026:73524",
-                "RHSA-2026:74536",
-                "RHSA-2026:74861",
-                "RHSA-2026:74948",
-                "RHSA-2026:75151",
-                "RHSA-2026:76430",
-                "RHSA-2026:76448",
-                "RHSA-2026:76606",
-                "RHSA-2026:76677"
-              ],
-              "schema_version": "1.9.0",
-              "summary": "Panic parsing crafted input in x/text/secure/precis in golang.org/x/text"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "source": {
         "path": "/Users/builder/urnetwork/build/server/third_party/utls/go.mod",
         "type": "lockfile"
       },
@@ -509,6 +233,7 @@
                 "GO-2026-7051"
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044",
                 "GO-2026-7051"
               ],
@@ -519,6 +244,7 @@
                 "GO-2026-7052"
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047",
                 "GO-2026-7052"
               ],
@@ -681,6 +407,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97044",
                 "CVE-2026-97044"
               ],
               "credits": [
@@ -694,7 +421,7 @@
               },
               "details": "Conversion of Unicode hostnames to ASCII did not limit the maximum size of DNS labels, resulting in potential excessive CPU consumption while processing a long, invalid hostname. IDNA processing now checks the length of labels for validity before conversion.",
               "id": "GO-2026-7051",
-              "modified": "2026-12-10T22:00:15.016958313Z",
+              "modified": "2026-12-21T06:40:54.146002910Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {
@@ -909,6 +636,7 @@
                 }
               ],
               "aliases": [
+                "BIT-golang-2026-97047",
                 "CVE-2026-97047"
               ],
               "credits": [
@@ -922,7 +650,7 @@
               },
               "details": "A malicious backend returning a very large number of trailers could cause excessive consumption in ReverseProxy, due to inefficient trailer deduplication in the net/http server. The server now handles deduplication of large numbers of trailers more efficiently.",
               "id": "GO-2026-7052",
-              "modified": "2026-12-10T22:00:10.303806871Z",
+              "modified": "2026-12-21T06:40:43.651981790Z",
               "published": "2026-12-08T23:02:11Z",
               "references": [
                 {

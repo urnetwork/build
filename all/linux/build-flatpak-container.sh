@@ -47,4 +47,23 @@ VERSION="${VERSION}" \
 ARCH="${ARCH}" \
 RUNTIME_VERSION="${RUNTIME_VERSION}" \
 OUT_DIR=/out \
+UR_HELPER_DIR="${UR_HELPER_DIR:-}" \
+UR_REQUIRE_HELPERS="${UR_REQUIRE_HELPERS:-false}" \
   bash packaging/make-flatpak.sh --bundle
+
+# The app runs the sidecar in its own process, so its Flatpak holds no ur and no native Go compiler, and ur-engine and
+# go-apps in /app/lib/urnetwork alone (verify.sh's no_ur says so of the other packages). Read from the folder the bundle
+# was made of, which make-flatpak.sh leaves. A folder ur is Urdu's.
+refuse() {
+  rm -f "/out/URnetwork-${VERSION}-${ARCH}.flatpak"
+  echo "ERROR: $*" >&2
+  exit 1
+}
+[ -d build-flatpak/files ] || refuse "make-flatpak.sh left no build-flatpak/files to check"
+place=build-flatpak/files/lib/urnetwork
+found="$(find build-flatpak/files ! -type d \( -name ur -o -name ur-go-tool -o \( -name ur-engine -o -path '*/go-apps/*' \) ! -path "${place}/*" \) -print)"
+[ -z "${found}" ] || refuse "the Flatpak holds what it must not: ${found}"
+if [ -n "${UR_HELPER_DIR:-}" ]; then
+  [ -x "${place}/ur-engine" ] || refuse "the Flatpak has no ur-engine in /app/lib/urnetwork"
+  diff -r "${UR_HELPER_DIR}/go-apps" "${place}/go-apps" || refuse "the Flatpak's go-apps is not the one it was given"
+fi

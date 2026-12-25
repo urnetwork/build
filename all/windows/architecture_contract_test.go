@@ -157,9 +157,9 @@ func TestWindowsBuildScriptsThreadTheValidatedPlan(t *testing.T) {
 		"$WIN_BUILD_SDK_POWERSHELL_ARGUMENTS",
 		"$WIN_BUILD_APP_POWERSHELL_ARGUMENTS",
 		`win_windows_verify_msi_outputs "$OUT_DIR" "$VERSION"`,
-		// the app's own ur, for the architectures of the plan
+		// what the app has beside itself, for the architectures of the plan
 		`for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do`,
-		`-IncludeDriver $ur_arguments $WIN_BUILD_APP_POWERSHELL_ARGUMENTS`,
+		`-IncludeDriver $helper_arguments $WIN_BUILD_APP_POWERSHELL_ARGUMENTS`,
 	} {
 		if !strings.Contains(lowerBuild, required) {
 			t.Errorf("all/windows/build.sh is missing plan contract %q", required)
@@ -180,10 +180,56 @@ func TestWindowsBuildScriptsThreadTheValidatedPlan(t *testing.T) {
 
 	upperBuild := readBuildFile(t, "../build-windows.sh")
 	plan := strings.Index(upperBuild, "win_windows_build_plan")
-	stage := strings.Index(upperBuild, "stage_local_repos sdk connect gvisor glog quic-go goidenticons sidecar windows")
+	stage := strings.Index(upperBuild, "stage_local_repos sdk connect gvisor glog quic-go goidenticons operator-core sidecar proxy userwireguard windows")
 	build := strings.Index(upperBuild, `"$here/windows/build.sh"`)
 	verify := strings.Index(upperBuild, `win_windows_verify_msi_outputs "$OUT_DIR" "$EXTERNAL_WARP_VERSION"`)
 	if plan < 0 || stage < 0 || build < 0 || verify < 0 || !(plan < stage && stage < build && build < verify) {
 		t.Fatalf("top-level Windows plan ordering is invalid: plan=%d stage=%d build=%d verify=%d", plan, stage, build, verify)
+	}
+}
+
+// What build.sh hands build.ps1 of the helpers it was given: ur-engine.exe for the x64 MSI alone, one go-apps folder for both,
+// and nothing goes on without them, since build.ps1 itself only warns.
+func TestBuildHandsTheHelpersToTheGuest(t *testing.T) {
+	data, err := os.ReadFile("build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, region, found := strings.Cut(string(data), "\nhelper_arguments=\"\"\n")
+	region, _, ended := strings.Cut(region, "\necho \">>> building the MSI (build.ps1")
+	if !found || !ended {
+		t.Fatal("build.sh has no helper_arguments before it builds the MSI")
+	}
+	if !strings.Contains(string(data), " $helper_arguments ") {
+		t.Error("build.sh does not hand its helper_arguments on")
+	}
+	for _, c := range []struct {
+		architectures string
+		files         []string
+		want          string
+		says          string
+	}{
+		{"amd64,arm64", []string{"amd64/ur-engine.exe", "amd64/go-apps/go-tool.wasm", "arm64/go-apps/go-tool.wasm"}, " -UrEngine C:/w/ur-engine.exe -GoApps C:/w/go-apps", ""},
+		{"arm64", []string{"arm64/go-apps/go-tool.wasm"}, " -GoApps C:/w/go-apps", ""},
+		{"amd64", []string{"amd64/go-apps/go-tool.wasm"}, "", "ur-engine.exe for the x64 MSI"},
+		{"arm64", nil, "", "go-apps for the MSIs"},
+	} {
+		directory := t.TempDir()
+		for _, name := range c.files {
+			path := filepath.Join(directory, "windows", name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := "set -euo pipefail\nwin_ssh() { :; }\nwin_scp_to() { [ -f \"$1\" ]; }\nwin_scp_folder_to() { [ -d \"$1\" ]; }\nhelper_arguments=\"\"\n" + region + "\nprintf 'GIVEN%s' \"$helper_arguments\"\n"
+		command := exec.Command("bash", "-c", script)
+		command.Env = append(os.Environ(), "UR_HELPER_DIR="+directory, "WIN_DIR=C:/w", "WIN_BUILD_ARCHITECTURES="+c.architectures)
+		output, err := command.CombinedOutput()
+		if (err != nil) != (c.says != "") || !strings.Contains(string(output), c.says) || err == nil && string(output) != "GIVEN"+c.want {
+			t.Errorf("%s with %q: err %v, want %q%s:\n%s", c.architectures, c.files, err, c.want, c.says, output)
+		}
 	}
 }

@@ -14,9 +14,11 @@ type uninstallFixture struct {
 	cacheRoot string
 	root      string
 	script    string
-	state     string
-	prefix    string
-	log       string
+	// the package that the build record names, by which the script knows ur
+	program string
+	state   string
+	prefix  string
+	log     string
 }
 
 // Refuse to run if the production prefix or the terminal prompt escaped substitution.
@@ -28,7 +30,7 @@ func newUninstallFixture(t *testing.T, platform string) *uninstallFixture {
 	}
 	root := t.TempDir()
 	bin := filepath.Join(root, "tools")
-	fixture := &uninstallFixture{root: root, script: filepath.Join(root, "uninstall.sh"), state: filepath.Join(root, "state", "ur", "default"), prefix: filepath.Join(root, "local"), log: filepath.Join(root, "events")}
+	fixture := &uninstallFixture{root: root, script: filepath.Join(root, "uninstall.sh"), program: "github.com/urnetwork/sidecar/cli/ur", state: filepath.Join(root, "state", "ur", "default"), prefix: filepath.Join(root, "local"), log: filepath.Join(root, "events")}
 	if platform == "Darwin" {
 		fixture.state = filepath.Join(root, "Library", "Application Support", "ur", "default")
 	}
@@ -82,7 +84,7 @@ esac
 func (self *uninstallFixture) install(t *testing.T, broken bool) {
 	t.Helper()
 	target := filepath.Join(self.prefix, "lib", "ur", "0.0.1-1", "ur")
-	executable := "#!/bin/sh\n# Go buildinf:\n# path\tgithub.com/urnetwork/sidecar/cli\n"
+	executable := "#!/bin/sh\n# Go buildinf:\n# path\t" + self.program + "\n"
 	if broken {
 		executable += "exit 1\n"
 	}
@@ -91,6 +93,9 @@ if [ "$3" = --purge ]; then rm -f "$ROOT/state/ur/default/sidecar.json"; fi
 exit 0
 `
 	writeTestScript(t, target, executable)
+	for _, name := range []string{"ur-engine", "ur-go-tool", "ur-go-library.zip"} {
+		copyTestContent(t, filepath.Join(filepath.Dir(target), name), "x\n")
+	}
 	for _, name := range []string{"git-remote-ur", "git-credential-ur"} {
 		self.link(t, "ur", filepath.Join(self.prefix, "bin", name))
 	}
@@ -152,7 +157,7 @@ func TestUninstallScriptConsent(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(f.state, "sidecar.json")); os.IsNotExist(err) != purge {
 			t.Fatal("wrong data decision")
 		}
-		for _, path := range []string{filepath.Join(f.prefix, "bin", "ur"), filepath.Join(f.prefix, "bin", "git-remote-ur"), filepath.Join(filepath.Dir(f.state), "update.json")} {
+		for _, path := range []string{filepath.Join(f.prefix, "bin", "ur"), filepath.Join(f.prefix, "bin", "git-remote-ur"), filepath.Join(f.prefix, "lib", "ur", "0.0.1-1"), filepath.Join(filepath.Dir(f.state), "update.json")} {
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Fatalf("left %s", path)
 			}
@@ -212,8 +217,14 @@ func TestUninstallScriptPartialInstall(t *testing.T) {
 	}
 	copyTestContent(t, helper, "not ours")
 	lib := filepath.Join(f.prefix, "lib", "ur")
+	// a release from before ur's program moved to cli/ur
+	current := readTestFile(t, filepath.Join(lib, "0.0.1-1", "ur"))
 	old := filepath.Join(lib, "0.0.0-1", "ur")
-	copyTestContent(t, old, readTestFile(t, filepath.Join(lib, "0.0.1-1", "ur")))
+	copyTestContent(t, old, strings.Replace(current, "sidecar/cli/ur\n", "sidecar/cli\n", 1))
+	// another program of ours isn't ur
+	engine := filepath.Join(lib, "0.0.0-3", "ur")
+	engineContent := strings.Replace(current, "sidecar/cli/ur\n", "sidecar/cli/ur-engine\n", 1)
+	copyTestContent(t, engine, engineContent)
 	foreign := filepath.Join(lib, "0.0.0-2", "ur")
 	copyTestContent(t, foreign, "not ours")
 	archive := filepath.Join(lib, ".incoming", "ur-0.0.2-1-linux-amd64.tar.gz")
@@ -232,6 +243,9 @@ func TestUninstallScriptPartialInstall(t *testing.T) {
 		if got := readTestFile(t, path); got != "not ours" {
 			t.Fatal("changed", path)
 		}
+	}
+	if readTestFile(t, engine) != engineContent {
+		t.Fatal("changed", engine)
 	}
 }
 

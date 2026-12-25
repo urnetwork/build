@@ -116,8 +116,10 @@ func runLinuxBuildFixture(t *testing.T, roles string, overrides ...string) linux
 		"ROLES=" + roles,
 		"UR_REQUIRE_RPM=",
 		"UR_REQUIRE_ARCH_PKG=",
-		"UR_BIN_DIR=",
-		"UR_REQUIRE_UR=",
+		"UR_UNLOCK_DIR=",
+		"UR_REQUIRE_UNLOCK=",
+		"UR_HELPER_DIR=",
+		"UR_REQUIRE_HELPERS=",
 		"FAKE_DOCKER_LOG=" + dockerLog,
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
@@ -166,33 +168,44 @@ func TestLinuxBuildForwardsRequireKnobsToTheDaemonContainer(t *testing.T) {
 	}
 }
 
-// The daemon packages carry the app's own ur (sidecar DESIGN.md 18.4), so its folder and the release's demand for it reach
-// the daemon container, and the GUI's gets neither: an AppImage is the person's to change, and ur approves for them.
-func TestLinuxBuildGivesUrToTheDaemonContainerAlone(t *testing.T) {
-	urBinDir := t.TempDir()
-	writeUr := func(name string) {
-		path := filepath.Join(urBinDir, "linux", "arm64", name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("binary\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeUr("ur")
-	run := runLinuxBuildFixture(t, "daemon", "UR_BIN_DIR="+urBinDir, "UR_REQUIRE_UR=true")
-	if run.exitCode == 0 || !strings.Contains(run.output, "linux/arm64/ur-engine is missing") || len(run.containerLogLines) != 0 {
-		t.Fatalf("a build without ur-engine: exit %d, containers %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
+// The daemon packages carry ur-unlock, so its folder and the release's demand for it reach the daemon container, and the
+// GUI's gets no folder: an AppImage is the person's to change, and ur-unlock runs as root.
+func TestLinuxBuildGivesTheUnlockHelperToTheDaemonContainerAlone(t *testing.T) {
+	unlockDir := t.TempDir()
+	run := runLinuxBuildFixture(t, "daemon", "UR_UNLOCK_DIR="+unlockDir, "UR_REQUIRE_UNLOCK=true")
+	if run.exitCode == 0 || !strings.Contains(run.output, "linux/arm64/ur-unlock is missing") || len(run.containerLogLines) != 0 {
+		t.Fatalf("a build without ur-unlock: exit %d, containers %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
 	}
 
-	writeUr("ur-engine")
-	run = runLinuxBuildFixture(t, "daemon", "UR_BIN_DIR="+urBinDir, "UR_REQUIRE_UR=true")
-	if run.exitCode != 0 || !slices.Contains(run.containerLogLines, "UR_BIN_DIR=/ur") || !slices.Contains(run.containerLogLines, "UR_REQUIRE_UR=true") {
+	copyTestContent(t, filepath.Join(unlockDir, "linux", "arm64", "ur-unlock"), "binary\n")
+	run = runLinuxBuildFixture(t, "daemon", "UR_UNLOCK_DIR="+unlockDir, "UR_REQUIRE_UNLOCK=true")
+	if run.exitCode != 0 || !slices.Contains(run.containerLogLines, "UR_UNLOCK_DIR=/ur-unlock") || !slices.Contains(run.containerLogLines, "UR_REQUIRE_UNLOCK=true") {
 		t.Fatalf("the daemon container: exit %d, got %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
 	}
-	run = runLinuxBuildFixture(t, "gui", "UR_BIN_DIR="+urBinDir, "UR_REQUIRE_UR=true")
-	if run.exitCode != 0 || slices.Contains(run.containerLogLines, "UR_BIN_DIR=/ur") {
+	run = runLinuxBuildFixture(t, "gui", "UR_UNLOCK_DIR="+unlockDir, "UR_REQUIRE_UNLOCK=true")
+	if run.exitCode != 0 || slices.Contains(run.containerLogLines, "UR_UNLOCK_DIR=/ur-unlock") {
 		t.Fatalf("the gui container: exit %d, got %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
+	}
+}
+
+// The AppImage alone of build.sh's packages carries ur-engine and go-apps, so their folder and the release's demand for them
+// reach the GUI container, and the daemon's gets no folder.
+func TestLinuxBuildGivesTheHelpersToTheGuiContainerAlone(t *testing.T) {
+	helperDir := t.TempDir()
+	copyTestContent(t, filepath.Join(helperDir, "linux", "arm64", "ur-engine"), "binary\n")
+	run := runLinuxBuildFixture(t, "gui", "UR_HELPER_DIR="+helperDir, "UR_REQUIRE_HELPERS=true")
+	if run.exitCode == 0 || !strings.Contains(run.output, "linux/arm64/go-apps/go-tool.wasm is missing") || len(run.containerLogLines) != 0 {
+		t.Fatalf("a build without go-apps: exit %d, containers %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
+	}
+
+	copyTestContent(t, filepath.Join(helperDir, "linux", "arm64", "go-apps", "go-tool.wasm"), "wasm\n")
+	run = runLinuxBuildFixture(t, "gui", "UR_HELPER_DIR="+helperDir, "UR_REQUIRE_HELPERS=true")
+	if run.exitCode != 0 || !slices.Contains(run.containerLogLines, "UR_HELPER_DIR=/ur-helpers") || !slices.Contains(run.containerLogLines, "UR_REQUIRE_HELPERS=true") {
+		t.Fatalf("the gui container: exit %d, got %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
+	}
+	run = runLinuxBuildFixture(t, "daemon", "UR_HELPER_DIR="+helperDir, "UR_REQUIRE_HELPERS=true")
+	if run.exitCode != 0 || slices.Contains(run.containerLogLines, "UR_HELPER_DIR=/ur-helpers") {
+		t.Fatalf("the daemon container: exit %d, got %v; output:\n%s", run.exitCode, run.containerLogLines, run.output)
 	}
 }
 
