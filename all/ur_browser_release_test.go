@@ -56,7 +56,7 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 	copyTestContent(t, filepath.Join(tools, "go"), `#!/bin/sh
 set -eu
 test "$PWD" = "$TEST_CLI" && test "$GOWORK" = off
-test "$1 $2 $3 $5" = "build -trimpath -o ."
+test "$1 $2 $3 $5" = "build -trimpath -o ./ur"
 cp "${0%/go}/ur" "$4"
 `)
 	for _, name := range []string{"ur", "go"} {
