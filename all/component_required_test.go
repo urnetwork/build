@@ -5,7 +5,6 @@ package allbuild
 
 import (
 	"archive/zip"
-	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"errors"
@@ -16,7 +15,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
 
 type componentResult struct {
@@ -176,8 +174,6 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 	if output, err := exec.Command("zsh", "-f", "-n", "-c", source).CombinedOutput(); err != nil {
 		t.Fatalf("extracted component does not parse: %v\n%s", err, output)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign", "go_link_check")
 	if strings.Contains(source, "sdk_package_stage desktop") {
 		stage := componentFunctions(t, "sdk_package_stage")
@@ -186,7 +182,7 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 		}
 		functions += stage
 	}
-	command := exec.CommandContext(ctx, "zsh", "-c", componentHarness, "component-test", fixture, functions+setup, source)
+	command := exec.Command("zsh", "-c", componentHarness, "component-test", fixture, functions+setup, source)
 	command.Env = environmentWith(append([]string{
 		"BUILD_HOME=" + fixture,
 		"FAIL_STEP=",
@@ -201,9 +197,10 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 		"WINDOWS_CODESIGN_PKCS11_KEY=",
 		"WINDOWS_CODESIGN_PKCS12=",
 	}, overrides...)...)
-	output, err := command.CombinedOutput()
-	if ctx.Err() != nil {
-		t.Fatalf("component fixture exceeded its cap: %v", ctx.Err())
+	output, err := runCapped(command, defaultComponentCapSettings(t.TempDir()))
+	if errors.Is(err, errComponentHung) {
+		events, _ := os.ReadFile(filepath.Join(fixture, "events"))
+		t.Fatalf("component fixture exceeded its cap: %v\nevents:\n%s\noutput:\n%s", err, events, output)
 	}
 	exitCode := 0
 	if err != nil {
