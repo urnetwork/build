@@ -2717,7 +2717,8 @@ sidecar_release_publish () {
     test "$smtpproof_tree" = "$(git rev-parse "HEAD:smtpproof/v${GO_MOD_VERSION}")"
 }
 
-# What each module that requires sidecar adds to its release edit. server adds
+# What each module that requires sidecar adds to its release edit. server, sdk and
+# sdk's build and js, whose phone apps and page prove their own outside mail, add
 # smtpproof's two lines first, which is why this does not name smtpproof.
 sidecar_release_consumer_edit () {
     go_mod_edit_require github.com/urnetwork/sidecar &&
@@ -3062,14 +3063,16 @@ error_trap 'sidecar make check'
 # both modules require the tagged proxy and userwireguard. The js module builds
 # no package that imports it, so it needs neither. The desktop c abi alone also
 # links sidecar/cli, ur's daemon, which runs in the Windows and Linux apps' own
-# process: cli stays an untagged module beside it, and its prover's tag is
-# required here as cli requires it.
+# process: cli stays an untagged module beside it. smtpproof's tag comes to all
+# four: the sdk itself requires it.
 (cd $BUILD_HOME/sdk/build &&
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
     go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
+    go_mod_edit_require github.com/urnetwork/sidecar/smtpproof &&
+    go_edit_require_subpackages github.com/urnetwork/sidecar/smtpproof &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
     go_mod_edit_require github.com/urnetwork/proxy &&
@@ -3095,6 +3098,8 @@ error_trap 'sdk cgo edit'
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_mod_edit_require github.com/urnetwork/glog &&
+    go_mod_edit_require github.com/urnetwork/sidecar/smtpproof &&
+    go_edit_require_subpackages github.com/urnetwork/sidecar/smtpproof &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
     go_mod_edit_require github.com/urnetwork/quic-go &&
@@ -3118,6 +3123,8 @@ error_trap 'sdk js edit'
     go_mod_edit_require github.com/urnetwork/goidenticons &&
     go_mod_edit_require github.com/urnetwork/proxy &&
     go_mod_edit_require github.com/urnetwork/userwireguard &&
+    go_mod_edit_require github.com/urnetwork/sidecar/smtpproof &&
+    go_edit_require_subpackages github.com/urnetwork/sidecar/smtpproof &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
     go_edit_require_subpackages github.com/urnetwork/sdk &&

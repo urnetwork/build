@@ -519,19 +519,25 @@ func TestRunRewritesSmtpproofBeforeTheRootInEveryRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(data)
-	blocks := map[string]string{"sidecar": runFunction(t, "sidecar_release_edit"), "server": componentRegion(t, "(cd $BUILD_HOME/server &&\n    go_mod_edit_module", "error_trap 'server edit'")}
+	blocks := map[string]string{
+		"sidecar":   runFunction(t, "sidecar_release_edit"),
+		"server":    componentRegion(t, "(cd $BUILD_HOME/server &&\n    go_mod_edit_module", "error_trap 'server edit'"),
+		"sdk":       componentRegion(t, "(cd $BUILD_HOME/sdk &&\n    go_mod_edit_module", "error_trap 'sdk edit'"),
+		"sdk build": componentRegion(t, "(cd $BUILD_HOME/sdk/build &&\n    go_mod_edit_gvisor", "error_trap 'sdk build edit'"),
+		"sdk js":    componentRegion(t, "(cd $BUILD_HOME/sdk/js &&\n    go_mod_edit_gvisor", "error_trap 'sdk js edit'"),
+	}
 	for repository, block := range blocks {
 		smtpproof := strings.Index(block, "go_edit_require_subpackages "+smtpproofModule)
-		root := strings.Index(block, "go_edit_require_subpackages "+sidecarRootModule+" ")
-		if repository == "server" {
-			root = strings.Index(block, "sidecar_release_consumer_edit")
+		root := strings.Index(block, "sidecar_release_consumer_edit")
+		if repository == "sidecar" {
+			root = strings.Index(block, "go_edit_require_subpackages "+sidecarRootModule+" ")
 		}
 		if smtpproof < 0 || root < 0 || smtpproof > root {
 			t.Errorf("%s's block rewrites smtpproof at %d and the root at %d", repository, smtpproof, root)
 		}
 	}
 	// sn drops both, so it names neither in a sed, and nothing else may name smtpproof
-	if count := strings.Count(source, "go_edit_require_subpackages "+smtpproofModule); count != 2 {
+	if count := strings.Count(source, "go_edit_require_subpackages "+smtpproofModule); count != len(blocks) {
 		t.Errorf("smtpproof's rewrite appears %d times, and each new one needs this test's order check", count)
 	}
 }
@@ -569,17 +575,12 @@ func TestRunPointsEachSidecarConsumerAtTheTags(t *testing.T) {
 	if strings.Contains(sn, "sidecar_release_consumer_edit") || strings.Contains(sn, "go_mod_edit_require "+sidecarRootModule) {
 		t.Error("sn requires a sidecar tag of its own, and imports nothing of sidecar's")
 	}
-	if server := componentRegion(t, starts["server"], consumers["server"]); !strings.Contains(server, "go_mod_edit_require "+smtpproofModule) {
-		t.Error("server does not take smtpproof's tag")
-	}
-	for _, name := range []string{"sdk build", "sdk js", "sdk"} {
-		if strings.Contains(componentRegion(t, starts[name], consumers[name]), "smtpproof") {
-			t.Errorf("%s names smtpproof, and the graph of the phones, the Mac and the page must hold no prover", name)
+	// each device proves its own outside mail, the phones and the page too (owner decision 1214), and the desktop C
+	// library links ur's daemon, which does (owner decisions 1226, 1227)
+	for name, end := range consumers {
+		if block := componentRegion(t, starts[name], end); strings.Count(block, "go_mod_edit_require "+smtpproofModule+" ") != 1 {
+			t.Errorf("%s does not take smtpproof's tag once:\n%s", name, block)
 		}
-	}
-	// the desktop C library alone runs ur's daemon, and so its prover, in the app's process (owner decisions 1226, 1227)
-	if cgo := componentRegion(t, starts["sdk cgo"], consumers["sdk cgo"]); strings.Count(cgo, "go_mod_edit_require "+smtpproofModule+" ") != 1 {
-		t.Errorf("sdk cgo does not take smtpproof's tag once, which sidecar/cli requires:\n%s", cgo)
 	}
 }
 

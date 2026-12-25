@@ -444,24 +444,6 @@ func descriptorListingFindings(listing string, wantPaths []string) []string {
 	return findings
 }
 
-// §4.9: the module graph of the sdk's root, build and js holds no smtpproof, and no module of a prover. graph is go mod graph's
-// output, and proverModules the paths that only smtpproof brings.
-func proverFindings(label string, graph string, proverModules []string) []string {
-	findings := []string{}
-	seen := map[string]bool{}
-	for _, field := range strings.Fields(graph) {
-		modulePath, _, _ := strings.Cut(field, "@")
-		if seen[modulePath] {
-			continue
-		}
-		seen[modulePath] = true
-		if strings.Contains(modulePath, "smtpproof") || slices.Contains(proverModules, modulePath) {
-			findings = append(findings, fmt.Sprintf("%s: %s is in sdk's module graph", label, modulePath))
-		}
-	}
-	return findings
-}
-
 // The package paths and registered names of the module's .proto files, by §4.9's naming.
 func (self *releaseFixture) protoPaths() []string {
 	self.t.Helper()
@@ -642,58 +624,10 @@ func (self *releaseFixture) urFindings() []string {
 	return append(findings, sidecarPathFindings("ur's module", moduleList)...)
 }
 
-// What only smtpproof brings: the third-party modules its go.mod requires directly, less what the
-// root's graph holds. A module further down its graph can reach sdk by another route, as yaml.v2
-// does, and sdk holding that is not a prover in sdk. smtpproof itself is matched by name.
-func (self *releaseFixture) proverModules() []string {
-	self.t.Helper()
-	rootGraph, err := self.goCommand(filepath.Join(self.buildHome, "sidecar", "v2026"), nil, "mod", "graph")
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	editJson, err := self.goCommand(filepath.Join(self.buildHome, "sidecar", "smtpproof", "v2026"), nil, "mod", "edit", "-json")
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	provers, err := proverPaths(editJson, rootGraph)
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	return provers
-}
-
-// The third-party modules a go.mod requires directly, from go mod edit -json, less those the root's
-// go mod graph output holds.
-func proverPaths(editJson string, rootGraph string) ([]string, error) {
-	root := map[string]bool{}
-	for _, field := range strings.Fields(rootGraph) {
-		modulePath, _, _ := strings.Cut(field, "@")
-		root[modulePath] = true
-	}
-	var goMod struct {
-		Require []struct {
-			Path     string
-			Indirect bool
-		}
-	}
-	if err := json.Unmarshal([]byte(editJson), &goMod); err != nil {
-		return nil, err
-	}
-	provers := []string{}
-	for _, require := range goMod.Require {
-		if !require.Indirect && !root[require.Path] && !strings.HasPrefix(require.Path, "github.com/urnetwork/") {
-			provers = append(provers, require.Path)
-		}
-	}
-	slices.Sort(provers)
-	return provers, nil
-}
-
 // Each of sdk's four modules at its tag.
 func (self *releaseFixture) sdkFindings() []string {
 	self.t.Helper()
 	findings := []string{}
-	provers := self.proverModules()
 	for _, module := range []string{"v2026", "build", "cgo", "js"} {
 		directory := filepath.Join(self.buildHome, "sdk", module)
 		graph, err := self.goCommand(directory, nil, "mod", "graph")
@@ -701,20 +635,18 @@ func (self *releaseFixture) sdkFindings() []string {
 			findings = append(findings, fmt.Sprintf("go mod graph in sdk's %s: %v", module, err))
 			continue
 		}
-		if !strings.Contains(graph, fixtureSidecarRoot+"@v"+fixtureExternalVersion) {
-			findings = append(findings, fmt.Sprintf("sdk's %s does not require the root's tag", module))
-		}
-		// the desktop C library alone links ur's daemon, whose module requires the prover (owner decisions 1226, 1227)
-		if module == "cgo" {
-			if !strings.Contains(graph, fixtureSmtpproof+"@v"+fixtureExternalVersion) {
-				findings = append(findings, "sdk's cgo does not require smtpproof's tag, which sidecar/cli needs")
+		// every device proves its own outside mail (owner decision 1214), so all four hold the prover beside the root
+		for _, sidecarModule := range []string{fixtureSidecarRoot, fixtureSmtpproof} {
+			if !strings.Contains(graph, sidecarModule+"@v"+fixtureExternalVersion) {
+				findings = append(findings, fmt.Sprintf("sdk's %s does not require %s's tag", module, sidecarModule))
 			}
+		}
+		// the desktop C library alone links ur's daemon (owner decisions 1226, 1227)
+		if module == "cgo" {
 			if _, err := self.goCommand(directory, nil, "build", "-o", os.DevNull, "."); err != nil {
 				findings = append(findings, fmt.Sprintf("sdk's cgo does not build over sidecar/cli at the tags: %v", err))
 			}
-			continue
 		}
-		findings = append(findings, proverFindings("sdk's "+module, graph, provers)...)
 	}
 	return findings
 }
@@ -851,11 +783,6 @@ func TestSidecarReleaseFixture(t *testing.T) {
 	if !slices.Contains(fixture.linuxCommands, fixtureCli+"/ur-unlock") {
 		t.Errorf("the commands beside ur are %q, which leaves ur-unlock out", fixture.linuxCommands)
 	}
-	// the sdk check reads a list, so an empty one would pass it, as would a prover the root's graph
-	// already holds
-	if provers := fixture.proverModules(); !slices.Contains(provers, "github.com/consensys/gnark") {
-		t.Errorf("the prover modules are %q, which leaves gnark out", provers)
-	}
 }
 
 // Small repositories of the real names, so a planted run takes seconds and the same path through
@@ -948,19 +875,18 @@ func main() {
 }
 `
 	fixture.write("sidecar", sidecarFiles)
-	sdkRequires := "require (\n\tgithub.com/urnetwork/connect v0.0.0\n\tgithub.com/urnetwork/glog v0.0.0\n\tgithub.com/urnetwork/goidenticons v0.0.0\n\tgithub.com/urnetwork/sidecar v0.0.0\n)\n"
+	sdkRequires := "require (\n\tgithub.com/urnetwork/connect v0.0.0\n\tgithub.com/urnetwork/glog v0.0.0\n\tgithub.com/urnetwork/goidenticons v0.0.0\n\tgithub.com/urnetwork/sidecar v0.0.0\n\tgithub.com/urnetwork/sidecar/smtpproof v0.0.0\n)\n"
 	sdkReplaces := func(climb string) string {
-		return fmt.Sprintf("\nreplace github.com/urnetwork/connect => %[1]sconnect\n\nreplace github.com/urnetwork/glog => %[1]sglog\n\nreplace github.com/urnetwork/goidenticons => %[1]sgoidenticons\n\nreplace github.com/urnetwork/sidecar => %[1]ssidecar\n", climb) +
+		return fmt.Sprintf("\nreplace github.com/urnetwork/connect => %[1]sconnect\n\nreplace github.com/urnetwork/glog => %[1]sglog\n\nreplace github.com/urnetwork/goidenticons => %[1]sgoidenticons\n\nreplace github.com/urnetwork/sidecar => %[1]ssidecar\n\nreplace github.com/urnetwork/sidecar/smtpproof => %[1]ssidecar/smtpproof\n", climb) +
 			forkReplace(climb+"sidecar/")
 	}
-	sdkImports := "package sdk\n\nimport (\n\t_ \"github.com/urnetwork/connect\"\n\t_ \"github.com/urnetwork/glog\"\n\t_ \"github.com/urnetwork/goidenticons\"\n\t_ \"github.com/urnetwork/sidecar\"\n)\n\nconst Version string = \"\"\n"
+	sdkImports := "package sdk\n\nimport (\n\t_ \"github.com/urnetwork/connect\"\n\t_ \"github.com/urnetwork/glog\"\n\t_ \"github.com/urnetwork/goidenticons\"\n\t_ \"github.com/urnetwork/sidecar\"\n\t_ \"github.com/urnetwork/sidecar/smtpproof\"\n)\n\nconst Version string = \"\"\n"
 	sdkNested := func(name string) string {
 		return "module github.com/urnetwork/sdk/" + name + "\n\ngo 1.27.3\n\nrequire github.com/urnetwork/sdk v0.0.0\n\n" + sdkRequires + "\nreplace github.com/urnetwork/sdk => ..\n" + sdkReplaces("../../")
 	}
-	// cgo links sidecar's cli beside its checkout, an untagged module that its require and replace reach in place, and
-	// so the tag of the prover that cli requires (owner decisions 1226, 1227).
-	cgoCli := "\nrequire (\n\tgithub.com/urnetwork/sidecar/cli v0.0.0\n\tgithub.com/urnetwork/sidecar/smtpproof v0.0.0 // indirect\n)\n" +
-		"\nreplace github.com/urnetwork/sidecar/cli => ../../sidecar/cli\n\nreplace github.com/urnetwork/sidecar/smtpproof => ../../sidecar/smtpproof\n"
+	// cgo links sidecar's cli beside its checkout, an untagged module that its require and replace reach in place (owner
+	// decisions 1226, 1227).
+	cgoCli := "\nrequire github.com/urnetwork/sidecar/cli v0.0.0\n\nreplace github.com/urnetwork/sidecar/cli => ../../sidecar/cli\n"
 	// cgo's tests import a package of cgo's own, as the real cgo's import abitest (QD-844), and js's main
 	// one of js's own, as the real sidecarwasm imports sidecarworker. Neither module is tagged, so both
 	// paths stay unversioned through the root's rewrite, or cgo's tidy stops the release after sdk's tag
@@ -975,7 +901,7 @@ func main() {
 		"cgo/abitest/doc.go":  "package abitest\n",
 		"cgo/main_test.go":    "package main\n\nimport _ \"" + fixtureSdkCgoAbitest + "\"\n",
 		"js/go.mod":           sdkNested("js"),
-		"js/main.go":          "package main\n\nimport (\n\t_ \"github.com/urnetwork/sdk\"\n\t_ \"github.com/urnetwork/sdk/js/worker\"\n)\n\nfunc main() {}\n",
+		"js/main.go":          "package main\n\nimport (\n\t_ \"github.com/urnetwork/sdk\"\n\t_ \"github.com/urnetwork/sdk/js/worker\"\n\t_ \"github.com/urnetwork/sidecar/smtpproof\"\n)\n\nfunc main() {}\n",
 		"js/worker/worker.go": "package worker\n",
 	})
 	return fixture
@@ -1246,46 +1172,5 @@ func main() {
 	}
 	if findings := descriptorListingFindings("", []string{"protocol/absent.proto"}); len(findings) != 1 {
 		t.Fatalf("a descriptor that never registered gave %q", findings)
-	}
-}
-
-// A prover is what smtpproof requires itself. What it requires indirectly, and what the root's graph
-// already holds, can reach sdk by another route, so neither is one.
-func TestFixtureProversAreSmtpproofsOwnDirectRequires(t *testing.T) {
-	editJson := `{"Module": {"Path": "` + fixtureSmtpproof + `"}, "Require": [
-		{"Path": "github.com/consensys/gnark", "Version": "v0.15.0"},
-		{"Path": "github.com/consensys/gnark-crypto", "Version": "v0.20.1"},
-		{"Path": "` + fixtureSidecarRoot + `", "Version": "v` + fixtureExternalVersion + `"},
-		{"Path": "golang.org/x/crypto", "Version": "v0.58.0"},
-		{"Path": "gopkg.in/yaml.v2", "Version": "v2.4.0", "Indirect": true}]}`
-	rootGraph := fixtureSidecarRoot + " " + fixtureConnectRoot + "@v" + fixtureExternalVersion + "\n" +
-		fixtureConnectRoot + "@v" + fixtureExternalVersion + " golang.org/x/crypto@v0.58.0\n"
-	provers, err := proverPaths(editJson, rootGraph)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"github.com/consensys/gnark", "github.com/consensys/gnark-crypto"}; !slices.Equal(provers, want) {
-		t.Fatalf("provers = %q, want %q", provers, want)
-	}
-	if _, err := proverPaths("not json", rootGraph); err == nil {
-		t.Fatal("an unreadable go.mod gave provers")
-	}
-}
-
-// smtpproof by any path, and a module only it brings, read off go mod graph's format.
-func TestFixtureFailsWhenSdkGraphHoldsAProver(t *testing.T) {
-	sdkLine := fixtureSdkRoot + "@v" + fixtureExternalVersion
-	clean := sdkLine + " " + fixtureSidecarRoot + "@v" + fixtureExternalVersion + "\n"
-	provers := []string{"github.com/consensys/gnark"}
-	if findings := proverFindings("planted", clean, provers); len(findings) != 0 {
-		t.Fatalf("a clean graph has findings: %q", findings)
-	}
-	for _, planted := range []string{
-		sdkLine + " " + fixtureSmtpproof + "@v" + fixtureExternalVersion + "\n",
-		sdkLine + " github.com/consensys/gnark@v0.15.0\n",
-	} {
-		if findings := proverFindings("planted", clean+planted, provers); len(findings) != 1 {
-			t.Errorf("%q gave %q", planted, findings)
-		}
 	}
 }
