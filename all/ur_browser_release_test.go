@@ -42,7 +42,7 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 		{"service":"dns","host":"dns.example.test","tcp":443},
 		{"service":"platform","host":"platform.example.test","tcp":443}
 	]}`)
-	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n")
+	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_page_wasm:\n\ttest ! -e wasm/sidecar_page.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm\\nbuild\\t-tags=sidecar_page\\n' > wasm/sidecar_page.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
 	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
