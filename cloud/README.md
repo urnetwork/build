@@ -60,7 +60,9 @@ The steps, for release `<version>`:
 
 1. Run `all/run.sh` as usual, setting `UR_CLOUD_IMAGES` to an empty directory. It tags the sidecar release commit, builds and uploads ur's artifacts, and stops at the cloud step until that directory holds the manifest.
 2. On the Linux builder, from that tagged commit and the uploaded `ur_<version>_amd64.deb`:
-   1. Build the enclave images twice each:
+   1. Prepare the enclave images' inputs, once for each distribution, and build the images twice each:
+      - `docker build -t ur-enclave-builder:local enclave/builder`, the builder, which stays on this machine;
+      - `enclave/inputs.sh <sidecar> <kernel> <cache> <inputs> debian`, and then `ubuntu`. `<kernel>` is a folder with the newest `linux-source-6.12` and `linux-config-6.12` packages of trixie-security, or the `linux-image-ur-enclave.deb` of the first run;
       - `build/enclave/build.sh` with final arguments `debian cloud:gcp` for GCP's Debian 13 image
       - the same script with final arguments `ubuntu cloud:aws` for AWS's image.
    2. Build the indexer images, `indexer/build.sh <in> <out> <version> gcp`, and then `aws`.
@@ -91,5 +93,5 @@ Three tests hold this pipeline to the sidecar commit beside build. Each reads th
 
 ## Not built yet
 
-- **Enclave pipeline inputs (ENC-M14-17, track enc-m14-08).** Preparing the enclave images' inputs is not built: the enclave-tagged `ur`, the Rust toolchain, the kernel package and the package locks. Neither is the enclave measurement manifest `enclave-measurements.json`, with GCP's image-dependent registers and the payload root hash. That work belongs to enc-m14-08.
+- **The enclave measurement manifest (ENC-M14-17, track enc-m14-08).** `enclave-measurements.json` with GCP's image-dependent registers and the payload root hash isn't built. That work belongs to enc-m14-08.
 - **The AWS price table.** The table each release publishes for the wizard's estimate (QD-1541) is cloud-aws's and not part of this pipeline yet.
