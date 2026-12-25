@@ -1,6 +1,6 @@
 # ur's winget installer manifest (sidecar DESIGN.md §4.10, §4.18), rendered by
 # build/all/ur-channels.zsh from a promoted release's signed SHA256SUMS: the signed zip, portable, with
-# git-remote-ur under its own alias so that git finds it on PATH.
+# git-remote-ur and git-credential-ur under aliases of their own so that git finds them on PATH.
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 
 PackageIdentifier: URnetwork.ur
@@ -12,6 +12,8 @@ NestedInstallerFiles:
     PortableCommandAlias: ur
   - RelativeFilePath: git-remote-ur.exe
     PortableCommandAlias: git-remote-ur
+  - RelativeFilePath: git-credential-ur.exe
+    PortableCommandAlias: git-credential-ur
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/urnetwork/build/releases/download/v@VERSION@/ur-@VERSION@-windows-amd64.zip

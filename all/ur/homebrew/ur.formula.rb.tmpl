@@ -22,6 +22,7 @@ class Ur < Formula
   def install
     bin.install "ur"
     bin.install_symlink "ur" => "git-remote-ur"
+    bin.install_symlink "ur" => "git-credential-ur"
   end
 
   test do

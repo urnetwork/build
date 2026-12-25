@@ -312,7 +312,7 @@ func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
 	}
 }
 
-// Each Linux .tar.gz holds ur, git-remote-ur as a link to it, LICENSE and NOTICE, stamped with the
+// Each Linux .tar.gz holds ur, git-remote-ur and git-credential-ur as links to it, LICENSE and NOTICE, stamped with the
 // sidecar commit's time and not the caller's SOURCE_DATE_EPOCH.
 func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
 	home := newUrBuildHome(t)
@@ -342,8 +342,8 @@ func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
 		if header.ModTime.Unix() != 1762646400 {
 			t.Errorf("%s is stamped %v, not the sidecar commit's time", header.Name, header.ModTime)
 		}
-		if header.Name == "git-remote-ur" && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
-			t.Errorf("git-remote-ur is %c to %q, not a link to ur", header.Typeflag, header.Linkname)
+		if strings.HasPrefix(header.Name, "git-") && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
+			t.Errorf("%s is %c to %q, not a link to ur", header.Name, header.Typeflag, header.Linkname)
 		}
 		if header.Name == "ur" || header.Name == "ur-engine" {
 			content, err := io.ReadAll(reader)
@@ -355,7 +355,7 @@ func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"LICENSE", "NOTICE", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
+	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
 		t.Errorf("the archive holds %v, want %v", names, want)
 	}
 }
