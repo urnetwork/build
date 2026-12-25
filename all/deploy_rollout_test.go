@@ -368,8 +368,11 @@ slo_burn_check() {
 }
 SLO_BURN_CHECK=${SLO_BURN_CHECK-slo_burn_check}
 
-# Q-OPS-5's stop rule on connect's blocks: clean unless DNS_CHECK_CODE says otherwise, or DNS_CHECK_AT names the
-# call that fails
+# with signers in services.yml a release says whether it holds the zone; most of these don't
+DNSEDGE_ROLLOUT=${DNSEDGE_ROLLOUT-0}
+
+# Q-OPS-5's stop rule on connect's blocks: clean unless DNS_CHECK_CODE says otherwise, DNS_CHECK_AT names the call from
+# which on it fails, or DNS_CHECK_LOST the one call that does
 dns_rollout_receipt() {
     printf 'connect serving %s tcp+udp dns-canary clear\n' "${DNS_REPORTED_VERSION:-$WARP_VERSION}"
 }
@@ -384,7 +387,10 @@ dns_rollout_check() {
     (( check_index += 1 ))
     printf '%d\n' "$check_index" > "$sample_count_file.dns"
     record_event dns-check "$@"
-    if [[ -n "${DNS_CHECK_AT:-}" && "$check_index" = "$DNS_CHECK_AT" ]]; then
+    if [[ -n "${DNS_CHECK_AT:-}" ]] && (( check_index >= DNS_CHECK_AT )); then
+        return 1
+    fi
+    if [[ -n "${DNS_CHECK_LOST:-}" && "$check_index" = "$DNS_CHECK_LOST" ]]; then
         return 1
     fi
     dns_rollout_receipt
@@ -1497,7 +1503,7 @@ func TestRolloutDeploysEachSignerInOnePassAndHoldsTheNsEdgesOnTheStopRule(t *tes
 	held := []string{"SINGLE_SERVICE=dnssigner-edge-b", "SINGLE_PERCENT=100", "DNSEDGE_ROLLOUT=1", "DNS_NS_SIGNERS=dnssigner-edge-a dnssigner-edge-b"}
 	for _, stopped := range [][]string{{"DNS_ROLLOUT_CHECK="}, {"DNS_ROLLOUT_CHECK=false"}, {"DNS_ROLLOUT_CHECK=true"}, {"DNS_ROLLOUT_CHECK=dns_legacy_status_receipt"}, {"DNS_ROLLOUT_CHECK=dns_rollout_receipt", "DNS_REPORTED_VERSION=old"}} {
 		result := runRollout(t, append(slices.Clone(held), stopped...)...)
-		if result.exitCode != 65 || len(result.events) != 0 {
+		if result.exitCode != 65 || slices.Contains(result.events, deployEvent("dnssigner-edge-b", 100, false)) {
 			t.Errorf("an NS edge's signer with %q: exit = %d, events = %q, want 65 and nothing deployed", stopped, result.exitCode, result.events)
 		}
 	}
@@ -1651,12 +1657,8 @@ func TestRolloutDeploysTheSignersLastAndTheNsEdgesAfterTheStopRule(t *testing.T)
 		if len(fields) > 3 && fields[0] == "warpctl" && fields[1] == "deploy" && strings.HasPrefix(fields[3], "dnssigner-") {
 			signers = append(signers, fields[3])
 			ns := fields[3] == "dnssigner-edge-c" || fields[3] == "dnssigner-edge-a"
-			// the promotion starts with the validator-idle gate's two reads
-			promotionAt := index
-			if 2 <= index && result.events[index-2] == gateRpcEvent && result.events[index-1] == gateGrafanaEvent {
-				promotionAt = index - 2
-			}
-			if ns != (lastWaveCheck == promotionAt-1) {
+			// the last thing before the promotion, after the validator-idle gate, which can wait long
+			if ns != (lastWaveCheck == index-1) {
 				t.Errorf("%s deploys at %d, the stop rule last read at %d", fields[3], index, lastWaveCheck)
 			}
 		}
@@ -1754,6 +1756,9 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 		{environment: []string{"DNS_NS_SIGNERS=dnssigner-edge-z"}, code: 64},
 		{environment: []string{"DNS_NS_SIGNERS=dnssigner-edge-a dnssigner-edge-a"}, code: 64},
 		{environment: []string{"DNSEDGE_ROLLOUT=1"}, code: 65},
+		// nobody says whether the release holds the zone
+		{environment: []string{"DNSEDGE_ROLLOUT="}, code: 65},
+		{environment: []string{"DNSEDGE_ROLLOUT=yes", "DNS_NS_SIGNERS=dnssigner-edge-a"}, code: 65},
 	} {
 		result := runRollout(t, c.environment...)
 		if result.exitCode != c.code {
@@ -1765,9 +1770,11 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 			}
 		}
 	}
-	// with no signer in services.yml the zone may be held with no DNS_NS_SIGNERS
-	if result := runRollout(t, "DNSEDGE_ROLLOUT=1", "CONFIG_SERVICES=api connect"); result.exitCode != 0 {
-		t.Errorf("no signers: exit = %d; output=%s", result.exitCode, result.output)
+	// with no signer in services.yml the zone may be held with no DNS_NS_SIGNERS, and nobody has to say
+	for _, zone := range []string{"DNSEDGE_ROLLOUT=1", "DNSEDGE_ROLLOUT="} {
+		if result := runRollout(t, zone, "CONFIG_SERVICES=api connect"); result.exitCode != 0 {
+			t.Errorf("no signers, %s: exit = %d; output=%s", zone, result.exitCode, result.output)
+		}
 	}
 }
 

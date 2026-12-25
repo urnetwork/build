@@ -551,7 +551,8 @@ func TestConnectWavesSkipBlocksOnTheReleaseOrANewerBuild(t *testing.T) {
 
 // While the release holds the zone, Q-OPS-5's stop rule is read right before each block restarts (owner decision 810):
 // the canary alone before the first, and the release's blocks serving clean before each later one. The signers follow
-// connect, whose blocks an NS edge's reads. A hold restarts neither the block nor the ones after it.
+// connect, whose blocks an NS edge's reads, and only once all of them are on the release. One lost reading is read again;
+// a hold restarts neither the block nor the ones after it, and Slack says which stay and what finishes them.
 func TestConnectWavesReadTheStopRuleWhileTheZoneIsHeld(t *testing.T) {
 	const (
 		canary = "check-burn\t--service=connect"
@@ -578,21 +579,59 @@ func TestConnectWavesReadTheStopRuleWhileTheZoneIsHeld(t *testing.T) {
 	}{
 		{name: "clean", want: all},
 		{name: "a hold before the third block", environment: []string{"DNS_CHECK_AT=2"}, code: 65,
-			want: []string{canary, block("beta"), clean, block("g1"), clean}, says: "connect stops before g2"},
+			want: []string{canary, block("beta"), clean, block("g1"), clean, clean, clean}, says: "main connect holds g2, g3, g4 on their current build: the DNS stop rule does not read clean"},
+		{name: "a lost reading", environment: []string{"DNS_CHECK_LOST=2"},
+			want: slices.Insert(slices.Clone(all), 5, clean)},
 		{name: "a release that is resumed", environment: []string{"FAKE_CONNECT_ON_RELEASE=beta"},
 			want: append([]string{}, all[2:]...)},
 		{name: "a hold before an NS edge's signer", environment: []string{"DNS_CHECK_AT=5"}, code: 65,
-			want: all[:len(all)-1]},
+			want: append(slices.Clone(all[:len(all)-1]), clean, clean), says: "warning: main dnssigner-edge-b stays on its current build"},
+		{name: "a busy database that holds every block", environment: []string{"FAKE_HEALTH=fail"},
+			want: []string{}, says: "main dns signers stay on their current build, since connect beta, g1, g2, g3, g4 is not on"},
+		{name: "a block on a newer build", environment: []string{"FAKE_CONNECT_NEWER=g3"},
+			want: all[:len(all)-3], says: "main dns signers stay on their current build, since connect g3 is not on"},
 		{name: "the script that finishes connect", environment: []string{"FINISH_CONNECT=1", "FAKE_CONNECT_ON_RELEASE=beta g1 g2"},
 			want: append([]string{}, all[6:]...)},
 	} {
 		result := runRollout(t, append([]string{"FAKE_WARP_VERSION=" + connectWavesVersion, "DNSEDGE_ROLLOUT=1", "DNS_NS_SIGNERS=dnssigner-edge-b"}, test.environment...)...)
-		if result.exitCode != test.code || !strings.Contains(result.output, test.says) {
-			t.Errorf("%s: exit = %d, want %d with %q; output=%s", test.name, result.exitCode, test.code, test.says, result.output)
+		said := strings.Join(result.events, "\n")
+		if result.exitCode != test.code || !strings.Contains(said, test.says) {
+			t.Errorf("%s: exit = %d, want %d with %q; events:\n%s\noutput=%s", test.name, result.exitCode, test.code, test.says, said, result.output)
 		}
 		if got := steps(result); !slices.Equal(got, test.want) {
 			t.Errorf("%s:\ngot:\n%s\nwant:\n%s", test.name, strings.Join(got, "\n"), strings.Join(test.want, "\n"))
 		}
+		for _, event := range result.events {
+			if strings.Contains(event, "/all/finish-connect-rollout.zsh "+connectWavesVersion) && !strings.Contains(event, "with DNSEDGE_ROLLOUT=1 and this release's DNS_NS_SIGNERS, DNS_ROLLOUT_CHECK and SLO_BURN_CHECK set") {
+				t.Errorf("%s: the command that finishes a held release comes without its settings: %s", test.name, event)
+			}
+		}
+	}
+
+	// the rule before a signer is read once the last connect block, and then the signer before it, has restarted
+	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "DNSEDGE_ROLLOUT=1", "DNS_NS_SIGNERS=dnssigner-edge-a dnssigner-edge-b")
+	restarted, slept := -1, 0
+	for index, event := range result.events {
+		if seconds, ok := strings.CutPrefix(event, "sleep\t"); ok {
+			n, _ := strconv.Atoi(seconds)
+			slept += n
+		}
+		signer := slices.Contains(signers, event)
+		if signer && (result.events[index-1] != clean || slept < 600) {
+			t.Errorf("%s deploys %d s after the restart before it, right after %q", event, slept, result.events[index-1])
+		}
+		if signer || strings.HasPrefix(event, "warpctl\tdeploy\tmain\tconnect\t") {
+			restarted, slept = index, 0
+		}
+	}
+	if result.exitCode != 0 || restarted < 0 || result.events[restarted] != signers[1] {
+		t.Errorf("two NS edges: exit = %d; output=%s", result.exitCode, result.output)
+	}
+
+	// by hand, nobody forgets the hold
+	forgotten := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FINISH_CONNECT=1", "FAKE_CONNECT_ON_RELEASE=beta", "DNSEDGE_ROLLOUT=")
+	if forgotten.exitCode != 65 || !strings.Contains(forgotten.output, "set DNSEDGE_ROLLOUT=1") || len(steps(forgotten)) != 0 {
+		t.Errorf("DNSEDGE_ROLLOUT unset: exit = %d, steps %q; output=%s", forgotten.exitCode, steps(forgotten), forgotten.output)
 	}
 	for _, event := range runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion).events {
 		if event == canary || event == clean {

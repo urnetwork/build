@@ -12,9 +12,11 @@
 # may be stopped between blocks and run again: blocks already on the release,
 # or on a newer one, are left alone.
 #
-# For a release that holds the DNS zone, give it the release's DNSEDGE_ROLLOUT,
-# DNS_NS_SIGNERS, DNS_ROLLOUT_CHECK and SLO_BURN_CHECK: the stop rule is read
-# before each block, and the DNS signers, which wait for connect, follow it.
+# For a release that holds the DNS zone, give it DNSEDGE_ROLLOUT=1 and the
+# release's DNS_NS_SIGNERS, DNS_ROLLOUT_CHECK and SLO_BURN_CHECK: the stop rule is
+# read before each block, and the DNS signers follow once every block is on the
+# release. Where services.yml runs DNS signers it refuses to start until
+# DNSEDGE_ROLLOUT is 1 or 0.
 
 if (( $# != 1 )) || [[ ! "$1" =~ '^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$' ]]; then
     print -u2 -r -- "usage: finish-connect-rollout.zsh <version, as warpctl ls versions main connect prints it>"
@@ -35,11 +37,9 @@ if (( ! $+functions[builder_message] )); then
 fi
 
 source "$BUILD_HOME/all/deploy-rollout.zsh" || exit $?
-if ! dns_rollout_holds; then
-    warp_rollout_connect now
-    exit $?
-fi
 dns_signer_order="$(dns_signer_services)" || exit $?
 warp_rollout_connect now || exit $?
-warp_rollout_dns_signers ${(f)dns_signer_order}
+if dns_rollout_holds; then
+    warp_rollout_dns_signers_after_connect ${(f)dns_signer_order}
+fi
 exit $?

@@ -312,6 +312,20 @@ the builder with no build running:
 It rolls the held blocks one per wave through the same checks. Do not name
 several connect blocks in one `warpctl deploy`: that restarts them all at once.
 
+Once connect serves the DNS zone, a release and that command need these settings:
+
+| Setting | Value |
+|---|---|
+| `DNSEDGE_ROLLOUT` | `1`, or `0` while connect doesn't serve the zone. Without either, a release stops in its first check as soon as services.yml runs a `dnssigner-<host>` |
+| `DNS_NS_SIGNERS` | the signers of the hosts that the zone's NS records name, in the order to deploy them |
+| `SLO_BURN_CHECK` | the monitor's `check-burn` |
+| `DNS_ROLLOUT_CHECK` | the same with a `--status-url` for **every** connect block, the first one to restart above all: a block that is missing there is never read |
+
+The DNS stop rule is then read before each connect block restarts and before the
+signer of each NS host: up to three times, a minute apart. If it doesn't read
+clean, the release ends there and the command above finishes it. The signers go
+last, and only once every connect block is on the release.
+
 The extension consumes the exact localizations version published by the same
 release. It has no npm SDK dependency: it builds against this run's `sdk/js`
 checkout. Before editing its lockfile, `run.sh` uses a new empty npm cache on

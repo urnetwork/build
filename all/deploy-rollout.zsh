@@ -341,7 +341,12 @@ dns_rollout_stop_check() {
         printf '%s waits: no DNS_ROLLOUT_CHECK reads the canary signature and NS serials\n' "$service" >&2
         return 1
     fi
-    local evidence line
+    dns_rollout_tries dns_rollout_clean "$service"
+}
+
+# One reading of the stop rule.
+dns_rollout_clean() {
+    local service="$1" evidence line
     evidence="$(${(z)DNS_ROLLOUT_CHECK} --service=connect --expected-version="$WARP_VERSION")" || return 1
     printf '%s\n' "$evidence"
     for line in "${(@f)evidence}"; do
@@ -349,6 +354,42 @@ dns_rollout_stop_check() {
     done
     printf '%s waits: no ready connect block at %s and clear canary\n' "$service" "$WARP_VERSION" >&2
     return 1
+}
+
+# The first reading, while no block is on the release: connect's whole check.
+dns_rollout_canary_check() {
+    if [[ -z "${SLO_BURN_CHECK:-}" ]]; then
+        warp_rollout_gate connect
+        return $?
+    fi
+    dns_rollout_tries warp_rollout_gate connect
+}
+
+# Read "$@" until it succeeds. One reading asks dozens of questions over UDP, and
+# one lost packet must not end a release.
+DNS_ROLLOUT_TRIES=3
+DNS_ROLLOUT_RETRY_SECONDS=60
+dns_rollout_tries() {
+    local -i try
+    for (( try = 1; ; try++ )); do
+        "$@" && return 0
+        (( try < DNS_ROLLOUT_TRIES )) || return 1
+        print -r -- "the DNS stop rule does not read clean (${try} of ${DNS_ROLLOUT_TRIES}); again in ${DNS_ROLLOUT_RETRY_SECONDS} s"
+        sleep "$DNS_ROLLOUT_RETRY_SECONDS" || return 1
+    done
+}
+
+# A deploy returns before its block restarts, so the stop rule read right after
+# it reads the process of before. Wait until the last connect block or signer
+# has run as long as connect's own waves leave between two blocks.
+DNS_ROLLOUT_LAST=0
+dns_rollout_settle() {
+    local -i wait
+    (( DNS_ROLLOUT_LAST > 0 )) || return 0
+    (( wait = DNS_ROLLOUT_LAST + CONNECT_WAVE_MIN_SECONDS - $(validator_idle_now) )) || true
+    (( wait > 0 )) || return 0
+    print -r -- "$1 waits ${wait} s, until the stop rule reads what was deployed last"
+    sleep "$wait"
 }
 
 # Whether this release holds connect's waves and the NS edges' signers on the
@@ -373,7 +414,9 @@ dns_ns_signer() {
 # signers, in its order. A name DNS_NS_SIGNERS gives that services.yml does not
 # run, or gives twice, fails closed (64), and so does a release holding the zone
 # with signers and no DNS_NS_SIGNERS (65), since an NS edge's signer would deploy
-# unheld.
+# unheld. With signers DNSEDGE_ROLLOUT has to be 0 or 1 (65): a release that is
+# run again, or a rollout finished by hand, would otherwise forget the hold. The
+# early preflight reads this list too, before anything is built.
 dns_signer_services() {
     local listed service
     local -a signers ns_signers ordered seen
@@ -393,6 +436,10 @@ dns_signer_services() {
         fi
         seen+=("$service")
     done
+    if (( ${#signers} )) && [[ "${DNSEDGE_ROLLOUT:-}" != [01] ]]; then
+        printf 'the dns signers wait: set DNSEDGE_ROLLOUT=1 if connect serves the zone (sidecar.yml turns dnsedge on), so that the DNS stop rule is read, or DNSEDGE_ROLLOUT=0 if it does not yet\n' >&2
+        return 65
+    fi
     if dns_rollout_holds && (( ${#signers} && ! ${#ns_signers} )); then
         printf 'the dns signers wait: DNS_NS_SIGNERS names no NS edge signer while DNSEDGE_ROLLOUT=1\n' >&2
         return 65
@@ -410,6 +457,24 @@ warp_rollout_dns_signers() {
     for service in "$@"; do
         warp_rollout_deploy "$service" 100 || return $?
     done
+}
+
+# The signers of a held zone, after connect's own waves. They go only once every
+# connect block is on the release: a block and its host's signer are of one
+# build, and connect may have held blocks back or left one on a newer build.
+warp_rollout_dns_signers_after_connect() {
+    local block
+    local -a behind
+    (( $# )) || return 0
+    connect_wave_list || return $?
+    for block in "${connect_wave_blocks[@]}"; do
+        [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || behind+=("$block")
+    done
+    if (( ${#behind} )); then
+        builder_message "warning: ${BUILD_ENV} dns signers stay on their current build, since connect ${(j:, :)behind} is not on ${WARP_VERSION}. They follow connect: in the next release, or with finish-connect-rollout.zsh"
+        return 0
+    fi
+    warp_rollout_dns_signers "$@"
 }
 
 # The sidecar's services, whose SLO burn gates every rollout wave they are in
@@ -446,6 +511,7 @@ warp_rollout_deploy() {
     local -a deploy_args
     local success_suffix=""
     local gated=yes
+    local stop_rule=""
     local code output
 
     deploy_args=(
@@ -465,10 +531,10 @@ warp_rollout_deploy() {
         lb|proxy|gossip)
             ;;
         smtpedge|dnssigner-?*)
-            # a preflight checks the class alone; an NS edge's signer reads the
-            # stop rule at deploy time while the release holds the zone
-            if [[ "$service" == dnssigner-?* && "${3:-}" != preflight ]] && dns_rollout_holds && dns_ns_signer "$service" && ! dns_rollout_stop_check "$service"; then
-                return 65
+            # an NS edge's signer reads the stop rule right before its deploy while
+            # the release holds the zone; a preflight checks the class alone
+            if [[ "$service" == dnssigner-?* ]] && dns_rollout_holds && dns_ns_signer "$service"; then
+                stop_rule=yes
             fi
             deploy_args+=(--initialize-unset)
             success_suffix=" (initialize unset)"
@@ -496,7 +562,15 @@ warp_rollout_deploy() {
         deploy_args+=(--preflight)
         if [[ "${4:-}" = future ]]; then deploy_args+=(--allow-missing-image); fi
     elif [[ "$gated" = yes ]]; then
+        if [[ -n "$stop_rule" ]]; then
+            dns_rollout_settle "$service" || return $?
+        fi
         warp_rollout_gates "$service" "$percent" || return $?
+        # after the gates, which can wait for hours
+        if [[ -n "$stop_rule" ]] && ! dns_rollout_stop_check "$service"; then
+            builder_message "warning: ${BUILD_ENV} ${service} stays on its current build: the DNS stop rule does not read clean (the build log says why). Nothing is rolled back. $(connect_wave_finish_text)"
+            return 65
+        fi
     fi
 
     if [[ "$service" = config-updater && "${3:-}" != preflight ]]; then
@@ -514,6 +588,9 @@ warp_rollout_deploy() {
     fi
 
     if [[ "${3:-}" = preflight ]]; then return 0; fi
+    case "$service" in
+        connect|dnssigner-?*) DNS_ROLLOUT_LAST=$(validator_idle_now) ;;
+    esac
 
     builder_message "${BUILD_ENV}[${percent}%] ${service} \`${EXTERNAL_WARP_VERSION}\` deployed${success_suffix}"
 }
@@ -1084,7 +1161,17 @@ connect_wave_forget() {
 # takes the held ones itself, one per wave, where one warpctl deploy naming
 # them would restart them all at once.
 connect_wave_hold() {
-    builder_message "warning: ${BUILD_ENV} connect holds ${(j:, :)@} on their current build: ${connect_wave_held}. Nothing is rolled back. The next release's rollout promotes them, or by hand on the builder, one block per wave with the same checks: zsh -l ${(q)BUILD_HOME}/all/finish-connect-rollout.zsh ${WARP_VERSION}"
+    builder_message "warning: ${BUILD_ENV} connect holds ${(j:, :)@} on their current build: ${connect_wave_held}. Nothing is rolled back. $(connect_wave_finish_text)"
+}
+
+# What finishes the rollout. While the release holds the zone it needs the
+# release's own settings, which are named here without their values.
+connect_wave_finish_text() {
+    local settings=""
+    if dns_rollout_holds; then
+        settings=", and with DNSEDGE_ROLLOUT=1 and this release's DNS_NS_SIGNERS, DNS_ROLLOUT_CHECK and SLO_BURN_CHECK set"
+    fi
+    print -r -- "The next release's rollout goes on with it, or by hand on the builder, one block per wave with the same checks${settings}: zsh -l ${(q)BUILD_HOME}/all/finish-connect-rollout.zsh ${WARP_VERSION}"
 }
 
 # Q-OPS-5's stop rule right before a block restarts, while the release holds
@@ -1098,7 +1185,7 @@ connect_wave_stop_rule() {
     if (( ${versions[(Ie)$WARP_VERSION]} )); then
         dns_rollout_stop_check connect && return 0
     else
-        warp_rollout_gate connect && return 0
+        dns_rollout_canary_check && return 0
     fi
     printf 'connect stops before %s\n' "$1" >&2
     return 65
@@ -1154,8 +1241,17 @@ warp_rollout_connect() {
             connect_wave_hold "${remaining[@]}"
             return 0
         fi
-        connect_wave_stop_rule "$block" || return $?
+        if ! connect_wave_stop_rule "$block"; then
+            remaining=()
+            for block in "${(@)connect_wave_blocks[index,-1]}"; do
+                [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || remaining+=("$block")
+            done
+            connect_wave_held="the DNS stop rule does not read clean (the build log says why)"
+            connect_wave_hold "${remaining[@]}"
+            return 65
+        fi
         warpctl deploy "$BUILD_ENV" connect "$WARP_VERSION" "$block" --timeout 0 --only-older || return $?
+        DNS_ROLLOUT_LAST=$(validator_idle_now)
         builder_message "${label} \`${EXTERNAL_WARP_VERSION}\` deployed (only older)"
         connect_wave_list || return $?
         if [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]]; then
@@ -1256,7 +1352,7 @@ warp_rollout() {
         # Connect's own waves read it block by block (warp_rollout_connect).
         if [[ -z "$connect_waves" ]] && dns_rollout_holds; then
             if (( percent == 25 )); then
-                if ! warp_rollout_gate connect; then
+                if ! dns_rollout_canary_check; then
                     printf 'the %s%% wave stops: connect\n' "$percent" >&2
                     return 65
                 fi
@@ -1289,7 +1385,7 @@ warp_rollout() {
     if [[ -n "$connect_waves" ]]; then
         warp_rollout_connect || return $?
         if dns_rollout_holds; then
-            warp_rollout_dns_signers "${dns_signers[@]}" || return $?
+            warp_rollout_dns_signers_after_connect "${dns_signers[@]}" || return $?
         fi
     fi
 }
