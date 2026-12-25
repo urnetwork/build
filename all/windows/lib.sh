@@ -35,7 +35,10 @@ win_init() {
   SSH_PORT="${SSH_PORT:-2222}"
   UEFI_CODE="${UEFI_CODE:-/opt/homebrew/share/qemu/edk2-aarch64-code.fd}"
   UEFI_VARS_TEMPLATE="${UEFI_VARS_TEMPLATE:-/opt/homebrew/share/qemu/edk2-arm-vars.fd}"
-  MEM="${MEM:-8192}"
+  # 12 GiB: at 8 GiB the ARM64 pass right after the x64 pass ran out of
+  # compiler heap (C1060 in the App, C1090 PDB error 24 in the Service;
+  # 2026-12-17). The build host has 64 GiB.
+  MEM="${MEM:-12288}"
   WIN_VNC_PORT="${WIN_VNC_PORT:-5901}"
   DISK_SIZE="${DISK_SIZE:-90G}"
   # The Windows ISO this VM stack REQUIRES: 11 24H2 == build 26100, Pro edition.
@@ -92,8 +95,10 @@ win_sync_source() {
   win_source_rsync_excludes
   # Allowlist: the VM build needs the app (windows/) and the cgo SDK with its
   # local module deps (sdk/ + connect/ + gvisor/ + glog/ + quic-go/ + goidenticons/ +
-  # sidecar/, wired by sdk/cgo's replace directives; goidenticons backs the
-  # SDK's post-quantum device identity). Sync just those, not the whole build home:
+  # operator-core/ + sidecar/ + proxy/ + userwireguard/, wired by sdk/cgo's
+  # replace directives; goidenticons backs the SDK's post-quantum device
+  # identity, proxy and userwireguard its hotspot proxy). Sync just those, not
+  # the whole build home:
   # BUILD_HOME also holds the VM's OWN ~24GB disk image (all/windows/output/
   # *.qcow2 — copying the VM into itself), ~4GB of .git, node_modules, and every
   # other platform's repo, which made openrsync-over-cwRsync crawl (the "stuck at
@@ -101,13 +106,11 @@ win_sync_source() {
   # (build-sdk.ps1 passes -buildvcs=false, so Go doesn't need it) + node_modules.
   # --delete only ever touches the VM, never $src; --progress shows per-file
   # activity so the sync isn't a silent wait. To add a repo, list it here.
-  local repo extra=()
-  for repo in ${WIN_EXTRA_SOURCE_REPOS:-}; do extra+=("$src/$repo"); done
   rsync -a --delete --delete-excluded --progress \
     "${WIN_SOURCE_RSYNC_EXCLUDES[@]}" \
     -e "ssh -i $SSH_KEY -p $SSH_PORT ${WIN_SSH_OPTS[*]}" \
-    "$src/windows" "$src/sdk" "$src/connect" "$src/gvisor" "$src/glog" "$src/quic-go" "$src/goidenticons" "$src/sidecar" \
-    ${extra[@]+"${extra[@]}"} \
+    "$src/windows" "$src/sdk" "$src/connect" "$src/gvisor" "$src/glog" "$src/quic-go" "$src/goidenticons" \
+    "$src/operator-core" "$src/sidecar" "$src/proxy" "$src/userwireguard" \
     "builder@127.0.0.1:$WIN_DIR_UNIX/"
 }
 

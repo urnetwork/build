@@ -4,3 +4,4 @@
 - Appearance setting: Dark, Light or Auto
 - Sign in with X
 - Fewer freezes on Android, and a crash on Mac fixed
+- On Android, other apps, Tasker included, can no longer connect or disconnect URnetwork

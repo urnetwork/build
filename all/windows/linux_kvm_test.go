@@ -30,11 +30,10 @@ func runVMHost(t *testing.T, host, script string, environment ...string) (string
 func TestMacStaysTheDefaultHost(t *testing.T) {
 	const script = `
 echo "$(basename "$IMAGE") $MEM $WIN_VNC_PORT $WIN_REQUIRED_BUILD $(basename "$UEFI_CODE") [${WIN_GUEST_GOARCH:-}${WIN_PROVISION_EXTRA_INPUT:-}]"
-win_guest_file "$WIN_HERE/packer/scripts/provision.ps1" | cmp - "$WIN_HERE/packer/scripts/provision.ps1"
-source "$WIN_HERE/build-plan.sh"; win_windows_build_plan; echo "[$WIN_EXTRA_SOURCE_REPOS]"`
+win_guest_file "$WIN_HERE/packer/scripts/provision.ps1" | cmp - "$WIN_HERE/packer/scripts/provision.ps1"`
 	for _, host := range []string{"", "mac"} {
 		output, err := runVMHost(t, host, script)
-		if want := "windows-arm64.qcow2 8192 5901 26100 edk2-aarch64-code.fd []\n[]\n"; err != nil || output != want {
+		if want := "windows-arm64.qcow2 12288 5901 26100 edk2-aarch64-code.fd []\n"; err != nil || output != want {
 			t.Errorf("host %q: %v: %q, want %q", host, err, output, want)
 		}
 	}

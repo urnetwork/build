@@ -102,7 +102,7 @@ esac
 	runGit(t, seed, "push")
 
 	source := componentRegion(t, "    # Export the release's onboarding email templates", "    # the release's config, template ids included")
-	setup := generatedPushFunction(t) + pushRetryFunction(t) + `
+	setup := generatedPushFunction(t) + `
 WARP_HOME="$BREVO_WORKSPACE"
 RELEASE_STATE_VERSION=sealed
 npm() { [[ "$*" == 'ci --silent' ]]; }

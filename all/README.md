@@ -55,6 +55,14 @@ does not rebase or check out those changes locally. Competing changes to the
 generated version paths fail closed. An interruption before the IP source
 transition and output checkpoint finish still requires a fresh full release.
 
+The same holds for the commits a release makes on other repositories' `main`:
+connect's generated tables, the apps' generated strings, and the build
+repository's version commit, `<host> build ungoogle` and `<version> restore
+android pin`. The checkout stays on the source the run checked, and a push to
+one of those mains while the release runs neither stops it nor gets into it. If
+such a push changes the same file or the same pin, `main` keeps the push, the
+release uses its own, and Slack gets a note.
+
 Private Go module prefixes and Git SSH rewrites are configured process-locally
 before both fresh preparation and the first resume validation. Reapplying this
 setup preserves caller settings and does not append duplicate canonical rules.
@@ -260,6 +268,15 @@ workspace. Rollout deploys mmm first in every wave before load balancers route
 its hostnames. Proxy closes every wave, so a quarter of its blocks restarts per
 25/50/75/100% wave instead of all at once; gossip deploys once at 100%.
 
+ur.io's browser module is compiled from the checkouts beside mmm (`$WARP_HOME/sdk`
+and the ones `sdk/js/go.mod` replaces with a directory), not from the submodules.
+A push between the two pulls can leave them at other commits than the submodules:
+a full run then checks out the submodule's commit there, before the first build,
+and commits the generated connect IP tables in `$WARP_HOME/connect`, both on no
+branch. The checkouts stay clean, and the next run returns them to `main`. A
+checkout that is missing or has changes of its own stops the release. A resumed
+release does not repeat this step.
+
 Every rollout promotion except config-updater's (which restarts nothing) first
 waits for the SN25 validator to be idle (`deploy-rollout.zsh`): its newest
 intent, read from its health gauges through Grafana with the vault's Grafana
@@ -271,6 +288,29 @@ deploy in the first 45 minutes after a boundary or the last 15 before one).
 After 80 minutes of waiting it gives up with a warning and does not wait again
 until the validator reads idle. `grafana-curl-auth.py` hands the credential to
 curl on stdin. The operator guide (`xops/builder/BUILD.md`) has the details.
+
+Connect rolls last, one block per wave, and its waves begin only from 07:00Z to
+08:15Z or from 20:00Z to 21:30Z, when the database primary has room for a
+block's drain. A rollout that comes to connect at another time waits for the
+next window with every other service deployed, and the log says every 15 minutes
+what it waits for and until when. To begin the waves without waiting, run the
+command the log prints, on the builder:
+
+    touch /Users/builder/urnetwork/connect-waves-now
+
+That skips the window only. Each block still waits for the database, the
+validator and the epoch freeze, and no wave starts from 23:30Z to 04:50Z, when
+the day's data grant and the night's exports use the primary.
+
+A wave that cannot start within an hour, or once the waves have run 3 hours,
+holds the remaining blocks on their old build with a warning. The next release
+promotes them. To finish them sooner, run the command the warning prints, on
+the builder with no build running:
+
+    zsh -l /Users/builder/urnetwork/build/all/finish-connect-rollout.zsh <version>
+
+It rolls the held blocks one per wave through the same checks. Do not name
+several connect blocks in one `warpctl deploy`: that restarts them all at once.
 
 The extension consumes the exact localizations version published by the same
 release. It has no npm SDK dependency: it builds against this run's `sdk/js`
@@ -295,6 +335,177 @@ also owns this readiness proof. If an accepted job is still absent after the
 full window, it resubmits the same immutable version once and proves readiness
 again. Hard failures are not resubmitted; `NPM_PUBLISH_READY_MAX_ATTEMPTS`
 changes the accepted-publication bound only for controlled testing.
+
+## sdk server route pin drift
+
+Every nightly posts to Slack when server main has moved past the sdk's server
+route pin, and the post fails nothing (owner, 2026-12-21). The sdk's route
+tests compare the sdk with the server's route table at the server commit that
+`sdk/testdata/server-route-pin.txt` pins, never with a server checkout, so a
+server merge alone cannot break the sdk suite and nothing there fails when the
+pin falls behind (sdk `AUTHZ-CLIENT.md`, "The server route pin"). The sdk's
+`test.sh` prints the same report, but the nightly leaves `BUILD_TEST` empty, so
+the suites do not run there.
+
+The step runs right after the pulls, before any step that can stop the
+release. At that point the sdk and server checkouts are on the main commits
+the release cuts its version branches from. `run.sh` builds
+`sdk/tools/serverroutepin` and runs its `check` against the server checkout's
+`HEAD`. The tool reads the server with git alone and never fetches. It is
+built rather than run with `go run`, which turns every failure into exit 1.
+What is posted depends on the tool's exit code:
+
+- 0, in step: nothing. The tool's line is in the build log.
+- 1, the server differs: one post with the number of differences (added,
+  removed, reclassified) and how many of them the sdk must decide first,
+  then the tool's report. The report lists those first, and the post keeps
+  its first 20 differences and what to do, in at most 2400 characters (Slack
+  takes at most 3000 in a section). The build log has the whole report.
+- 2, or any other code, cannot tell: one post that says so, with the first 12
+  lines of the tool's output. A tool that does not build is posted the same
+  way, with go's output.
+
+The step never stops the release. The IP-database-only run exits before it,
+and a resumed release does not run it. To clear the report, move the pin in an
+sdk commit, as sdk `AUTHZ-CLIENT.md` says. To see the report by hand, run
+`go run ./tools/serverroutepin check origin/main` in the sdk repository, with
+the server repository beside it.
+
+## Cross-platform build guards
+
+Every nightly vets connect, sdk and server for every platform target, whether
+`BUILD_TEST` is set or not (owner, 2026-12-21). The step runs after the
+dependency scan and before the test phase and version allocation, against the
+checkouts the run pulled. A native run type-checks only the host's files, so a
+test or file that reaches a symbol another platform lacks (`syscall.Dup2` on
+linux/arm64, a macOS-only constant) breaks that platform's suite or build while
+every run on the build Mac passes. The repositories' own suites leave the
+guards off, since a cold run compiles every package once per target.
+
+Each repository has `TestPlatformTestPackagesCompile` in a package of its own,
+`internal/platformtargets`, so it builds on the Mac even when a Linux-only root
+test file does not. With `URNETWORK_TEST_PLATFORM_TARGETS=1`, it runs
+`go vet -buildtag ./...` with cgo off in every module the repository tracks
+(the root and each nested `go.mod` outside `testdata`, less the few a guard
+excludes and logs with its reason) for linux/amd64, linux/arm64, darwin/arm64,
+darwin/amd64 and android/arm64. sdk also vets its root module with the gomobile
+builds' tags: `sdk_mobile_bind` and `sdk_mobile_bind,ios_extension` on
+darwin/arm64 (the macOS app and its network extension, which carry the ios
+builds' tags), and `sdk_mobile_bind` on android/arm64. The guards cannot vet
+ios: vet plans a binary for each test package, which on ios must link with cgo
+through Xcode's toolchain. Each guard logs one `platform target <target>: ok`
+or `failed` line per target, and the step posts those lines for each
+repository.
+
+The same step then checks ios on the build Mac, with Xcode's clang
+(`xcrun --sdk iphoneos`): connect's root module, and sdk's root module with
+`sdk_mobile_bind` (the app's binding) and `sdk_mobile_bind,ios_extension` (the
+packet tunnel extension's), are vetted with their tests, and the root package
+the binding wraps is built, with `GOOS=ios GOARCH=arm64 CGO_ENABLED=1` and the flags
+gomobile gives the binding (the iphoneos SDK, `-arch arm64`, iOS 16.0 as in
+`sdk/build/Makefile`). Each check posts one `platform target ios/arm64 ...`
+line. A failed guard or ios check, a guard that reports no target, or no
+iphoneos SDK stops the release once every check has reported, naming each
+failure. The vet and build output is in the build log.
+
+To run one guard by hand, from the repository's root:
+
+```sh
+URNETWORK_TEST_PLATFORM_TARGETS=1 go test -count=1 -timeout 0 -v \
+    -run '^TestPlatformTestPackagesCompile$' ./internal/platformtargets
+```
+
+`-count=1` is required: go vet reads packages the test binary does not, so a
+cached pass can hide a break.
+
+To run one ios check by hand on a Mac with Xcode, from the repository's root
+(for sdk, add `-tags sdk_mobile_bind` or `-tags sdk_mobile_bind,ios_extension`
+to both go commands):
+
+```sh
+export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
+export CC="$(xcrun --sdk iphoneos --find clang)"
+export CGO_CFLAGS="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
+export CGO_CFLAGS="$CGO_CFLAGS -miphoneos-version-min=16.0 -arch arm64"
+export CGO_LDFLAGS="$CGO_CFLAGS"
+go vet ./... && go build .
+```
+
+Commands are vetted but not linked for ios: none ships there, and an ios
+executable links only through Xcode's external linker.
+
+Fix a break with a build constraint or file name that matches the platforms
+the symbol exists on.
+
+## Android binding state gate
+
+Every full nightly run checks that the android app keeps no value in state
+that the sdk binding's equals cannot tell from the one before, whether
+`BUILD_TEST` is set or not (owner, 2026-12-21). Compose state and Kotlin's
+state flows keep the value they hold when the next one is equal, and the
+binding's equals is blind to a list and to a type with no exported field, so
+such a holder keeps drawing the value before. The check was an sdk test that
+read the android checkout beside the sdk. It is now the sdk's
+`tools/androidstatescan`, with its allowlist, `binding-state-allowed.txt`, in
+the android repository, so an android change fails android's build and the
+nightly, never the sdk's suite.
+
+The step runs right after the license list gate, before version allocation
+and before the sdk's module fork moves the tool under `sdk/v<N>`. android's
+`build.sh` runs the same check beside its license check; `run.sh` builds
+android with gradle directly, so it runs the check itself. A holder the
+allowlist does not name, or an entry no holder needs any more, stops the
+release at `android binding state scan`, each named on a line of its own in
+the build log. The tool exits 2 when it cannot read the sdk, the sources or
+the allowlist; `go run` reports that as 1, and either stops the release. A
+resumed release does not run it.
+
+To run it by hand, from the sdk repository with android beside it:
+
+```sh
+go run ./tools/androidstatescan ../android/app/app/src ../android/binding-state-allowed.txt
+```
+
+Fix a finding in android: give the holder a policy of its own
+(`referentialEqualityPolicy()`) or a value of the app's that compares what it
+shows, or, when its blind part never changes alone, list it with that reason.
+
+## Local routes copy gate
+
+Every full nightly run checks that each app's copy of the sdk's local
+destinations is the sdk's list, whether `BUILD_TEST` is set or not (owner,
+2026-12-21). The sdk keeps one list of the destinations the tunnel never
+captures (`tunnel_local_routes.go`), and the apps that cannot ask the sdk for
+it keep a copy of it, or of its complement, in the sdk's order: android's
+Always-on guard (`VpnLocalRoutes.kt`), which runs before first unlock, where
+the sdk cannot load; windows' route table, firewall permits and selftest
+capture set (`NetPolicy.h`, `SelfTest.cpp`); linux's route and ruleset tables
+(`TunnelPolicy.hpp`); apple's route test fixtures. The check was an sdk test
+that read the app checkouts beside the sdk. It is now the sdk's
+`tools/localroutescopy`, so an app's change fails that app's build and the
+nightly, never the sdk's suite.
+
+The step runs right after the android binding state gate, before version
+allocation and before the sdk's module fork moves the tool under `sdk/v<N>`.
+Each app's `build.sh` runs the same check for that app; `run.sh` builds the
+apps without those scripts (gradle, xcodebuild, `all/build-windows.sh`,
+`all/build-linux.sh`), so it runs the check itself, for android, apple,
+windows and linux. Every app is checked, then a copy that differs stops the
+release at `local routes copy check: <apps>`, each copy named on a line of its
+own in the build log with what it holds and what the sdk exports. The tool
+exits 2 when it cannot read the sdk's list, the checkout or a copy; `go run`
+reports that as 1, and either stops the release. A resumed release does not
+run it.
+
+To run it by hand, from the sdk repository with the app beside it:
+
+```sh
+go run ./tools/localroutescopy android ../android
+```
+
+Fix a difference in the app: change its copy to the sdk's list. When the
+sdk's list changes, every app's copy changes with it, and the apps land after
+the sdk.
 
 ## Passwordless sudo (required when tests are enabled)
 
