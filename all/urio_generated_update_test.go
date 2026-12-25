@@ -33,6 +33,7 @@ func urioGeneratedFiles() []string {
 		"ur.io/react/src/data/legal.js",
 		"ur.io/react/src/data/pricing.js",
 		"ur.io/react/src/i18n/app/en.json",
+		"ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js",
 		"ur.io/react/src/styles/fonts.generated.css",
 	}
 	for _, renderer := range []string{"react", "astro"} {

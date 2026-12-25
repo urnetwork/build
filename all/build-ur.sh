@@ -2,7 +2,8 @@
 # Build ur's release artifacts (DESIGN.md §4.10; REPO-M1-01 to REPO-M1-03): the 14 files of
 # all/ur/artifacts.txt, for darwin, linux and windows on amd64 and arm64.
 #
-#   1. ur for the six targets, by sidecar/cli's `make build`: CGO_ENABLED=0 -trimpath,
+#   1. The compiler and the library of Go apps, by `make go-apps`, then ur for the six targets with both inside, by
+#      sidecar/cli's `make build` (DESIGN-COMPUTE §58.3): CGO_ENABLED=0 -trimpath,
 #      GOEXPERIMENT=greenteagc, -ldflags "-w -s" (plan-REPO-small-readings #13); and ur-engine, the local
 #      engine's helper, by `make engine` with the same flags and the ur_engine tag, for the four targets
 #      with an engine build, darwin/arm64, linux/amd64, linux/arm64 and windows/amd64; macOS on Intel and
@@ -12,7 +13,7 @@
 #      release fixture strips every replace and cannot see this (reading 3).
 #   3. sidecar's TestHygieneReleaseBinary over all ten, the row that refuses a release leg built with
 #      sidecar_testhooks.
-#   4. This host's ur runs --version, and on a release tree prints the release's version.
+#   4. This host's ur runs --version, and on a release tree prints the release's version, and it has the compiler.
 #   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine,
 #      LICENSE and NOTICE.
 #   6. build-ur-macos.sh: the notarized ur.app's .tar.gz and .pkg (REPO-M1-02).
@@ -37,6 +38,7 @@
 #                          first, so a caller never picks up a stale one
 #                          (default: ${BUILD_OUT:-$BUILD_HOME/out}/ur)
 #   GO, MAKE               the go and make to run (default: go, make)
+#   UR_GO_APPS_DIR         what `make go-apps` wrote, for a release that has it already (default: made here)
 #   URARCHIVE              a built all/urarchive (default: built here)
 #   The platform scripts' own inputs: see build-ur-macos.sh and build-ur-windows.sh.
 #
@@ -73,7 +75,12 @@ for document in LICENSE NOTICE; do
 done
 
 echo ">>> ur $EXTERNAL_WARP_VERSION for six targets, SOURCE_DATE_EPOCH $SOURCE_DATE_EPOCH"
-"$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO"
+go_apps="${UR_GO_APPS_DIR:-$work/bin}"
+if [ -z "${UR_GO_APPS_DIR:-}" ]; then
+  echo ">>> the compiler and the library of Go apps"
+  "$MAKE" -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$go_apps" GO="$GO"
+fi
+"$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO" GO_APPS="$go_apps"
 echo ">>> ur-engine for the four targets with an engine build"
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO"
 
@@ -137,6 +144,11 @@ esac
 if [ "$sidecar_module" != "$BUILD_HOME/sidecar" ] && [ "$version_line" != "ur $WARP_VERSION" ]; then
   ur_die "the release's ur prints $version_line, not ur $WARP_VERSION: the Version sed did not reach it"
 fi
+# a folder that isn't there: a ur with the compiler inside answers about the folder
+go_answer="$("$work/bin/$host_target/ur" go build "$work/no-such-folder" 2>&1)" || true
+case "$go_answer" in
+  *"came without the Go compiler"*) ur_die "ur for $host_target was built without the compiler of Go apps" ;;
+esac
 echo ">>> $host_target: $version_line"
 
 for arch in amd64 arm64; do

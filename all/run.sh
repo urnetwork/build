@@ -67,7 +67,7 @@ umask 022
 # (optional) SDK registry credentials: NPM_TOKEN (or existing npm login),
 #            TWINE_PASSWORD/PYPI_TOKEN, NUGET_API_KEY, GEM_HOST_API_KEY,
 #            CARGO_REGISTRY_TOKEN, MAVEN_CENTRAL_USERNAME/PASSWORD plus
-#            SDK_GPG_KEY_ID, SDK_SWIFT_GIT_TOKEN, COCOAPODS_TRUNK_TOKEN.
+#            SDK_GPG_KEY_ID, SDK_SWIFT_GIT_TOKEN,
 #            CONAN_LOGIN_USERNAME + CONAN_PASSWORD + SDK_CONAN_REMOTE_URL,
 #            SDK_VCPKG_GIT_TOKEN. A registry without credentials is skipped.
 #            See sdk/PACKAGEMANAGERS.md.
@@ -202,11 +202,10 @@ if [ "$GEM_HOST_API_KEY" ]; then required_build_tools+=(ruby gem); fi
 if [ "$MAVEN_CENTRAL_USERNAME" ] && [ "$MAVEN_CENTRAL_PASSWORD" ] && [ "$SDK_GPG_KEY_ID" ]; then
     required_build_tools+=(mvn javadoc gpg)
 fi
-if [ "$SDK_SWIFT_GIT_TOKEN" ] || [ "$COCOAPODS_TRUNK_TOKEN" ]; then required_build_tools+=(swift); fi
+if [ "$SDK_SWIFT_GIT_TOKEN" ]; then required_build_tools+=(swift); fi
 if [ "$SDK_VCPKG_GIT_TOKEN" ] || { [ "$CONAN_LOGIN_USERNAME" ] && [ "$CONAN_PASSWORD" ]; }; then
     required_build_tools+=(cmake zig)
 fi
-if [ "$COCOAPODS_TRUNK_TOKEN" ]; then required_build_tools+=(pod); fi
 
 missing_build_tools=()
 for build_tool in "${required_build_tools[@]}"; do
@@ -286,6 +285,25 @@ require_build_artifacts () {
             return 1
         fi
     done
+}
+
+# Refuse a Mac app that holds ur, its engine, its native Go compiler or its bundle. The app runs the
+# sidecar in its own process (sidecar's DESIGN.md 18.4), and ur comes from its
+# own release alone: a second one would run a second daemon on the person's
+# files. The Linux and Windows packages are checked where they are made
+# (all/linux/verify.sh, all/linux/build-flatpak-container.sh, windows/app/build.ps1).
+require_no_ur () {
+    local app="$1" found
+    if [ ! -d "$app" ]; then
+        builder_message "error: no app at $app to look for ur in"
+        return 1
+    fi
+    # a folder ur alone is Urdu's
+    found=$(find "$app" \( ! -type d \( -name ur -o -name ur-engine -o -name ur-go-tool \) -o -name ur.app -o -name ur-engine.app \) -print) || return $?
+    if [ -n "$found" ]; then
+        builder_message "error: ${app:t} holds ur, which no app ships: ${found//$'\n'/, }"
+        return 1
+    fi
 }
 
 # Refuse the given artifacts when one Go program in them links a URnetwork
@@ -675,7 +693,7 @@ ur_release_commit () {
 # work, so a release that cannot ship ur stops at its start.
 ur_release_preflight () {
     local script
-    for script in build-ur.sh build-ur-macos.sh build-ur-linux.sh build-ur-windows.sh ur/distro-smoke.sh macos-notarize.zsh macos-app-ur.zsh; do
+    for script in build-ur.sh build-ur-macos.sh build-ur-linux.sh build-ur-windows.sh ur/distro-smoke.sh macos-notarize.zsh; do
         if [ ! -x "$BUILD_HOME/all/$script" ] && [[ "$script" != *.zsh || ! -r "$BUILD_HOME/all/$script" ]]; then
             builder_message "error: all/$script is missing or not executable, so ur cannot be released"
             return 1
@@ -893,30 +911,45 @@ git_main () {
     git diff --quiet && git diff --cached --quiet && git checkout $branch_name && git pull --recurse-submodules
 }
 
-# Generated commits can race an unrelated main push during a long release.
-# Integrate that one observed remote advance and retry once; a persistent push
-# or rebase failure remains fatal to the caller. Do not auto-resolve generated
-# conflicts or stash unrelated working-tree edits.
-git_push_with_rebase_retry () {
-    git push && return 0
-    local push_result=$?
-    # Once sealed, integrating any remote advance would change release inputs.
-    # Exact local commits can be retried after external connectivity returns.
-    if [[ -n "${RELEASE_STATE_VERSION:-}" ]]; then return "$push_result"; fi
-    git pull --rebase || return $?
-    git push
+# git_index_take_main <index> <commit> <path>...: in that index, each path is
+# what it is in the commit, or gone if the commit doesn't have it.
+git_index_take_main () {
+    local index="$1" commit="$2" kept_path entry
+    shift 2
+    for kept_path in "$@"; do
+        GIT_INDEX_FILE="$index" git update-index --force-remove -- "$kept_path" || return $?
+        entry=$(git --literal-pathspecs ls-tree "$commit" -- "$kept_path") || return $?
+        [[ -z "$entry" ]] || print -r -- "$entry" | GIT_INDEX_FILE="$index" git update-index --index-info || return $?
+    done
 }
 
-# Publish one generated config commit without incorporating remote changes into
-# the sealed checkout. A temporary index combines disjoint paths on the remote;
-# the two-parent commit retains both histories. Fail on concurrent changes to
-# generated paths and never rewrite main or retry more than once.
+# Push one generated commit to main without taking remote changes into this
+# checkout, which stays on the exact commit the run checked. When main has moved,
+# a temporary index combines the two and a merge commit goes to main; both
+# histories stay and main is never rewritten.
+#
+# Without an option the paths must reach main as generated (config's databases,
+# lists and template ids): the checkout must be clean, a remote change to the same
+# paths fails, and the push is retried once.
+#
+# With --main-wins a remote change to the same path stays on main, and only this
+# release uses the generated one. For what the next run generates again (connect's
+# tables, the apps' strings) or what is a pin of this release (the build
+# repository's own commits). So a push to main while a release runs neither stops
+# it nor gets into it. Other work in the checkout is left alone. When main moves
+# again before the merge is pushed, a new one is made, up to five.
 git_push_generated_paths () (
     local generated_head generated_base remote_head integration_tree integration_head
-    local temporary_index_dir='' generated_path
-    local -a excluded_paths
+    local temporary_index_dir='' temporary_index generated_path message
+    local main_wins='' retries=1 push_result=1
+    local -a excluded_paths kept_paths
+    if [[ "${1:-}" = --main-wins ]]; then
+        main_wins=yes
+        retries=5
+        shift
+    fi
     [[ $# -gt 0 && "$(git symbolic-ref --short HEAD)" = main ]] || return 1
-    [[ -z "$(git status --porcelain)" ]] || return 1
+    [[ -n "$main_wins" || -z "$(git status --porcelain)" ]] || return 1
     generated_head=$(git rev-parse HEAD) || return $?
     generated_base=$(git rev-parse HEAD^) || return $?
     [[ "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2 ]] || return 1
@@ -924,28 +957,54 @@ git_push_generated_paths () (
     for generated_path in "$@"; do excluded_paths+=(":(exclude)$generated_path"); done
     git diff --quiet "$generated_base" "$generated_head" -- . "${excluded_paths[@]}" || return 1
     if git push origin HEAD:refs/heads/main; then return 0; fi
-    git fetch origin main || return $?
-    remote_head=$(git rev-parse FETCH_HEAD) || return $?
-    # A lost successful response is safe to acknowledge without another push.
-    if git merge-base --is-ancestor "$generated_head" "$remote_head"; then
-        git diff --quiet "$generated_head" "$remote_head" -- "$@"
-        return $?
-    fi
-    git merge-base --is-ancestor "$generated_base" "$remote_head" || return 1
-    if ! git diff --quiet "$generated_base" "$remote_head" -- "$@"; then
-        print -u2 -- 'Generated config paths changed remotely; publication requires manual reconciliation'
-        return 1
-    fi
     temporary_index_dir=$(mktemp -d "${TMPDIR:-/tmp}/release-config-index.XXXXXXXX") || return $?
     trap 'rm -rf -- "$temporary_index_dir"' EXIT
-    # read-tree's default trivial merge leaves one-sided deletions unmerged,
-    # even when the other tree equals the base. Resolve those unchanged-side
-    # deletions; competing generated paths were rejected above.
-    GIT_INDEX_FILE="$temporary_index_dir/index" git read-tree -m --aggressive "$generated_base" "$remote_head" "$generated_head" || return $?
-    integration_tree=$(GIT_INDEX_FILE="$temporary_index_dir/index" git write-tree) || return $?
-    integration_head=$(git commit-tree "$integration_tree" -p "$remote_head" -p "$generated_head" \
-        -m 'Merge generated release config with concurrent updates') || return $?
-    git push origin "${integration_head}:refs/heads/main"
+    temporary_index="$temporary_index_dir/index"
+    while (( retries-- > 0 )); do
+        git fetch --no-tags --no-recurse-submodules origin main || return $?
+        remote_head=$(git rev-parse FETCH_HEAD) || return $?
+        # A lost successful response is safe to acknowledge without another push.
+        if git merge-base --is-ancestor "$generated_head" "$remote_head"; then
+            [[ -n "$main_wins" ]] || git diff --quiet "$generated_head" "$remote_head" -- "$@"
+            return $?
+        fi
+        if [[ -n "$main_wins" ]]; then
+            # an earlier run can have left a commit here that main never got
+            generated_base=$(git merge-base "$generated_head" "$remote_head") || return $?
+            message="Merge \"$(git log -1 --format=%s "$generated_head")\" beside newer commits on main"
+        else
+            git merge-base --is-ancestor "$generated_base" "$remote_head" || return 1
+            if ! git diff --quiet "$generated_base" "$remote_head" -- "$@"; then
+                print -u2 -- 'Generated config paths changed remotely; publication requires manual reconciliation'
+                return 1
+            fi
+            message='Merge generated release config with concurrent updates'
+        fi
+        # read-tree's default trivial merge leaves one-sided deletions unmerged,
+        # even when the other tree equals the base. Resolve those unchanged-side
+        # deletions; competing generated paths were rejected above or stay as
+        # main has them.
+        rm -f -- "$temporary_index"
+        GIT_INDEX_FILE="$temporary_index" git read-tree -m --aggressive "$generated_base" "$remote_head" "$generated_head" || return $?
+        if [[ -n "$main_wins" ]]; then
+            kept_paths=(${(0)"$(GIT_INDEX_FILE="$temporary_index" git diff --name-only --diff-filter=U -z --cached)"})
+            if (( ${#kept_paths} > 0 )); then
+                git_index_take_main "$temporary_index" "$remote_head" "${kept_paths[@]}" || return $?
+            fi
+        fi
+        integration_tree=$(GIT_INDEX_FILE="$temporary_index" git write-tree) || return $?
+        integration_head=$(git commit-tree "$integration_tree" -p "$remote_head" -p "$generated_head" \
+            -m "$message") || return $?
+        if git push origin "${integration_head}:refs/heads/main"; then
+            if (( ${#kept_paths} > 0 )); then
+                builder_message "note: \`${PWD:t}\` main changed ${(j:, :)kept_paths} while this release ran. Main keeps that, the release uses its own."
+            fi
+            return 0
+        else
+            push_result=$?
+        fi
+    done
+    return $push_result
 )
 
 # A pull that drops a submodule cannot remove its checkout (git will not rmdir
@@ -982,6 +1041,79 @@ remove_retired_submodule_checkouts () {
         rm -rf -- "$checkout" || return $?
         echo "removed the checkout of retired submodule $name (its git directory stays at $gitdir)"
     done
+}
+
+# What the apps, ur and ur.io build Go apps with (sidecar DESIGN-COMPUTE.md 58.3): the folder go-apps, with
+# the compiler as wasm and the library. ur gets both inside itself. Made once, in the preparation below, and taken from here by all of them.
+export UR_GO_APPS_DIR="${BUILD_OUT:-$BUILD_HOME/out}/go-apps"
+# Whether the iPhone's and iPad's app has them (owner's decision 1351): UR_PHONE_GO_APPS=NO leaves them out, in case App
+# Review refuses them. The other apps always have them.
+export UR_PHONE_GO_APPS="${UR_PHONE_GO_APPS:-YES}"
+# Each repository's part in it has to be there before the hours of work, and before anything is pushed.
+go_apps_preflight () {
+    local part
+    # Xcode takes any other value, "no" and "0" too, as YES
+    if [[ "${UR_PHONE_GO_APPS:-YES}" != (YES|NO) ]]; then
+        builder_message "error: UR_PHONE_GO_APPS is ${UR_PHONE_GO_APPS}; it can be YES or NO"
+        return 1
+    fi
+    if ! grep -q '^go-apps:' "$BUILD_HOME/sidecar/cli/Makefile" 2>/dev/null; then
+        builder_message "error: sidecar/cli/Makefile has no go-apps target, so no app could build Go apps"
+        return 1
+    fi
+    if ! grep -q '^GO_APPS ' "$BUILD_HOME/sidecar/cli/Makefile"; then
+        builder_message "error: sidecar/cli/Makefile takes no GO_APPS, so ur would come without the compiler of Go apps"
+        return 1
+    fi
+    for part in "$BUILD_HOME/sdk/goapp/pack.mjs" "$WARP_HOME/mmm/ur.io/react/scripts/stage-go-toolchain.mjs" \
+        "$WARP_HOME/mmm/ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js"; do
+        if [[ ! -s "$part" ]]; then
+            builder_message "error: $part is missing, so no app could build Go apps: its repository's main lacks that part"
+            return 1
+        fi
+    done
+}
+go_apps_build () {
+    rm -rf "$UR_GO_APPS_DIR" &&
+    mkdir -p "$UR_GO_APPS_DIR" &&
+    make -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$UR_GO_APPS_DIR" &&
+    (cd "$UR_GO_APPS_DIR" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+}
+# A resumed release goes on with the files it began with, or not at all.
+go_apps_check () {
+    [[ -s "$UR_GO_APPS_DIR/go-apps/manifest.json" ]] && (cd "$UR_GO_APPS_DIR" && shasum -a 256 --status -c SHA256SUMS)
+}
+# Puts the compiler and the library into a phone's or a Mac's app; the script holds each file to the toolchain's own list.
+go_apps_pack () {
+    node "$BUILD_HOME/sdk/goapp/pack.mjs" "$UR_GO_APPS_DIR/go-apps" "$1"
+}
+# F-Droid builds the github APK again from the tag and compares it byte for byte, so that one goes without (owner's decision
+# 1265). Git ignores what go_apps_pack wrote, and this takes just that away.
+go_apps_unpack () {
+    git -C "$BUILD_HOME/android" clean -qfdX -- app/app/goapp/goapp
+}
+# The archived iPhone app has the toolchain, or with UR_PHONE_GO_APPS=NO nothing of it.
+go_apps_in_ios_app () {
+    if [[ ! -d "$1" ]]; then
+        print -u2 -- "ERROR: there is no app at $1"
+        return 1
+    fi
+    case "${UR_PHONE_GO_APPS:-YES}" in
+        YES) [[ -s "$1/goapp/manifest.json.z" ]] && return 0 ;;
+        NO) [[ ! -e "$1/goapp" ]] && return 0 ;;
+    esac
+    print -u2 -- "ERROR: with UR_PHONE_GO_APPS=${UR_PHONE_GO_APPS:-YES}, the toolchain of Go apps in $1 is not as it should be"
+    return 1
+}
+# An APK holds the compiler once, or with "none" it doesn't.
+go_apps_in_apk () {
+    local names count
+    names=$(unzip -Z1 "$1") || return 1
+    count=$(print -r -- "$names" | grep -c '^assets/goapp/go-tool\.wasm\.z$')
+    case "${2:-one}:$count" in
+        one:1 | none:0) return 0 ;;
+        *) print -u2 -- "ERROR: $1 holds $count compilers of Go apps"; return 1 ;;
+    esac
 }
 
 if [[ -z "${BUILD_RESUME:-}" ]]; then
@@ -1123,6 +1255,96 @@ if [[ "${BUILD_IP_DATABASES_ONLY:-}" = 1 ]]; then
     exit 0
 fi
 
+go_apps_preflight
+error_trap 'the parts of Go apps'
+
+# sdk server route pin drift (owner 2026-12-21: a drift report goes to Slack,
+# and no suite fails). The sdk's route tests compare the sdk with the server's
+# route table at the commit sdk testdata/server-route-pin.txt pins, never with a
+# server checkout, so nothing fails when server main moves past the pin (sdk
+# AUTHZ-CLIENT.md, "The server route pin"). sdk tools/serverroutepin check reads
+# server api/route_authz.go at the server checkout's HEAD with git show and
+# compares it with the pin. It exits 0 in step: nothing is posted, and its line
+# is in the build log. It exits 1 when the server differs: the report is
+# posted, trimmed for Slack, with the count of each kind of difference and of
+# those the sdk decides first, which the report lists first. Any other exit
+# (2) means it cannot tell, and that is posted with why. go run turns every
+# failure into exit 1, so the tool is built first, and a build that fails is
+# posted as cannot tell. The step runs here, right after the pulls, when the
+# sdk and server checkouts are on the main commits this release cuts its
+# version branches from, and before any step that can stop the release, so the
+# report goes out on a night the release fails too. The IP-database-only run
+# has exited above, and a resumed release skips this block, so neither posts
+# it. The step never stops the release and leaves no failed status behind.
+#
+# sdk_route_pin_block: the text as a Slack code block of at most 2400
+# characters (a section's text is at most 3000), its backslashes doubled for
+# builder_message's echo.
+sdk_route_pin_block () {
+    local text="$1"
+    if (( ${#text} > 2400 )); then
+        text="${text[1,2400]}"$'\n'"... cut here; the whole output is in the build log"
+    fi
+    print -rn -- "\`\`\`\n${text//\\/\\\\}\n\`\`\`"
+}
+report_sdk_route_pin_drift () {
+    local cannot_tell="sdk server route pin: could not tell whether server main has moved past the sdk's pin"
+    local work output line decide=0
+    local -a lines kept
+    integer code i differences=0 added=0 removed=0 reclassified=0
+    work=$(mktemp -d "${TMPDIR:-/tmp}/sdk-route-pin.XXXXXXXX")
+    if [[ $? != 0 || -z "$work" ]]; then
+        builder_message "$cannot_tell (no temporary directory for the check). Nothing fails."
+        return 0
+    fi
+    # GOFLAGS empty: a builder -mod=mod would rewrite the sdk's go.sum
+    output=$(cd "$BUILD_HOME/sdk" && GOWORK=off GOFLAGS= go build -o "$work/serverroutepin" ./tools/serverroutepin 2>&1)
+    code=$?
+    if (( code != 0 )); then
+        rm -rf -- "$work"
+        print -r -- "$output"
+        lines=("${(@f)output}")
+        builder_message "$cannot_tell (the check did not build, go build exit $code). Nothing fails. Why:\n$(sdk_route_pin_block "${(F)lines[1,12]}")"
+        return 0
+    fi
+    output=$(cd "$BUILD_HOME/sdk" && "$work/serverroutepin" -server "$BUILD_HOME/server" check HEAD 2>&1)
+    code=$?
+    rm -rf -- "$work"
+    print -r -- "$output"
+    lines=("${(@f)output}")
+    case $code in
+        (0) ;;
+        (1)
+            # the report's first 20 differences, the ones the sdk decides first,
+            # between its first line and its last (what to do)
+            for (( i = 1; i <= ${#lines}; i++ )); do
+                line=$lines[i]
+                if [[ "$line" == '  '[-+~]' '* ]]; then
+                    (( differences += 1 ))
+                    case $line[3] in
+                        (+) (( added += 1 )) ;;
+                        (-) (( removed += 1 )) ;;
+                        (*) (( reclassified += 1 )) ;;
+                    esac
+                    if (( differences <= 20 || i == ${#lines} )); then kept+=("$line"); fi
+                else
+                    if [[ "$line" == <->' the sdk decides '* ]]; then decide=${line%% *}; fi
+                    if (( i == ${#lines} && differences > 20 )); then
+                        kept+=("  ... and $(( differences - 20 )) more, in the build log")
+                    fi
+                    if (( differences < 20 || i == ${#lines} )); then kept+=("$line"); fi
+                fi
+            done
+            builder_message "sdk server route pin: server main has moved past the sdk's pin. Differences: $differences ($added added, $removed removed, $reclassified reclassified), $decide of them for the sdk to decide first. Nothing fails: the sdk's route tests read only the pin. Move the pin in an sdk commit (sdk AUTHZ-CLIENT.md, \"The server route pin\").\n$(sdk_route_pin_block "${(F)kept}")"
+            ;;
+        (*)
+            builder_message "$cannot_tell (check exit $code). Nothing fails. Why:\n$(sdk_route_pin_block "${(F)lines[1,12]}")"
+            ;;
+    esac
+    return 0
+}
+report_sdk_route_pin_drift
+
 # Read pins from the selected component recipes, including the manager service,
 # before generators, candidates, version allocation or any image publication.
 python3 -B "$BUILD_HOME/all/check-node-versions.py" "$BUILD_HOME" "$WARP_HOME/mmm"
@@ -1153,6 +1375,70 @@ if [ "$CONNECT_IP_UPDATE" ]; then
         go run ./blocker)
     error_trap 'connect ip update'
 fi
+
+# ur.io's browser module is compiled from the checkouts beside mmm: the sdk, and
+# connect, quic-go and whatever else sdk/js/go.mod replaces with a directory.
+# builder/build.sh pulled those shortly before this run pulled its own, and the
+# tables above were generated in this run's connect only. So that the site ships
+# the code of the release, a checkout that a push between the two pulls left at
+# another commit goes to this run's, and it gets what this run generated, as a
+# commit on no branch. Its tree stays clean: the seal and a resume, which skips
+# this step, see one fixed source, and the next run's checkout of main leaves the
+# commit behind, with nothing to stash. Only changes of its own, which must not be
+# lost, or a commit it cannot get stop the release, here, before anything is built.
+# mmm's sync-sdk.mjs compares the sources by content, so it builds the module
+# again for new ones.
+give_site_module_release_sources () {
+    local replaced target name site release site_commit release_commit own_changes site_diff release_diff
+    local -a names
+    local -a exact_diff=(diff --no-ext-diff --no-textconv --binary --full-index)
+    # the release's go.mod: the one beside mmm can be older
+    replaced=$(cd "$BUILD_HOME/sdk/js" && go mod edit -json |
+        jq -er '.Replace[] | select(.New.Version == null) | .New.Path') || return $?
+    for target in "${(@f)replaced}"; do
+        target="$BUILD_HOME/sdk/js/$target"
+        target="${${target:a}#${BUILD_HOME:a}/}"
+        names+=("${target%%/*}")
+    done
+    for name in "${(@u)names}"; do
+        site="$WARP_HOME/$name" release="$BUILD_HOME/$name"
+        if [[ ! -e "$site/.git" ]]; then
+            builder_message "error: ur.io's browser module is compiled from $site, and there is no checkout. xops/builder/build.sh has to pull it."
+            return 1
+        fi
+        release_commit=$(git -C "$release" rev-parse HEAD) || return $?
+        site_commit=$(git -C "$site" rev-parse HEAD) || return $?
+        own_changes=$(git -C "$site" status --porcelain) || return $?
+        if [[ -n "$own_changes" ]]; then
+            builder_message "error: ur.io's browser module is compiled from $site, which has changes of its own. Keep or remove them, then start the release again."
+            return 1
+        fi
+        if [[ "$site_commit" != "$release_commit" ]]; then
+            # from the release's checkout, which can hold a commit main never got
+            git -C "$site" fetch --quiet --no-tags "$release" HEAD &&
+                git -C "$site" checkout --quiet --detach "$release_commit" || {
+                builder_message "error: $site, which ur.io's browser module is compiled from, could not be brought to the release's commit ${release_commit:0:9}. The build log has the reason."
+                return 1
+            }
+            print -r -- "ur.io's browser module: $name beside mmm went from ${site_commit:0:9} to the release's commit ${release_commit:0:9}"
+        fi
+        if ! git -C "$release" diff --quiet HEAD; then
+            git -C "$release" $exact_diff HEAD | git -C "$site" apply --index &&
+                git -C "$site" checkout --quiet --detach &&
+                git -C "$site" commit --quiet -m "generated by a release, for ur.io's browser module; on no branch" ||
+                return $?
+        fi
+        own_changes=$(git -C "$site" status --porcelain) || return $?
+        site_diff=$(git -C "$site" $exact_diff "$release_commit" HEAD) || return $?
+        release_diff=$(git -C "$release" $exact_diff HEAD) || return $?
+        if [[ -n "$own_changes" || "$site_diff" != "$release_diff" ]]; then
+            builder_message "error: $site, which ur.io's browser module is compiled from, still differs from the release's $name."
+            return 1
+        fi
+    done
+}
+give_site_module_release_sources
+error_trap "the release's sources for ur.io's browser module"
 
 # Consume the committed ur.io changelog and desktop download metadata.
 # Their standalone generators query GitHub and belong to separate maintenance;
@@ -1275,6 +1561,13 @@ error_trap 'production release requires bringyour registry namespace'
 release_early_preflight "$BUILD_HOME/server/bringyourctl" future
 error_trap 'early read-only deployment preflight'
 
+# ur.io serves the toolchain of Go apps and names its hash in its code, so it is there before the site's first build.
+builder_message "building the toolchain of Go apps"
+go_apps_build
+error_trap 'the toolchain of Go apps'
+(cd "$WARP_HOME/mmm/ur.io/react" && node scripts/stage-go-toolchain.mjs "$UR_GO_APPS_DIR/go-apps")
+error_trap 'ur.io: the toolchain of Go apps'
+
 # Build both sites with their complete check batteries before any app or
 # service release work: ur.xyz through web, and ur.io through the mmm service
 # (mmm/mmm, the nginx front for the sites whose source lives in mmm). The final
@@ -1291,7 +1584,7 @@ MMM_CANDIDATE_HEAD=$(git -C "$WARP_HOME/mmm" rev-parse HEAD)
 error_trap 'select mmm candidate source'
 (cd "$WARP_HOME/mmm/mmm" && URNETWORK_ROOT="$BUILD_HOME" make check)
 error_trap 'mmm build checks'
-MMM_CANDIDATE_RECEIPT=$(python3 "$BUILD_HOME/all/release-state.py" candidate "$WARP_HOME" mmm "$WARP_HOME/mmm/mmm/build/preview.ur.io" "$WARP_HOME/mmm/mmm/build/lag.dev")
+MMM_CANDIDATE_RECEIPT=$(python3 "$BUILD_HOME/all/release-state.py" candidate "$WARP_HOME" mmm "$WARP_HOME/mmm/mmm/build/preview.ur.io" "$WARP_HOME/mmm/mmm/build/lag.dev" "$WARP_HOME/mmm/mmm/build/ww.dev")
 error_trap 'retain mmm candidate gate evidence'
 
 # license list gate: sdk/license.yml is embedded in the SDK and shown under
@@ -1307,6 +1600,41 @@ builder_message "checking the license list against every app's dependencies"
         go run ./licenses -check "$target" -mmm-dir "$WARP_HOME/mmm" || exit $?
     done)
 error_trap 'license list check'
+
+# android binding state gate: Compose state and state flows keep the value they
+# hold when the next one is equal, and the sdk binding's equals is blind to a
+# list and to a type with no exported field, so such a holder keeps drawing the
+# value before. The sdk's tools/androidstatescan fails on a holder of such a
+# value that android's binding-state-allowed.txt does not name with its reason,
+# and on an entry no holder needs any more. android's build.sh runs the same
+# check; this script builds android with gradle directly, so it runs here, with
+# the other checks of the apps, before the sdk's module fork moves the tool under
+# sdk/v<N>. It reads only Kotlin sources, which nothing after the pull changes.
+builder_message "checking android's state against the sdk binding's equals"
+(cd $BUILD_HOME/sdk &&
+    go run ./tools/androidstatescan "$BUILD_HOME/android/app/app/src" "$BUILD_HOME/android/binding-state-allowed.txt")
+error_trap 'android binding state scan'
+
+# local routes copy gate: the sdk keeps one list of the destinations the tunnel
+# never captures (sdk tunnel_local_routes.go), and each app keeps a copy of it,
+# or of its complement, which must be the sdk's list in the sdk's order:
+# android's Always-on guard, which runs before first unlock, where the sdk
+# cannot load; windows' and linux's compiled route tables and firewall permits;
+# apple's route test fixtures. The sdk's tools/localroutescopy fails on a copy
+# that differs, naming it. Each app's build.sh runs the same check; this script
+# builds the apps without those scripts (gradle, xcodebuild, all/build-windows.sh,
+# all/build-linux.sh), so it runs here for every app, with the other checks of
+# the apps, before the sdk's module fork moves the tool under sdk/v<N>. Every app
+# is checked before a difference stops the release. It reads only the copies'
+# sources, which nothing after the pull changes.
+builder_message "checking every app's copy of the sdk's local destinations"
+local_routes_copy_failed=()
+for local_routes_app in android apple windows linux; do
+    go -C "$BUILD_HOME/sdk" run ./tools/localroutescopy "$local_routes_app" "$BUILD_HOME/$local_routes_app" ||
+        local_routes_copy_failed+=("$local_routes_app")
+done
+(( ${#local_routes_copy_failed} == 0 ))
+error_trap "local routes copy check: ${(j:, :)local_routes_copy_failed}"
 
 # Dependency vulnerability gate. osv-scanner reports what the OSV database knows
 # about every module in the dependency graph; this fails the build on CRITICAL or
@@ -1405,6 +1733,101 @@ if [ ! "$BUILD_SKIP_VULN_SCAN" ]; then
     done
     builder_message "dependency vulnerability scan passed."
 fi
+
+# The tests of the programs that build, check and publish the SDK packages, on
+# every nightly, BUILD_TEST or not: a fault there otherwise shows up hours later,
+# in a package stage. They use fake registries and see no publishing credential.
+# A failure is a warning: these tests ran only on developers' machines so far,
+# and a package stage that fails does not stop the release either.
+builder_message "testing the SDK package programs"
+if ! sdk_program_tests=$(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOKEN NUGET_API_KEY GEM_HOST_API_KEY \
+    CARGO_REGISTRY_TOKEN MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SDK_GPG_KEY_ID \
+    SDK_SWIFT_GIT_TOKEN CONAN_LOGIN_USERNAME CONAN_PASSWORD SDK_VCPKG_GIT_TOKEN \
+    SDK_PACKAGE_VERSION SDK_PACKAGE_CHANNEL WARP_VERSION EXTERNAL_WARP_VERSION
+    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -timeout 10m . 2>&1); then
+    print -r -- "$sdk_program_tests"
+    sdk_program_failures=$(print -r -- "$sdk_program_tests" | sed -n 's/^--- FAIL: \([^ ]*\).*/\1/p' | head -10 | paste -sd ' ' -)
+    builder_message "WARNING: the tests of the SDK package programs failed (${sdk_program_failures:-they did not run to the end}). The build goes on; the SDK packages of this nightly need a look before they are published. The full output is in the build log."
+fi
+
+# Cross-platform build guards (owner 2026-12-21). A native run type-checks only
+# the host's files, so a test or file in connect, sdk or server that reaches a
+# symbol another platform lacks (syscall.Dup2 on linux/arm64, a macOS-only
+# constant) breaks that platform's suite or build while every run on this Mac
+# passes. In each repository, TestPlatformTestPackagesCompile
+# (internal/platformtargets) with URNETWORK_TEST_PLATFORM_TARGETS=1 runs go vet
+# -buildtag in every module the repository tracks for linux and macOS on both
+# architectures and android/arm64 (sdk adds the gomobile builds' tag sets) and
+# logs one line per target, which this step reports. The repositories' suites
+# leave the guard off. It runs on
+# every nightly, BUILD_TEST or not, against the checkouts pulled above, and all
+# three repositories report before a failure stops the release. -count=1: go
+# vet reads packages the test binary does not, so a cached pass could hide a
+# break. A guard that reports no target has not run, and fails too.
+builder_message "vetting connect, sdk and server for every platform target"
+platform_targets_failed=()
+for platform_targets_repo in connect sdk server; do
+    platform_targets_output=$(cd "$BUILD_HOME/$platform_targets_repo" &&
+        URNETWORK_TEST_PLATFORM_TARGETS=1 go test -count=1 -timeout 0 -v \
+            -run '^TestPlatformTestPackagesCompile$' ./internal/platformtargets 2>&1)
+    platform_targets_status=$?
+    print -r -- "$platform_targets_output"
+    platform_targets_report=$(print -r -- "$platform_targets_output" | grep -o 'platform target .*')
+    if [[ $platform_targets_status != 0 || -z "$platform_targets_report" ]]; then
+        platform_targets_failed+=("$platform_targets_repo")
+        builder_message "error: $platform_targets_repo does not build for every platform target (exit $platform_targets_status):\n${platform_targets_report:-no target reported; see the build log}"
+    else
+        builder_message "$platform_targets_repo builds for every platform target:\n$platform_targets_report"
+    fi
+done
+
+# The guards cannot vet ios: an ios/arm64 binary links only with cgo, through
+# Xcode's toolchain, which this Mac has (the Xcode check above). So connect's
+# root module, and sdk's root module with each tag set the apple binding builds
+# (sdk_mobile_bind for the app, sdk_mobile_bind,ios_extension for the packet
+# tunnel extension; sdk/build/Makefile), are vetted with their tests, and the
+# root package the binding wraps is built, for ios/arm64 with cgo on and Xcode's
+# clang, with the
+# flags gomobile gives the binding: the iphoneos SDK, arm64 and the binding's
+# -iosversion 16.0. Commands are vetted, not linked: none ships on ios, and an
+# ios executable links only through Xcode's external linker, so a command that
+# cannot would stop the release for nothing. Each reports one line like the
+# guards, and a failure stops the release with theirs.
+builder_message "vetting and building connect and sdk for ios/arm64 with Xcode's clang"
+ios_sdk_path=$(xcrun --sdk iphoneos --show-sdk-path) &&
+    ios_clang=$(xcrun --sdk iphoneos --find clang)
+if [[ $? != 0 || -z "$ios_sdk_path" || -z "$ios_clang" ]]; then
+    platform_targets_failed+=("ios/arm64")
+    builder_message "error: xcrun gives no iphoneos SDK or clang, so connect and sdk are not built for ios/arm64"
+else
+    ios_cflags="-isysroot $ios_sdk_path -miphoneos-version-min=16.0 -arch arm64"
+    for ios_check in connect: sdk:sdk_mobile_bind sdk:sdk_mobile_bind,ios_extension; do
+        ios_repo=${ios_check%%:*}
+        ios_tags=${ios_check#*:}
+        ios_target="ios/arm64${ios_tags:+ tags $ios_tags}"
+        ios_tag_args=()
+        if [[ -n "$ios_tags" ]]; then
+            ios_tag_args=(-tags "$ios_tags")
+        fi
+        ios_start=$SECONDS
+        ios_output=$({ cd "$BUILD_HOME/$ios_repo" &&
+            export GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC="$ios_clang" CXX="$ios_clang++" \
+                CGO_CFLAGS="$ios_cflags" CGO_CXXFLAGS="$ios_cflags" CGO_LDFLAGS="$ios_cflags" &&
+            go vet "${ios_tag_args[@]}" ./... &&
+            go build "${ios_tag_args[@]}" .; } 2>&1)
+        ios_status=$?
+        ios_elapsed=$(( SECONDS - ios_start ))
+        print -r -- "$ios_output"
+        if [[ $ios_status != 0 ]]; then
+            platform_targets_failed+=("$ios_repo $ios_target")
+            builder_message "error: $ios_repo does not build for $ios_target (exit $ios_status):\nplatform target $ios_target: failed in ${ios_elapsed}s; see the build log"
+        else
+            builder_message "$ios_repo builds for $ios_target:\nplatform target $ios_target: ok in ${ios_elapsed}s (vet and build)"
+        fi
+    done
+fi
+(( ${#platform_targets_failed} == 0 ))
+error_trap "platform target guards: ${(j:, :)platform_targets_failed}"
 
 if [ "$BUILD_TEST" ]; then
     builder_message "Build all test candidate"
@@ -1556,7 +1979,7 @@ if [ "$CONNECT_IP_UPDATE" ]; then
         git add ip_security_cfaa_block.go ip_security_messaging_meta.go ip_blocker_block.go &&
         if ! git diff --cached --quiet; then
             git commit -m "${EXTERNAL_WARP_VERSION} ip security and blocker update" &&
-            git_push_with_rebase_retry
+            git_push_generated_paths --main-wins ip_security_cfaa_block.go ip_security_messaging_meta.go ip_blocker_block.go
         fi)
     error_trap 'connect ip update push'
 fi
@@ -1596,6 +2019,7 @@ fi
         ur.io/react/src/data/legal.js \
         ur.io/react/src/data/pricing.js \
         ur.io/react/src/i18n/app \
+        ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js \
         ur.io/react/src/styles/fonts.generated.css \
         ur.io/{react,astro}/public/{docs-assets,docs-md,blog-md,fonts/subsets,outages-md} \
         ur.io/{react,astro}/public/{about,agents,buy-data,changelog,index,install,outages,products}.md \
@@ -1645,28 +2069,28 @@ error_trap 'ur.io content and page dates update push'
     git add 'app/app/src/main/res/values*/strings.xml' $(git ls-files --others --modified --exclude-standard -- app/app/src/main/res/xml/locales_config.xml) &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins 'app/app/src/main/res/values*/strings.xml' app/app/src/main/res/xml/locales_config.xml
     fi)
 error_trap 'android localizations push'
 (cd $BUILD_HOME/apple &&
     git add app/network/Shared/Resources/Localizable.xcstrings $(git ls-files --others --modified --exclude-standard -- 'app/network/Shared/Resources/*.lproj/AppShortcuts.strings') &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins app/network/Shared/Resources/Localizable.xcstrings 'app/network/Shared/Resources/*.lproj/AppShortcuts.strings'
     fi)
 error_trap 'apple localizations push'
 (cd $BUILD_HOME/windows &&
     git add app/src/App/Strings &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins app/src/App/Strings
     fi)
 error_trap 'windows localizations push'
 (cd $BUILD_HOME/linux &&
     git add app/po &&
     if ! git diff --cached --quiet; then
         git commit -m "${EXTERNAL_WARP_VERSION} localizations update" &&
-        git_push_with_rebase_retry
+        git_push_generated_paths --main-wins app/po
     fi)
 error_trap 'linux localizations push'
 
@@ -1947,6 +2371,9 @@ fi
 
 fi # full-run source preparation; resume never replays transformations
 
+go_apps_check
+error_trap 'the toolchain of Go apps is not the one this release began with'
+
 go_mod_edit_module () {
     go mod edit -module=$1${GO_MOD_SUFFIX} &&
     go_edit_require $1
@@ -2167,6 +2594,19 @@ go_mod_fork_update () {
 }
 
 
+# cli is a module of its own that is never tagged, so a package of its keeps its unversioned path:
+# cli/ur, its program, imports the library beside it, and sdk/cgo, whose Windows and Linux libraries
+# run ur's daemon in the apps' own process, imports it from there. The root's pass has written
+# .../sidecar/v2026/cli, which the root's tag does not hold. Run from the top of a repository that
+# names cli, after the root's go_edit_require_subpackages. It is a function of its own because
+# go_edit_restore_nested_modules looks for the module below the working directory, and sdk's is
+# beside it.
+sidecar_cli_restore_paths () {
+    if [ -n "$GO_MOD_SUFFIX" ]; then
+        find . \( -iname '*.go' -o -iname 'Makefile' \) -type f -exec $BUILD_SED -i "s|\"github\.com/urnetwork/sidecar${GO_MOD_SUFFIX}/cli\([/\"]\)|\"github.com/urnetwork/sidecar/cli\1|g" {} +
+    fi
+}
+
 # The sidecar repository's release, as named functions so that its tests run this
 # code and not a copy of it. One repository holds three things: the root module,
 # smtpproof, which is a module of its own with its own tag, and cli and mlsinterop,
@@ -2177,8 +2617,9 @@ go_mod_fork_update () {
 # round writes .../sidecar/v2026/smtpproof, a package that does not exist.
 #
 # go_mod_edit_module changes the go.mod in its working directory while the seds walk
-# the whole tree, so each nested go.mod takes its own edits below. A subpackage of
-# cli/ or mlsinterop/ would be rewritten as one of the root's: keep each one package.
+# the whole tree, so each nested go.mod takes its own edits below. cli's own paths go
+# back after the root's pass. A subpackage of mlsinterop/ would be rewritten as one of
+# the root's: keep it one package.
 #
 # The generated .pb.go files are committed and go through the seds like any other
 # Go file. protoc never runs on a version branch, so one module identity registers
@@ -2200,6 +2641,7 @@ sidecar_release_edit () {
     go_edit_require_subpackages github.com/urnetwork/sidecar/smtpproof &&
     go_mod_edit_module github.com/urnetwork/sidecar &&
     go_edit_require_subpackages github.com/urnetwork/sidecar &&
+    sidecar_cli_restore_paths &&
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
     go_edit_require_subpackages github.com/urnetwork/connect &&
@@ -2279,7 +2721,8 @@ sidecar_release_publish () {
 # smtpproof's two lines first, which is why this does not name smtpproof.
 sidecar_release_consumer_edit () {
     go_mod_edit_require github.com/urnetwork/sidecar &&
-    go_edit_require_subpackages github.com/urnetwork/sidecar
+    go_edit_require_subpackages github.com/urnetwork/sidecar &&
+    sidecar_cli_restore_paths
 }
 
 # What each module that requires operator-core adds to its release edit (owner decision 251), every
@@ -2617,7 +3060,10 @@ error_trap 'sidecar make check'
 # The android binding and the desktop c abi (sdk/cgo) build the sdk's hotspot
 # proxy (sdk/hotspot), which imports the proxy repo, and it brings userwireguard:
 # both modules require the tagged proxy and userwireguard. The js module builds
-# no package that imports it, so it needs neither.
+# no package that imports it, so it needs neither. The desktop c abi alone also
+# links sidecar/cli, ur's daemon, which runs in the Windows and Linux apps' own
+# process: cli stays an untagged module beside it, and its prover's tag is
+# required here as cli requires it.
 (cd $BUILD_HOME/sdk/build &&
     go_mod_edit_gvisor &&
     go_mod_edit_require github.com/urnetwork/connect &&
@@ -2637,6 +3083,7 @@ error_trap 'sdk build edit'
     go_mod_edit_require github.com/urnetwork/glog &&
     go_mod_edit_require github.com/urnetwork/quic-go &&
     go_mod_edit_require github.com/urnetwork/goidenticons &&
+    go_mod_edit_require github.com/urnetwork/sidecar/smtpproof &&
     sidecar_release_consumer_edit &&
     operator_core_release_consumer_edit &&
     go_mod_edit_require github.com/urnetwork/proxy &&
@@ -2718,6 +3165,16 @@ error_trap 'npm SDK publishing credential check'
     go_link_check "$BUILD_HOME/sdk/js/wasm" &&
     make publish)
 error_trap 'js-sdk publish'
+# npm has the package under a second name, `urnetwork`. The release needs only
+# the first, so a failed upload of the second is a warning with npm's reason.
+sdk_npm_name="$BUILD_HOME/sdk/js/release/npm-name.json"
+if [[ -f "$sdk_npm_name" ]]; then
+    sdk_npm_name_failed=$(jq -r --arg version "$EXTERNAL_WARP_VERSION" 'select(.version == $version) | .failed // empty | split("\n")[0][:400]' "$sdk_npm_name" 2>/dev/null) ||
+        sdk_npm_name_failed="its result is unreadable"
+    if [[ -n "$sdk_npm_name_failed" ]]; then
+        builder_message "warning: npm \`urnetwork\` was not published for \`${EXTERNAL_WARP_VERSION}\`: ${sdk_npm_name_failed}; see factury/release plan --channel sdk-npm"
+    fi
+fi
 
 
 (cd $BUILD_HOME/sn &&
@@ -2941,7 +3398,7 @@ error_trap 'extension push branch'
 (cd $BUILD_HOME &&
     git add . &&
     git commit -m "${EXTERNAL_WARP_VERSION}" &&
-    git_push_with_rebase_retry &&
+    git_push_generated_paths --main-wins . &&
     git_tag)
 error_trap 'push branch'
 # version code variants for the github flavor
@@ -2990,7 +3447,10 @@ if [[ -n "${BUILD_RESUME:-}" ]]; then
     release_state restore-prepared "${RELEASE_PREPARED_OUTPUTS[@]}"
     error_trap 'restore verified preparation outputs'
 fi
-for sdk_registry in npm pypi nuget rubygems crates maven swift cocoapods conan vcpkg; do
+# The plan names the registries of the SDK this release was sealed with.
+sdk_registries=$(jq -er '.registries | keys[]' "$BUILD_HOME/sdk/packaging/release/plan.json")
+error_trap 'read sealed SDK registries'
+for sdk_registry in ${(f)sdk_registries}; do
     sdk_expected=$(jq -r --arg registry "$sdk_registry" '.registries[$registry]' "$BUILD_HOME/sdk/packaging/release/plan.json")
     error_trap 'read sealed SDK publisher selection'
     sdk_actual=$(go -C "$BUILD_HOME/sdk/packaging" run . credential "$sdk_registry")
@@ -3419,6 +3879,14 @@ ${HEADER}
 $a"
     done
 
+    # The github APK is F-Droid's too and goes without the compiler of Go apps (go_apps_unpack). It has a signing key of its
+    # own, so Android puts neither it nor the Play one over the other.
+    local android_apk="\`com.bringyour.network-${EXTERNAL_WARP_VERSION}.apk\`"
+    if [ "$1" ]; then android_apk="the app in this release"; fi
+    RELEASE_BODY="$RELEASE_BODY
+
+On Android, ${android_apk} can't build Go apps, the small programs that you or your agents write in URnetwork. The version from Google Play can. The two can't replace each other: to change, you have to remove the app first, and what is stored only on that phone is then gone."
+
     # THE FULL CHANGELOG, and this is the only place it goes.
     #
     # Every commit in every submodule since the previous release, grouped by
@@ -3821,11 +4289,15 @@ for d in "$HOME/.private_keys" "$HOME/private_keys" "$HOME/.appstoreconnect/priv
 done
 
 
+# for the iPhone's and both Macs' apps, whose project has the folder
+go_apps_pack "$BUILD_HOME/apple/app/goapp"
+error_trap 'the Apple apps: the toolchain of Go apps'
 if release_build ios "$BUILD_HOME/apple/app/build/URnetwork.ipa"; then
 (cd $BUILD_HOME/apple/app &&
     rm -f build/URnetwork.ipa &&
     xcodebuild -scheme URnetwork clean &&
-    xcodebuild archive -allowProvisioningUpdates $XCODEBUILD_AUTH -workspace app.xcodeproj/project.xcworkspace -config Release -scheme URnetwork -archivePath build.xcarchive -destination generic/platform=iOS &&
+    xcodebuild archive -allowProvisioningUpdates $XCODEBUILD_AUTH -workspace app.xcodeproj/project.xcworkspace -config Release -scheme URnetwork -archivePath build.xcarchive -destination generic/platform=iOS UR_PHONE_GO_APPS=$UR_PHONE_GO_APPS &&
+    go_apps_in_ios_app build.xcarchive/Products/Applications/URnetwork.app &&
     $BUILD_HOME/sdk/build/check_apple_size.sh \
         --sdk $BUILD_HOME/sdk/build/apple/URnetworkSdk.xcframework \
         --extension-sdk $BUILD_HOME/sdk/build/apple/URnetworkExtensionSdk.xcframework \
@@ -3849,6 +4321,7 @@ if release_build macos-store "$BUILD_HOME/apple/app/build/URnetwork.pkg"; then
     rm -f build/URnetwork.pkg &&
     xcodebuild -scheme URnetwork clean &&
     xcodebuild archive -allowProvisioningUpdates $XCODEBUILD_AUTH -workspace app.xcodeproj/project.xcworkspace -config Release -scheme URnetwork -archivePath build.xcarchive -destination generic/platform=macOS &&
+    require_no_ur build.xcarchive/Products/Applications/URnetwork.app &&
     xcodebuild archive -allowProvisioningUpdates $XCODEBUILD_AUTH -exportArchive -exportOptionsPlist ExportOptions.plist -archivePath build.xcarchive -exportPath build -destination generic/platform=macOS &&
     require_build_artifacts build/URnetwork.pkg &&
     xcrun altool --show-progress --validate-app --file build/URnetwork.pkg -t macos --apiKey $APPLE_API_KEY --apiIssuer $APPLE_API_ISSUER)
@@ -3881,9 +4354,7 @@ builder_message "macos \`${EXTERNAL_WARP_VERSION}\` uploaded to App Store Connec
 # URnetwork-<version>-macos.zip for the app's own updater (apple
 # network/Shared/Updater, which fetches it by this exact name and verifies
 # GitHub's per-asset sha256 digest), then the DMG for humans. Covered by
-# all/macos-direct-release.test.sh and component_required_test.go. The exported
-# app is given the ur of this release (all/macos-app-ur.zsh) and signed again
-# around it before it is notarized.
+# all/macos-direct-release.test.sh and component_required_test.go.
 
 MACOS_DIRECT_DMG="URnetwork-${EXTERNAL_WARP_VERSION}-macos.dmg"
 MACOS_DIRECT_ZIP="URnetwork-${EXTERNAL_WARP_VERSION}-macos.zip"
@@ -3899,8 +4370,7 @@ if release_build macos-direct-app "$BUILD_HOME/apple/app/build/direct" "$BUILD_H
     xcodebuild archive -workspace app.xcodeproj/project.xcworkspace -config Release -scheme URnetworkDirect -archivePath build-direct.xcarchive -destination generic/platform=macOS &&
     xcodebuild archive -exportArchive -exportOptionsPlist ExportOptions-DeveloperID.plist -archivePath build-direct.xcarchive -exportPath build/direct -destination generic/platform=macOS &&
     require_build_artifacts build/direct/URnetwork.app/Contents/MacOS/URnetwork &&
-    UR_APPLICATION_IDENTITY="$MACOS_DIRECT_IDENTITY" "$BUILD_HOME/all/macos-app-ur.zsh" build/direct/URnetwork.app &&
-    require_build_artifacts build/direct/URnetwork.app/Contents/Helpers/ur.app/Contents/MacOS/ur &&
+    require_no_ur build/direct/URnetwork.app &&
     macos_notarize_and_staple build/direct/URnetwork.app)
 error_trap 'macos direct build and notarize'
 
@@ -3988,6 +4458,14 @@ builder_message "macos direct download \`${EXTERNAL_WARP_VERSION}\` available - 
 
 DESKTOP_OUT="${BUILD_OUT:-$BUILD_HOME/out}/desktop"
 
+# What the Linux and Windows apps have beside themselves, made once for the three builds below that pack it.
+export UR_HELPER_DIR="$DESKTOP_OUT/helpers"
+if release_build app-helpers "$UR_HELPER_DIR"; then
+"$BUILD_HOME/all/app-helpers.sh" "$UR_HELPER_DIR" windows/amd64 windows/arm64 linux/amd64 linux/arm64
+error_trap 'desktop app helpers'
+release_complete app-helpers "$UR_HELPER_DIR"
+fi
+
 builder_message "building windows app (cgo sdk + MSI in the local QEMU ARM Windows VM)"
 if release_build windows "$DESKTOP_OUT/windows" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"; then
 OUT_DIR="$DESKTOP_OUT/windows" "$BUILD_HOME/all/build-windows.sh"
@@ -4011,7 +4489,7 @@ builder_message "windows \`${EXTERNAL_WARP_VERSION}\` available - https://github
 
 builder_message "building linux app (cgo sdk + deb/install-tarball/rpm/arch on ubuntu 22.04 + AppImage on ubuntu 24.04, each verified in-container; then Flatpak in its dependency-complete Linux container)"
 if release_build linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"; then
-UR_REQUIRE_UR=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
+UR_REQUIRE_UNLOCK=true UR_REQUIRE_HELPERS=true UR_REQUIRE_RPM=true UR_REQUIRE_ARCH_PKG=true OUT_DIR="$DESKTOP_OUT/linux" "$BUILD_HOME/all/build-linux.sh"
 error_trap 'linux build'
 release_complete linux "$DESKTOP_OUT/linux" "$BUILD_HOME/sdk/cgo/build/linux" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zip"
 fi
@@ -4032,7 +4510,7 @@ error_trap 'record native SDK publication completion'
 release_complete sdk-desktop "${sdk_desktop_outputs[@]}"
 fi
 # Stable SDK packages: every native registry package (PyPI, NuGet, RubyGems,
-# crates.io, Maven, SwiftPM/CocoaPods, Conan/vcpkg) built and checked again with
+# crates.io, Maven, SwiftPM, Conan/vcpkg) built and checked again with
 # the app's release version, attached to this nightly and not published.
 # factury/release publishes them when this nightly ships as the stable release.
 # A language that fails here is reported there; it does not stop the nightly,
@@ -4069,13 +4547,22 @@ sdk_stable_stage () {
     done
     return $result
 }
+# The languages that failed and the first line of each one's error, from the
+# index the phase writes: one language's fault is not the others'.
+sdk_stable_failures () {
+    local index="$sdk_stable_dir/URnetworkSdk-stable-${EXTERNAL_WARP_VERSION}.json" failures
+    if ! failures=$(jq -er '.languages | to_entries | map(select(.value != "ok") | "\(.key) \(.value | split("\n")[0][:300])") | join("; ")' "$index" 2>/dev/null); then
+        failures="the phase ended without its index"
+    fi
+    print -r -- "${failures:-the index names no failed language}"
+}
 sdk_stable_uploads=()
 if ! grep -qsF 'case "stable":' "$BUILD_HOME/sdk/packaging/release.go"; then
     echo "info: the sdk has no stable release phase (sdk/packaging/release.go); stable SDK packages are not staged for ${EXTERNAL_WARP_VERSION}"
 else
     if release_build sdk-stable "$sdk_stable_dir"; then
         sdk_stable_stage ||
-            builder_message "warning: not every stable SDK package was staged for \`${EXTERNAL_WARP_VERSION}\`; see URnetworkSdk-stable-${EXTERNAL_WARP_VERSION}.json and factury/release plan"
+            builder_message "warning: not every stable SDK package was staged for \`${EXTERNAL_WARP_VERSION}\`: $(sdk_stable_failures); see factury/release plan"
         sdk_stable_assets=("$sdk_stable_dir/"*(N.L+0))
         if (( ${#sdk_stable_assets} )); then
             release_complete sdk-stable "$sdk_stable_dir"
@@ -4109,6 +4596,7 @@ if release_build flatpak "$DESKTOP_OUT/linux"; then
 VERSION="${EXTERNAL_WARP_VERSION}" \
 LINUX_DIR="$BUILD_HOME/linux" \
 OUT_DIR="$DESKTOP_OUT/linux" \
+UR_REQUIRE_HELPERS=true \
     bash "$BUILD_HOME/all/linux/build-flatpak.sh"
 error_trap 'flatpak build'
 require_linux_artifacts "$DESKTOP_OUT/linux" "$EXTERNAL_WARP_VERSION"
@@ -4139,6 +4627,8 @@ done
 builder_message "linux \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
 
+go_apps_pack "$BUILD_HOME/android/app/app/goapp/goapp"
+error_trap 'the Android app: the toolchain of Go apps'
 if release_build android "$BUILD_HOME/android/app/app/build/outputs/apk/play" "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"; then
 (cd $BUILD_HOME/android/app &&
     ./gradlew clean assemblePlayRelease bundlePlayRelease assembleSolana_dappRelease)
@@ -4150,6 +4640,9 @@ go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/play" \
     "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp" \
     "$BUILD_HOME/android/app/app/build/outputs/bundle/playRelease"
 error_trap 'android Go module link check'
+go_apps_in_apk "$BUILD_HOME/android/app/app/build/outputs/apk/play/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-play-universal-release.apk" &&
+    go_apps_in_apk "$BUILD_HOME/android/app/app/build/outputs/apk/solana_dapp/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-solana_dapp-universal-release.apk"
+error_trap 'the Android app holds the toolchain of Go apps'
 
 github_release_upload \
     "com.bringyour.network-${EXTERNAL_WARP_VERSION}-play-release.apk" \
@@ -4207,7 +4700,7 @@ error_trap 'android ungoogle push branch'
 (cd $BUILD_HOME &&
     git add . &&
     git commit -m "$HOST build ungoogle" &&
-    git_push_with_rebase_retry)
+    git_push_generated_paths --main-wins android)
 error_trap 'push ungoogle branch'
 (cd $BUILD_HOME && 
     git tag -a v${EXTERNAL_WARP_VERSION}-ungoogle -m "${EXTERNAL_WARP_VERSION}-ungoogle" && 
@@ -4222,6 +4715,8 @@ fi
 # build in the fdroid server context (all/build-fdroid.sh — uses the ungoogle
 # branch state configured above; also runs standalone)
 # ideally this should not be required, but there are some small differences in the android artifacts apparently due to build environment (macos/arm versus linux/amd perhaps)
+go_apps_unpack
+error_trap 'the F-Droid build goes without the toolchain of Go apps'
 if release_build fdroid "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"; then
 "$BUILD_HOME/all/build-fdroid.sh"
 error_trap 'android github build'
@@ -4230,6 +4725,8 @@ fi
 # The F-Droid build binds its own libgojni.so (gradle buildSdk), so check it too.
 go_link_check "$BUILD_HOME/android/app/app/build/outputs/apk/github/release"
 error_trap 'android github Go module link check'
+go_apps_in_apk "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-universal-release.apk" none
+error_trap 'the github APK goes without the toolchain of Go apps'
 
 # upload github as the "official" apk which lexicograhpically sorts to the front, for release systems like Obtanium
 github_release_upload \
@@ -4286,7 +4783,7 @@ if [ "$ANDROID_RELEASE_COMMIT" ]; then
         git add android &&
         (git diff --cached --quiet ||
             (git commit -m "${EXTERNAL_WARP_VERSION} restore android pin" &&
-                git_push_with_rebase_retry)))
+                git_push_generated_paths --main-wins android)))
     error_trap 'restore android pin'
     release_transition fdroid-restore
     builder_message "android pin restored to \`${ANDROID_RELEASE_COMMIT}\` (the \`${EXTERNAL_WARP_VERSION}\` release commit); the degoogled tree stays on the \`v${EXTERNAL_WARP_VERSION}-ungoogle\` tag"

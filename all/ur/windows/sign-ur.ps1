@@ -5,7 +5,7 @@
 # Unlike build.ps1, which skips signing when no thumbprint is set, this throws: signing is the gate
 # (owner decision 77), and ur is never released unsigned.
 #
-#   sign-ur.ps1 -Directory <dir holding amd64\ur.exe, amd64\ur-engine.exe and arm64\ur.exe>
+#   sign-ur.ps1 -Directory <dir holding ur.exe in amd64 and arm64, and amd64\ur-engine.exe>
 #
 # SPDX-License-Identifier: MPL-2.0
 param(

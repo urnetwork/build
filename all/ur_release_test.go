@@ -104,15 +104,18 @@ func writeTestScript(t *testing.T, path string, content string) {
 }
 
 // make: build writes the six targets' ur, engine the four targets' ur-engine (UR_STUB_ENGINE_TARGETS in place of
-// them where set), each a script printing its name and target.
+// them where set), each a script printing its name and target; go-apps the toolchain, without which
+// build stops. ur go says $UR_STUB_GO_SAYS.
 const urStubMake = `#!/bin/sh
 printf 'make %s\n' "$*" >> "$UR_STUB_LOG"
 out=""
 goal=build
+go_apps=""
 for argument in "$@"; do
     case "$argument" in
         OUT=*) out="${argument#OUT=}" ;;
-        build | engine) goal="$argument" ;;
+        GO_APPS=*) go_apps="${argument#GO_APPS=}" ;;
+        build | engine | go-apps) goal="$argument" ;;
     esac
 done
 base=ur
@@ -121,11 +124,20 @@ if [ "$goal" = engine ]; then
     base=ur-engine
     targets="${UR_STUB_ENGINE_TARGETS:-darwin/arm64 linux/amd64 linux/arm64 windows/amd64}"
 fi
+if [ "$goal" = go-apps ]; then
+    mkdir -p "$out/go-apps"
+    echo list > "$out/go-apps/manifest.json"
+    exit 0
+fi
+if [ "$goal" = build ] && [ ! -s "$go_apps/go-apps/manifest.json" ]; then
+    echo "make build: no toolchain at $go_apps" >&2
+    exit 2
+fi
 for target in $targets; do
     name=$base
     case "$target" in windows/*) name=$base.exe ;; esac
     mkdir -p "$out/$target"
-    printf '#!/bin/sh\necho "%s %s"\n' "$base" "$target" > "$out/$target/$name"
+    printf '#!/bin/sh\n[ "$1" != go ] || { echo "${UR_STUB_GO_SAYS:-no such folder}" >&2; exit 1; }\necho "%s %s"\n' "$base" "$target" > "$out/$target/$name"
     chmod 0755 "$out/$target/$name"
 done
 `
@@ -134,7 +146,7 @@ done
 const urStubGo = `#!/bin/sh
 case "$1" in
     version)
-        printf '%s: go1.27.3\n\tpath\tgithub.com/urnetwork/sidecar/cli\n' "$3"
+        printf '%s: go1.27.3\n\tpath\tgithub.com/urnetwork/sidecar/cli/ur\n' "$3"
         printf '\tdep\tgithub.com/pion/sctp\tv1.11.1\n'
         if [ -z "${UR_STUB_NO_SCTP_FORK:-}" ]; then printf '\t=>\t../../connect/sctp\t(devel)\t\n'; fi
         printf '\tdep\tgvisor.dev/gvisor\tv0.0.0-20260909230408-9b1144b679cb\n'
@@ -187,7 +199,7 @@ func newUrBuildHome(t *testing.T) *urBuildHome {
 	writeTestScript(t, filepath.Join(self.bin, "go"), urStubGo)
 
 	sidecar := filepath.Join(directory, "sidecar")
-	for name, content := range map[string]string{"LICENSE": "license\n", "NOTICE": "notice\n", "check/doc.go": "package check\n", "cli/main.go": "package main\n"} {
+	for name, content := range map[string]string{"LICENSE": "license\n", "NOTICE": "notice\n", "check/doc.go": "package check\n", "cli/ur/main.go": "package main\n"} {
 		copyTestContent(t, filepath.Join(sidecar, filepath.FromSlash(name)), content)
 	}
 	git := func(arguments ...string) {
@@ -279,13 +291,13 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(steps) != 6 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli build OUT=") ||
-		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli engine OUT=") || !strings.HasPrefix(steps[2], "go test ") ||
-		steps[3] != "macos" || steps[4] != "linux" || steps[5] != "windows" {
+	if len(steps) != 7 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli go-apps OUT=") ||
+		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli build OUT=") || !strings.HasPrefix(steps[2], "make -C "+home.directory+"/sidecar/cli engine OUT=") ||
+		!strings.HasPrefix(steps[3], "go test ") || steps[4] != "macos" || steps[5] != "linux" || steps[6] != "windows" {
 		t.Errorf("build-ur.sh ran %q", steps)
 	}
 	// six ur and four ur-engine (DESIGN-COMPUTE §6.5's desktop row: macOS on Intel and Windows on arm64 get none)
-	binaries := strings.Fields(strings.TrimPrefix(steps[2], "go test "))
+	binaries := strings.Fields(strings.TrimPrefix(steps[3], "go test "))
 	engines := []string{}
 	for _, binary := range binaries {
 		if name := filepath.Base(binary); strings.HasPrefix(name, "ur-engine") {
@@ -309,6 +321,44 @@ func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
 		code, output := home.run("UR_STUB_ENGINE_TARGETS=" + targets)
 		if code == 0 || !strings.Contains(output, "ur-engine for") {
 			t.Fatalf("make engine for %q went on: %d\n%s", targets, code, output)
+		}
+		if written := home.written(); len(written) != 0 {
+			t.Errorf("a refused build wrote %v", written)
+		}
+	}
+}
+
+// Every ur has the compiler and the library of Go apps inside (DESIGN-COMPUTE §58.3): build gets what go-apps made, by this
+// script or by the release before it, and a ur that says it came without them is no release.
+func TestBuildUrPutsTheGoCompilerInside(t *testing.T) {
+	home := newUrBuildHome(t)
+	if code, output := home.run(); code != 0 {
+		t.Fatalf("build-ur.sh failed: %d\n%s", code, output)
+	}
+	log, err := os.ReadFile(home.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := regexp.MustCompile(`(?m)^make -C \S+ go-apps OUT=(\S+) `).FindStringSubmatch(string(log))
+	if made == nil || !strings.Contains(string(log), " GO_APPS="+made[1]+"\n") {
+		t.Errorf("make build doesn't get what make go-apps made:\n%s", log)
+	}
+
+	// a release that made it already hands it over, and make isn't asked again
+	home = newUrBuildHome(t)
+	folder := filepath.Join(home.directory, "out", "go-apps")
+	copyTestContent(t, filepath.Join(folder, "go-apps", "manifest.json"), "list\n")
+	if code, output := home.run("UR_GO_APPS_DIR=" + folder); code != 0 {
+		t.Fatalf("build-ur.sh failed with the release's toolchain: %d\n%s", code, output)
+	}
+	if log, err := os.ReadFile(home.log); err != nil || strings.Contains(string(log), " go-apps ") || !strings.Contains(string(log), " GO_APPS="+folder+"\n") {
+		t.Errorf("make go-apps ran again, or build got another folder: %v\n%s", err, log)
+	}
+
+	for _, broken := range []string{"UR_GO_APPS_DIR=" + t.TempDir(), "UR_STUB_GO_SAYS=ur: this ur came without the Go compiler: install ur again from a release"} {
+		home := newUrBuildHome(t)
+		if code, output := home.run(broken); code == 0 {
+			t.Fatalf("%s went on:\n%s", broken, output)
 		}
 		if written := home.written(); len(written) != 0 {
 			t.Errorf("a refused build wrote %v", written)
@@ -348,6 +398,9 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 		}
 		if strings.HasPrefix(header.Name, "git-") && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
 			t.Errorf("%s is %c to %q, not a link to ur", header.Name, header.Typeflag, header.Linkname)
+		}
+		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine"}, header.Name) {
+			t.Errorf("%s has the mode %o", header.Name, header.Mode)
 		}
 		if header.Name == "ur" || header.Name == "ur-engine" {
 			content, err := io.ReadAll(reader)
@@ -606,9 +659,9 @@ func TestRunRejectsStaleUrArtifacts(t *testing.T) {
 // The preflight fails on a missing script or a cli without its build, before any work.
 func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 	preflight := componentFunctions(t, "ur_artifact_names", "ur_release_preflight")
-	for _, missing := range []string{"build-ur-windows.sh", "macos-app-ur.zsh", "cli Makefile"} {
+	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile"} {
 		home := t.TempDir()
-		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh", "macos-app-ur.zsh"} {
+		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh"} {
 			if script != missing {
 				writeTestScript(t, filepath.Join(home, "all", script), "#!/bin/sh\n")
 			}

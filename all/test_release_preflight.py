@@ -132,8 +132,9 @@ os.execv(sys.executable,[sys.executable,*args])
                         EXTERNAL_WARP_VERSION="9999.0.0-0", PREFLIGHT_FIXTURE=str(self.root),
                         PREFLIGHT_FIXTURE_CONFIG_SERVICES=" ".join(CONFIG_SERVICES),
                         PATH=str(self.bin) + os.pathsep + os.environ["PATH"])
-        for variable in ("DNS_NS_SIGNERS", "DNSEDGE_ROLLOUT"):
-            self.env.pop(variable, None)
+        self.env.pop("DNS_NS_SIGNERS", None)
+        # with signers in services.yml a release says whether it holds the zone
+        self.env["DNSEDGE_ROLLOUT"] = "0"
         self.env.pop("WARP_SKIP_DEPLOY", None)
         self.env.pop("PYTHONDONTWRITEBYTECODE", None)
         self.children = []

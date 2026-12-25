@@ -335,7 +335,7 @@ func TestUrMacosShipsTheEngineOnArm64Alone(t *testing.T) {
 		t.Fatalf("build-ur-macos.sh failed: %+v", result)
 	}
 	for _, name := range urMacosArchiveNames(t, filepath.Join(harness.out, "ur-"+urTestVersion+"-darwin-amd64.tar.gz")) {
-		if strings.Contains(name, "ur-engine") || strings.Contains(name, "Helpers") {
+		if strings.Contains(name, "ur-engine") || strings.Contains(name, "Helpers/") {
 			t.Errorf("the amd64 bundle holds %s", name)
 		}
 	}

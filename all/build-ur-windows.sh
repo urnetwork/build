@@ -49,7 +49,7 @@ for arch in amd64 arm64; do
 done
 win_scp_to "$UR_BIN_DIR/windows/amd64/ur-engine.exe" "$guest/amd64/ur-engine.exe"
 win_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File $guest/sign-ur.ps1 -Directory $guest" ||
-  ur_die "sign-ur.ps1 did not sign and verify both ur.exe and ur-engine.exe"
+  ur_die "sign-ur.ps1 did not sign and verify ur.exe and ur-engine.exe"
 
 for arch in amd64 arm64; do
   mkdir -p "$work/$arch"

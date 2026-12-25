@@ -2,7 +2,8 @@ ur, the URnetwork sidecar, for Windows
 
 This zip holds:
 
-  ur.exe                 the ur command
+  ur.exe                 the ur command, with the Go compiler that builds the
+                         Go apps of your network
   git-remote-ur.exe      a copy of ur.exe, which git runs for ur:// remotes
   git-credential-ur.exe  a copy of ur.exe, which git asks for the password of a
                          repository that ur serves on this computer
@@ -32,5 +33,6 @@ Every .exe is signed. To check a signature, right-click the file, choose
 Properties, then Digital Signatures.
 
 On Windows ur does not replace itself. ur update --check says when a newer
-release is out. To update, replace the .exe files with those of its zip, from
+release is out. To update, replace the .exe files with those of its zip,
+from
 https://github.com/urnetwork/sidecar/releases

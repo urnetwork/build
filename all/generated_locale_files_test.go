@@ -92,7 +92,7 @@ builder_message() { print -r -- "$1"; }
 eval "$1" || exit $?
 eval "$2" || exit $?
 print -r -- push-region-continued
-`, "generated-locale-files-test", componentFunctions(t, "error_trap")+pushRetryFunction(t), region)
+`, "generated-locale-files-test", releasePushFunctions(t), region)
 				command.Dir = tempDir
 				command.Env = environmentWith(
 					"BUILD_HOME="+buildHome,

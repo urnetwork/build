@@ -36,6 +36,10 @@
 #
 #   ARCH       amd64 or arm64 (default: this machine's architecture)
 #   RUNTIME_VERSION GNOME runtime branch (default: 49)
+#   UR_HELPER_DIR ur-engine and go-apps/ at <dir>/linux/<ARCH>/ (default: made
+#             here by all/app-helpers.sh where sidecar is beside this repo)
+#   UR_REQUIRE_HELPERS true: a Flatpak without them is an error (default false;
+#             run.sh sets it)
 #   UR_FLATPAK_NATIVE=1 use an already-installed native Linux toolchain instead
 #                       of the dependency-complete Docker image
 #
@@ -87,6 +91,27 @@ sdk_so="${LINUX_DIR}/app/third_party/urnetwork-sdk/${ARCH}/libURnetworkSdk.so"
   exit 1
 }
 
+# What the app has beside itself, as in the AppImage. make-flatpak.sh is given the folder that holds it.
+UR_REQUIRE_HELPERS="${UR_REQUIRE_HELPERS:-false}"
+export BUILD_HOME="${BUILD_HOME:-$(cd "${here}/../.." && pwd)}"
+if [ -z "${UR_HELPER_DIR:-}" ] && [ -f "${BUILD_HOME}/sidecar/cli/Makefile" ]; then
+  helper_work="$(mktemp -d)"
+  trap 'rm -rf "${helper_work}"' EXIT
+  "${here}/../app-helpers.sh" "${helper_work}" "linux/${ARCH}"
+  UR_HELPER_DIR="${helper_work}"
+fi
+helper_mount=(-e UR_REQUIRE_HELPERS="${UR_REQUIRE_HELPERS}")
+if [ -n "${UR_HELPER_DIR:-}" ]; then
+  UR_HELPER_DIR="${UR_HELPER_DIR}/linux/${ARCH}"
+  for name in ur-engine go-apps/go-tool.wasm; do
+    [ -s "${UR_HELPER_DIR}/${name}" ] || { echo "ERROR: ${UR_HELPER_DIR}/${name} missing." >&2; exit 1; }
+  done
+  helper_mount+=(-e UR_HELPER_DIR=/ur-helpers -v "${UR_HELPER_DIR}:/ur-helpers:ro")
+elif [ "${UR_REQUIRE_HELPERS}" = true ]; then
+  echo "ERROR: UR_REQUIRE_HELPERS=true and no ur-engine and go-apps for the Flatpak" >&2
+  exit 1
+fi
+
 OUT_DIR="${OUT_DIR:-${LINUX_DIR}/out}"
 mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
@@ -113,6 +138,7 @@ if [ "${UR_FLATPAK_NATIVE}" = 1 ]; then
   esac
   ( cd "${LINUX_DIR}" && \
       VERSION="${VERSION}" ARCH="${ARCH}" RUNTIME_VERSION="${RUNTIME_VERSION}" OUT_DIR="${OUT_DIR}" \
+      UR_HELPER_DIR="${UR_HELPER_DIR:-}" UR_REQUIRE_HELPERS="${UR_REQUIRE_HELPERS}" \
         bash "${maker}" --bundle )
 else
   command -v docker >/dev/null || {
@@ -149,6 +175,7 @@ else
     -e VERSION="${VERSION}" \
     -e ARCH="${ARCH}" \
     -e RUNTIME_VERSION="${RUNTIME_VERSION}" \
+    "${helper_mount[@]}" \
     "${image}"
 fi
 

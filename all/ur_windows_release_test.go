@@ -214,7 +214,7 @@ func TestZipHoldsNoWintun(t *testing.T) {
 	if !strings.Contains(string(readme), `%LOCALAPPDATA%\Programs\URnetwork\`) || !strings.Contains(string(readme), "PATH") {
 		t.Errorf("README.txt does not name the folder and the PATH step")
 	}
-	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "https://github.com/urnetwork/sidecar/releases"} {
+	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "Go compiler", "https://github.com/urnetwork/sidecar/releases"} {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("README.txt does not name %s", want)
 		}
@@ -242,12 +242,14 @@ func TestWindowsStepShipsTheEngineOnAmd64Alone(t *testing.T) {
 	if result := stray.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") || !strings.Contains(result.output, "never ships") {
 		t.Errorf("an arm64 helper was taken: %+v", result)
 	}
-	missing := newUrWindowsHarness(t)
-	if err := os.Remove(filepath.Join(missing.directory, "bin", "windows", "amd64", "ur-engine.exe")); err != nil {
-		t.Fatal(err)
-	}
-	if result := missing.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") {
-		t.Errorf("a zip went on with no amd64 helper: %+v", result)
+	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur.exe"} {
+		missing := newUrWindowsHarness(t)
+		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
+		if result := missing.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") {
+			t.Errorf("a zip went on without %s: %+v", name, result)
+		}
 	}
 	readme, err := os.ReadFile(filepath.Join(rolloutRoot(t), "ur", "windows", "README.txt"))
 	if err != nil {
@@ -260,7 +262,9 @@ func TestWindowsStepShipsTheEngineOnAmd64Alone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(script), `"amd64\ur-engine.exe"`) {
-		t.Error("sign-ur.ps1 does not sign ur-engine.exe")
+	for _, exe := range []string{`"amd64\ur.exe"`, `"amd64\ur-engine.exe"`, `"arm64\ur.exe"`} {
+		if !strings.Contains(string(script), exe) {
+			t.Errorf("sign-ur.ps1 does not sign %s", exe)
+		}
 	}
 }
