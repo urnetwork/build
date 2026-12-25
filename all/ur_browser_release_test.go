@@ -43,7 +43,8 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 		{"service":"platform","host":"platform.example.test","tcp":443}
 	]}`)
 	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n"+
-		"build_sidecar_store_wasm:\n\ttest ! -e wasm/sidecar-store.wasm\n\tprintf 'candidate store wasm' > wasm/sidecar-store.wasm\n")
+		"build_sidecar_store_wasm:\n\ttest ! -e wasm/sidecar-store.wasm\n\tprintf 'candidate store wasm' > wasm/sidecar-store.wasm\n"+
+		"build_sidecar_proof_wasm:\n\ttest ! -e wasm/sidecar-proof.wasm\n\tprintf 'candidate proof wasm' > wasm/sidecar-proof.wasm\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
 	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
@@ -120,7 +121,7 @@ builder_message() { :; }
 			t.Fatalf("%s differs from the release's: %v", name, err)
 		}
 	}
-	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm"} {
+	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm", "v1/sidecar-proof.wasm"} {
 		if !strings.Contains(served["v1/loader.js"], fmt.Sprintf("%x", sha256.Sum256([]byte(served[name])))) {
 			t.Fatalf("the served loader doesn't pin the candidate's %s", name)
 		}

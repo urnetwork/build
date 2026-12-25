@@ -74,7 +74,7 @@ elif name=="make":
     event("make:"+str(pathlib.Path.cwd().relative_to(root)))
     if pathlib.Path.cwd()==root/"mmm/mmm" and args[0]=="stage-sidecar-candidate":
         out=pathlib.Path(next(arg.split("=",1)[1] for arg in args if arg.startswith("SIDECAR_CANDIDATE_DIR=")))
-        for asset in ("index.html","loader.js","worker.js","sidecar.wasm","sidecar-store.wasm"):
+        for asset in ("index.html","loader.js","worker.js","sidecar.wasm","sidecar-store.wasm","sidecar-proof.wasm"):
             put(out/"v1"/asset, asset.encode())
         sys.exit(0)
     if pathlib.Path.cwd()!=root/"build/sdk/build": sys.exit(93)
