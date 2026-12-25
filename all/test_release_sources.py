@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -411,6 +412,19 @@ class RealSourceProvenance(unittest.TestCase):
             self.git(sidecar,"tag","-d","smtpproof/v"+VERSION)
             with self.assertRaises(state.Refusal):
                 state.published_refs_snapshot(self.root,VERSION)
+
+    def test_every_tag_of_the_release_is_sealed(self):
+        # run.sh tags a repository in its own block, sidecar in a function that its block calls, and a nested
+        # module under its directory: a tag that these lists lack can move or go without a resume noticing.
+        script=(HERE/"run.sh").read_text()
+        tagged=set()
+        for block in script.split("\n(cd $BUILD_HOME/")[1:]:
+            block=block.split("\nerror_trap ",1)[0]
+            if re.search(r"^\s*(git_tag|sidecar_release_publish)\b",block,re.M):
+                tagged.add(re.match(r"[\w-]+",block)[0])
+        self.assertEqual(tagged,set(state.TAGGED_COMPONENTS))
+        nested=re.findall(r'^    release_git_tag "([\w-]+/)v\$\{EXTERNAL_WARP_VERSION\}"',script,re.M)
+        self.assertEqual(sorted(nested),sorted(prefix for prefixes in state.NESTED_TAG_PREFIXES.values() for prefix in prefixes))
 
 
 if __name__=="__main__": unittest.main()

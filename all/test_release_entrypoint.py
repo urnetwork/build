@@ -198,9 +198,9 @@ class CanonicalEntrypoint(unittest.TestCase):
         # that exact function here; the unchanged resume entrypoint must derive
         # identical settings BEFORE its first validation, with no adoption.
         cls.env = cls.private_go_environment(cls.env)
-        modules=("glog","quic-go","connect","userwireguard","goidenticons","proxy","sidecar","sdk","sn","server","openwrt","android","apple","windows","linux","web","warp","localizations","extension")
+        modules=("glog","quic-go","connect","operator-core","userwireguard","goidenticons","proxy","sidecar","sdk","sn","server","openwrt","android","apple","windows","linux","web","warp","localizations","extension")
         cls.write(cls.build/".gitmodules", "".join(f'[submodule "{name}"]\n\tpath = {name}\n' for name in modules))
-        standalone=("config","vault","release","localizations","gvisor","sdk","mmm","goidenticons","connect","glog","quic-go","sidecar","userwireguard","examples","xops")
+        standalone=("config","vault","release","localizations","gvisor","sdk","mmm","goidenticons","connect","glog","quic-go","sidecar","operator-core","userwireguard","examples","xops")
         for name in (*standalone, *("build/"+n for n in modules)):
             repo=cls.root/name
             repo.mkdir(parents=True,exist_ok=True)
@@ -218,15 +218,16 @@ class CanonicalEntrypoint(unittest.TestCase):
             cls.commit_repo(repo)
         cls.write(cls.build/".gitignore", "".join(name+"/\n" for name in modules)+"changelogs/\nout\n")
         cls.commit_repo(cls.build)
-        # sidecar is a tagged component here (release-state.py
-        # TAGGED_COMPONENTS), with smtpproof's nested tag beside its own
+        # sidecar and operator-core are tagged components here (release-state.py
+        # TAGGED_COMPONENTS), each with its nested module's tag beside its own
         for repo in [cls.build,*(cls.build/name for name in modules)]:
             subprocess.run([cls.real_git,"-C",str(repo),"remote","add","origin",str(repo)],check=True,capture_output=True)
             for offset in (0,2,3) if repo==cls.build else (0,):
                 version=VERSION.rsplit("-",1)[0]+"-"+str(int(VERSION.rsplit("-",1)[1])+offset)
                 subprocess.run([cls.real_git,"-C",str(repo),"tag","v"+version],check=True,capture_output=True)
-                if repo==cls.build/"sidecar":
-                    subprocess.run([cls.real_git,"-C",str(repo),"tag","smtpproof/v"+version],check=True,capture_output=True)
+                nested={"sidecar":"smtpproof","operator-core":"coretest"}.get(repo.name)
+                if nested:
+                    subprocess.run([cls.real_git,"-C",str(repo),"tag",nested+"/v"+version],check=True,capture_output=True)
         for name in ("sdk/build/go.sum","sdk/cgo/go.sum","sdk/js/go.sum"):
             cls.write(cls.build/name,"pinned generated module graph\n")
         cls.write(cls.build/"sdk/cgo/go.mod", "module fixture.invalid/sdk\n\ngo 1.27.4\n")
