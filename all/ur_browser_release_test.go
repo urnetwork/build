@@ -42,7 +42,8 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 		{"service":"dns","host":"dns.example.test","tcp":443},
 		{"service":"platform","host":"platform.example.test","tcp":443}
 	]}`)
-	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n")
+	copyTestContent(t, filepath.Join(builder, "Makefile"), "build_sidecar_wasm:\n\ttest ! -e wasm/sidecar.wasm\n\tmkdir -p wasm\n\tprintf 'candidate wasm' > wasm/sidecar.wasm\n\tprintf '// matching runtime' > wasm/wasm_exec.js\n"+
+		"build_sidecar_store_wasm:\n\ttest ! -e wasm/sidecar-store.wasm\n\tprintf 'candidate store wasm' > wasm/sidecar-store.wasm\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
 	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
@@ -119,9 +120,13 @@ builder_message() { :; }
 			t.Fatalf("%s differs from the release's: %v", name, err)
 		}
 	}
-	wasmHash := fmt.Sprintf("%x", sha256.Sum256([]byte(served["v1/sidecar.wasm"])))
-	if !strings.Contains(served["v1/loader.js"], wasmHash) || !strings.HasPrefix(served["v1/worker.js"], "// matching runtime") {
-		t.Fatal("served loader pin or Worker runtime differs from the candidate")
+	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm"} {
+		if !strings.Contains(served["v1/loader.js"], fmt.Sprintf("%x", sha256.Sum256([]byte(served[name])))) {
+			t.Fatalf("the served loader doesn't pin the candidate's %s", name)
+		}
+	}
+	if !strings.HasPrefix(served["v1/worker.js"], "// matching runtime") {
+		t.Fatal("the served Worker's runtime differs from the candidate's")
 	}
 	statement, err := os.ReadFile(filepath.Join(published, "ur-release.json"))
 	if err != nil {
