@@ -89,9 +89,9 @@ func TestEpochFreezeReadsTheChainBeforeEveryPromotionAndChangesNothingAwayFromAB
 			}
 			gated++
 		}
-		// grafana, 9 staged services in 4 waves, gossip
-		if gated != 38 {
-			t.Fatalf("report %s: gated promotions = %d, want 38", report, gated)
+		// grafana, 16 staged services in 4 waves, gossip, smtpedge, 2 hosts' dns signers
+		if gated != 69 {
+			t.Fatalf("report %s: gated promotions = %d, want 69", report, gated)
 		}
 	}
 }
