@@ -52,11 +52,11 @@ TOOLS = (("go", "version"), ("java", "-version"), ("node", "--version"),
          ("docker", "--version"), ("zig", "version"), ("python3", "--version"))
 # This is the exact set tagged by immutable preparation in run.sh. gvisor and
 # standalone candidate inputs are source-pinned but are not release-tagged.
-TAGGED_COMPONENTS = ("glog", "quic-go", "connect", "userwireguard", "goidenticons", "proxy", "sidecar",
-                     "sdk", "sn", "server", "openwrt", "android", "apple", "windows", "linux", "web",
+TAGGED_COMPONENTS = ("glog", "quic-go", "connect", "operator-core", "userwireguard", "goidenticons", "proxy",
+                     "sidecar", "sdk", "sn", "server", "openwrt", "android", "apple", "windows", "linux", "web",
                      "warp", "localizations", "extension")
 # A nested module's tag sits under its directory, beside its repository's own tag.
-NESTED_TAG_PREFIXES = {"sidecar": ("smtpproof/",)}
+NESTED_TAG_PREFIXES = {"operator-core": ("coretest/",), "sidecar": ("smtpproof/",)}
 
 
 class Refusal(Exception):
@@ -403,7 +403,8 @@ def repositories(workspace):
     build = workspace / "build"
     repos = {"build": build}
     for name in ("config", "vault", "release", "localizations", "gvisor", "sdk", "mmm",
-                 "goidenticons", "connect", "glog", "quic-go", "sidecar", "userwireguard", "examples", "xops"):
+                 "goidenticons", "connect", "glog", "quic-go", "sidecar", "operator-core", "userwireguard", "examples",
+                 "xops"):
         repos[name] = workspace / name
     lines = git(build, "config", "--file", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$")
     for line in lines.decode().splitlines():
@@ -555,8 +556,9 @@ def published_refs_snapshot(workspace, version):
         for tag in tags:
             commit = git(repo, "rev-parse", "--verify", tag + "^{commit}").decode().strip()
             # SDK intentionally commits generated nested lockfiles after its
-            # immutable root-module tag, and sidecar its untagged nested modules
-            # after both of its tags. Each must still descend from its tag.
+            # immutable root-module tag, operator-core its coretest module, and
+            # sidecar its untagged nested modules after both of its tags. Each
+            # must still descend from its tag.
             git(repo, "merge-base", "--is-ancestor", commit, "HEAD")
             refs[tag] = commit
         result["build" + ("/" + component if component else "")] = {
