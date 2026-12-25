@@ -4,8 +4,7 @@
 # ur-<version>-<pkgarch>.pkg.tar.zst from the one template ur/nfpm.yaml, by nfpm v2.47.0 in
 # build/all/linux's daemon image, which pins and checksums it and which build-linux.sh builds earlier in
 # the same release. Each holds /usr/bin/ur and the git helper links, with ur and ur-engine in /usr/lib/ur/<version>/,
-# the local engine's helper (DESIGN-COMPUTE §6.5), ur-go-tool and ur-go-library.zip, the compiler and the library of Go
-# apps (§58.3), and LICENSE and NOTICE under /usr/share/doc/ur; no
+# the local engine's helper (DESIGN-COMPUTE §6.5), and LICENSE and NOTICE under /usr/share/doc/ur; no
 # dependency, maintainer script or unit (Q-CORE-3). Then
 # ur/distro-smoke.sh installs each on its distributions with no network, and removes it.
 #
@@ -46,8 +45,6 @@ ur_nfpm_render() {
     -e "s|@VERSION_RELEASE@|$VERSION_RELEASE|g" \
     -e "s|@BINARY@|/stage/ur|g" \
     -e "s|@ENGINE@|/stage/ur-engine|g" \
-    -e "s|@GO_TOOL@|/stage/ur-go-tool|g" \
-    -e "s|@GO_LIBRARY@|/stage/ur-go-library.zip|g" \
     -e "s|@LICENSE@|/stage/LICENSE|g" \
     -e "s|@NOTICE@|/stage/NOTICE|g" \
     "$here/ur/nfpm.yaml"
@@ -55,7 +52,6 @@ ur_nfpm_render() {
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-[ -s "$UR_BIN_DIR/ur-go-library.zip" ] || ur_die "no ur-go-library.zip at $UR_BIN_DIR/ur-go-library.zip"
 for arch in amd64 arm64; do
   case "$arch" in
     amd64) package_arch=x86_64 ;;
@@ -65,12 +61,9 @@ for arch in amd64 arm64; do
   mkdir -p "$stage"
   [ -s "$UR_BIN_DIR/linux/$arch/ur" ] || ur_die "no linux/$arch ur at $UR_BIN_DIR/linux/$arch/ur"
   [ -s "$UR_BIN_DIR/linux/$arch/ur-engine" ] || ur_die "no linux/$arch ur-engine at $UR_BIN_DIR/linux/$arch/ur-engine"
-  [ -s "$UR_BIN_DIR/linux/$arch/ur-go-tool" ] || ur_die "no linux/$arch ur-go-tool at $UR_BIN_DIR/linux/$arch/ur-go-tool"
   cp "$UR_BIN_DIR/linux/$arch/ur" "$stage/ur"
   cp "$UR_BIN_DIR/linux/$arch/ur-engine" "$stage/ur-engine"
-  cp "$UR_BIN_DIR/linux/$arch/ur-go-tool" "$stage/ur-go-tool"
-  cp "$UR_BIN_DIR/ur-go-library.zip" "$stage/ur-go-library.zip"
-  chmod 0755 "$stage/ur" "$stage/ur-engine" "$stage/ur-go-tool"
+  chmod 0755 "$stage/ur" "$stage/ur-engine"
   cp "$sidecar_module/LICENSE" "$sidecar_module/NOTICE" "$stage/"
   ur_nfpm_render "$arch" > "$stage/nfpm.yaml"
   for packager in deb rpm archlinux; do

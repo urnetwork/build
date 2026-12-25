@@ -41,8 +41,8 @@ func TestGoAppsAreBuiltOnceAndCheckedAgain(t *testing.T) {
 	writeTestScript(t, filepath.Join(directory, "tools", "make"), `#!/bin/sh
 for argument in "$@"; do case "$argument" in OUT=*) out="${argument#OUT=}" ;; esac; done
 [ ! -e "$out/go-apps" ] || exit 41
-mkdir -p "$out/go-apps/lib" "$out/linux/amd64"
-echo list > "$out/go-apps/manifest.json"; echo a > "$out/go-apps/lib/a b.a"; echo tool > "$out/linux/amd64/ur-go-tool"
+mkdir -p "$out/go-apps/lib"
+echo list > "$out/go-apps/manifest.json"; echo a > "$out/go-apps/lib/a b.a"; echo tool > "$out/go-apps/go-tool.wasm"
 `)
 	if output, err := runGoApps(t, directory, "go_apps_check"); err == nil {
 		t.Fatalf("a release without the toolchain went on:\n%s", output)
@@ -54,7 +54,7 @@ echo list > "$out/go-apps/manifest.json"; echo a > "$out/go-apps/lib/a b.a"; ech
 	made := filepath.Join(directory, "out", "go-apps")
 	for _, change := range []func() error{
 		func() error {
-			return os.WriteFile(filepath.Join(made, "linux", "amd64", "ur-go-tool"), []byte("other\n"), 0o700)
+			return os.WriteFile(filepath.Join(made, "go-apps", "go-tool.wasm"), []byte("other\n"), 0o600)
 		},
 		func() error { return os.Remove(filepath.Join(made, "go-apps", "lib", "a b.a")) },
 	} {
@@ -184,7 +184,7 @@ go_apps_preflight`, "preflight", componentFunctions(t, "go_apps_preflight"))
 // A release whose sidecar, sdk or site lacks its part stops at its start and names it.
 func TestGoAppsPreflightNamesTheMissingPart(t *testing.T) {
 	parts := map[string]string{
-		"sidecar/cli/Makefile": "build:\n\ttrue\ngo-apps:\n\ttrue\n",
+		"sidecar/cli/Makefile": "GO_APPS ?=\nbuild:\n\ttrue\ngo-apps:\n\ttrue\n",
 		"sdk/goapp/pack.mjs":   "pack\n",
 		"warp/mmm/ur.io/react/scripts/stage-go-toolchain.mjs":                   "stage\n",
 		"warp/mmm/ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js": "export\n",
@@ -213,6 +213,18 @@ go_apps_preflight`, "preflight", functions)
 		} else if err == nil || !strings.Contains(string(output), strings.TrimPrefix(missing, "warp/")) {
 			t.Errorf("without %s: %v\n%s", missing, err, output)
 		}
+	}
+	// a sidecar whose ur has no compiler inside
+	home := t.TempDir()
+	for name, content := range parts {
+		copyTestContent(t, filepath.Join(home, name), strings.Replace(content, "GO_APPS ?=\n", "", 1))
+	}
+	command := exec.Command("zsh", "-f", "-c", `builder_message() { print -r -- "$1" }
+eval "$1"
+go_apps_preflight`, "preflight", functions)
+	command.Env = environmentWith("BUILD_HOME="+home, "WARP_HOME="+filepath.Join(home, "warp"))
+	if output, err := command.CombinedOutput(); err == nil || !strings.Contains(string(output), "takes no GO_APPS") {
+		t.Errorf("a sidecar from before: %v\n%s", err, output)
 	}
 }
 

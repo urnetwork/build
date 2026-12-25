@@ -1043,8 +1043,8 @@ remove_retired_submodule_checkouts () {
     done
 }
 
-# What the apps, ur and ur.io build Go apps with (sidecar DESIGN-COMPUTE.md 58.3): the folder go-apps, ur's native compilers
-# in <os>/<arch> and its library's zip. Made once, in the preparation below, and taken from here by all of them.
+# What the apps, ur and ur.io build Go apps with (sidecar DESIGN-COMPUTE.md 58.3): the folder go-apps, with
+# the compiler as wasm and the library. ur gets both inside itself. Made once, in the preparation below, and taken from here by all of them.
 export UR_GO_APPS_DIR="${BUILD_OUT:-$BUILD_HOME/out}/go-apps"
 # Whether the iPhone's and iPad's app has them (owner's decision 1351): UR_PHONE_GO_APPS=NO leaves them out, in case App
 # Review refuses them. The other apps always have them.
@@ -1059,6 +1059,10 @@ go_apps_preflight () {
     fi
     if ! grep -q '^go-apps:' "$BUILD_HOME/sidecar/cli/Makefile" 2>/dev/null; then
         builder_message "error: sidecar/cli/Makefile has no go-apps target, so no app could build Go apps"
+        return 1
+    fi
+    if ! grep -q '^GO_APPS ' "$BUILD_HOME/sidecar/cli/Makefile"; then
+        builder_message "error: sidecar/cli/Makefile takes no GO_APPS, so ur would come without the compiler of Go apps"
         return 1
     fi
     for part in "$BUILD_HOME/sdk/goapp/pack.mjs" "$WARP_HOME/mmm/ur.io/react/scripts/stage-go-toolchain.mjs" \

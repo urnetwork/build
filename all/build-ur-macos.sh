@@ -6,9 +6,7 @@
 #      as Contents/embedded.provisionprofile; and on arm64 the local engine's helper, ur-engine.app, id
 #      network.ur.cli.engine, at Contents/Helpers/ur-engine.app (Contents/Info.plist from
 #      ur/macos/ur-engine-Info.plist, Contents/MacOS/ur-engine), which macOS on Intel does not get: it has
-#      no engine build and gets remote models only (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row). On both,
-#      the compiler of Go apps, Contents/Helpers/ur-go-tool, signed as the helper is but with no entitlement,
-#      and its library, Contents/Resources/ur-go-library.zip (§58.3).
+#      no engine build and gets remote models only (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row).
 #   2. On arm64, ur-engine.app first: codesign with the same identity, the hardened runtime, a timestamp
 #      and ur/macos/ur-engine.entitlements (the App Sandbox, read-only on the engine and model
 #      directories, library validation off for it alone), and codesign --verify; then ur.app around it:
@@ -75,9 +73,6 @@ trap 'rm -rf "$work"' EXIT
 profile="$(ur_macos_profile "$work")"
 [[ -n "$profile" ]] || ur_macos_die "no unexpired \"$UR_MACOS_PROFILE_NAME\" profile in $MACOS_PROFILES_INSTALL_DIR, so ur.app has none to embed"
 
-go_library="$UR_BIN_DIR/ur-go-library.zip"
-[[ -s "$go_library" ]] || ur_macos_die "no ur-go-library.zip at $go_library"
-
 for arch in amd64 arm64; do
     case "$arch" in
         amd64) host_architecture=x86_64 ;;
@@ -93,12 +88,10 @@ for arch in amd64 arm64; do
             engine=''
             ;;
     esac
-    go_tool="$UR_BIN_DIR/darwin/$arch/ur-go-tool"
-    [[ -s "$go_tool" ]] || ur_macos_die "no darwin/$arch ur-go-tool at $go_tool"
     stage="$work/$arch"
     app="$stage/ur.app"
     print -r -- ">>> ur.app for darwin/$arch"
-    ur_macos_bundle "$app" "$binary" "$engine" "$application_identity" "$profile" "$go_tool" "$go_library"
+    ur_macos_bundle "$app" "$binary" "$engine" "$application_identity" "$profile"
     macos_notarize_and_staple "$app"
     spctl --assess --type execute -vv "$app"
 

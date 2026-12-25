@@ -67,9 +67,7 @@ func newUrLinuxHarness(t *testing.T) *urLinuxHarness {
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur"), "binary "+arch+"\n")
 		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur-engine"), "engine "+arch+"\n")
-		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur-go-tool"), "compiler "+arch+"\n")
 	}
-	copyTestContent(t, filepath.Join(directory, "bin", "ur-go-library.zip"), "library\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "LICENSE"), "license\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
 	for _, path := range []string{self.capture, self.out} {
@@ -213,7 +211,7 @@ func TestPackageShipsNoUnitOrScript(t *testing.T) {
 		}
 	}
 	base := "/usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@"
-	want := []string{"/usr/share/doc/ur", base, base + "/ur", "/usr/bin/ur", "/usr/bin/git-credential-ur", "/usr/bin/git-remote-ur", base + "/ur-engine", base + "/ur-go-tool", base + "/ur-go-library.zip", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
+	want := []string{"/usr/share/doc/ur", base, base + "/ur", "/usr/bin/ur", "/usr/bin/git-credential-ur", "/usr/bin/git-remote-ur", base + "/ur-engine", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
 	if !slices.Equal(destinations, want) {
 		t.Errorf("the packages install %v, want %v", destinations, want)
 	}
@@ -303,14 +301,14 @@ func TestLinuxPackagesShipTheEngineAndTheGoCompiler(t *testing.T) {
 				t.Errorf("%s package lacks stable link %s", arch, link)
 			}
 		}
-		for name, mode := range map[string]string{"ur-engine": "0755", "ur-go-tool": "0755", "ur-go-library.zip": "0644"} {
+		for name, mode := range map[string]string{"ur": "0755", "ur-engine": "0755"} {
 			if !strings.Contains(rendered, "  - src: \"/stage/"+name+"\"\n    dst: /usr/lib/ur/"+urTestVersion+"/"+name+"\n    file_info:\n      mode: "+mode+"\n") {
 				t.Errorf("the %s template does not install %s beside ur:\n%s", arch, name, rendered)
 			}
 		}
 	}
 	for name, says := range map[string]string{
-		"linux/arm64/ur-engine": "no linux/arm64 ur-engine", "linux/arm64/ur-go-tool": "no linux/arm64 ur-go-tool", "ur-go-library.zip": "no ur-go-library.zip",
+		"linux/amd64/ur": "no linux/amd64 ur", "linux/arm64/ur-engine": "no linux/arm64 ur-engine",
 	} {
 		missing := newUrLinuxHarness(t)
 		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {

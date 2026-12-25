@@ -2,20 +2,20 @@
 # Build ur's release artifacts (DESIGN.md §4.10; REPO-M1-01 to REPO-M1-03): the 14 files of
 # all/ur/artifacts.txt, for darwin, linux and windows on amd64 and arm64.
 #
-#   1. ur for the six targets, by sidecar/cli's `make build`: CGO_ENABLED=0 -trimpath,
+#   1. The compiler and the library of Go apps, by `make go-apps`, then ur for the six targets with both inside, by
+#      sidecar/cli's `make build` (DESIGN-COMPUTE §58.3): CGO_ENABLED=0 -trimpath,
 #      GOEXPERIMENT=greenteagc, -ldflags "-w -s" (plan-REPO-small-readings #13); and ur-engine, the local
 #      engine's helper, by `make engine` with the same flags and the ur_engine tag, for the four targets
 #      with an engine build, darwin/arm64, linux/amd64, linux/arm64 and windows/amd64; macOS on Intel and
 #      Windows on arm64 get remote models only, so none for them (DESIGN-COMPUTE §6.5, Appendix D's §4.10
-#      row; INFER-M11-05). Then the compiler and the library of Go apps, by `make go-apps`: ur-go-tool for
-#      each of the six targets, and ur-go-library.zip, one file for all of them (DESIGN-COMPUTE §58.3).
+#      row; INFER-M11-05).
 #   2. Each binary must keep cli's gVisor fork and connect's sctp fork, read by go version -m: the
 #      release fixture strips every replace and cannot see this (reading 3).
 #   3. sidecar's TestHygieneReleaseBinary over all ten, the row that refuses a release leg built with
 #      sidecar_testhooks.
-#   4. This host's ur runs --version, and on a release tree prints the release's version.
+#   4. This host's ur runs --version, and on a release tree prints the release's version, and it has the compiler.
 #   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine,
-#      ur-go-tool, ur-go-library.zip, LICENSE and NOTICE.
+#      LICENSE and NOTICE.
 #   6. build-ur-macos.sh: the notarized ur.app's .tar.gz and .pkg (REPO-M1-02).
 #   7. build-ur-linux.sh: the .deb, .rpm and .pkg.tar.zst (REPO-M1-03).
 #   8. build-ur-windows.sh: the signed .zip (REPO-M1-03).
@@ -75,29 +75,20 @@ for document in LICENSE NOTICE; do
 done
 
 echo ">>> ur $EXTERNAL_WARP_VERSION for six targets, SOURCE_DATE_EPOCH $SOURCE_DATE_EPOCH"
-"$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO"
+go_apps="${UR_GO_APPS_DIR:-$work/bin}"
+if [ -z "${UR_GO_APPS_DIR:-}" ]; then
+  echo ">>> the compiler and the library of Go apps"
+  "$MAKE" -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$go_apps" GO="$GO"
+fi
+"$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO" GO_APPS="$go_apps"
 echo ">>> ur-engine for the four targets with an engine build"
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO"
-if [ -n "${UR_GO_APPS_DIR:-}" ]; then
-  # what is missing here is named below
-  for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
-    cp "$UR_GO_APPS_DIR/$target"/ur-go-tool* "$work/bin/$target/" || true
-  done
-  cp "$UR_GO_APPS_DIR/ur-go-library.zip" "$work/bin/ur-go-library.zip" || true
-else
-  echo ">>> the compiler and the library of Go apps"
-  "$MAKE" -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$work/bin" GO="$GO"
-fi
-[ -s "$work/bin/ur-go-library.zip" ] || ur_die "no ur-go-library.zip of make go-apps at ${UR_GO_APPS_DIR:-$work/bin}"
 
 binaries=()
 for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
   binary="$work/bin/$target/ur"
   engine="$work/bin/$target/ur-engine"
-  go_tool="$work/bin/$target/ur-go-tool"
-  case "$target" in windows/*) binary="$binary.exe" engine="$engine.exe" go_tool="$go_tool.exe" ;; esac
-  # Go's own compiler and no program of sidecar's, so the checks below, for its forks and its tags, aren't for it
-  [ -s "$go_tool" ] || ur_die "no ur-go-tool of make go-apps for $target at ${UR_GO_APPS_DIR:-$work/bin}"
+  case "$target" in windows/*) binary="$binary.exe" engine="$engine.exe" ;; esac
   [ -s "$binary" ] || ur_die "make build wrote no ur for $target at $binary"
   binaries+=("$binary")
   case "$target" in
@@ -153,12 +144,16 @@ esac
 if [ "$sidecar_module" != "$BUILD_HOME/sidecar" ] && [ "$version_line" != "ur $WARP_VERSION" ]; then
   ur_die "the release's ur prints $version_line, not ur $WARP_VERSION: the Version sed did not reach it"
 fi
+# a folder that isn't there: a ur with the compiler inside answers about the folder
+go_answer="$("$work/bin/$host_target/ur" go build "$work/no-such-folder" 2>&1)" || true
+case "$go_answer" in
+  *"came without the Go compiler"*) ur_die "ur for $host_target was built without the compiler of Go apps" ;;
+esac
 echo ">>> $host_target: $version_line"
 
 for arch in amd64 arm64; do
   "$URARCHIVE" tar -o "$OUT_DIR/ur-$EXTERNAL_WARP_VERSION-linux-$arch.tar.gz" -mtime "$SOURCE_DATE_EPOCH" \
     "ur=$work/bin/linux/$arch/ur" "git-remote-ur@ur" "git-credential-ur@ur" "ur-engine=$work/bin/linux/$arch/ur-engine" \
-    "ur-go-tool=$work/bin/linux/$arch/ur-go-tool" "ur-go-library.zip=$work/bin/ur-go-library.zip" \
     "LICENSE=$sidecar_module/LICENSE" "NOTICE=$sidecar_module/NOTICE"
 done
 

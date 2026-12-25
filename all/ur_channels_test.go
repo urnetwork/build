@@ -360,7 +360,7 @@ func TestFormulaIsLinuxOnly(t *testing.T) {
 	for _, want := range []string{
 		"class Ur < Formula",
 		"depends_on :linux",
-		`libexec.install "ur", "ur-engine", "ur-go-tool", "ur-go-library.zip"`,
+		`libexec.install "ur", "ur-engine"` + "\n",
 		`bin.install_symlink libexec/"ur"` + "\n",
 		`bin.install_symlink libexec/"ur" => "git-remote-ur"`,
 		`bin.install_symlink libexec/"ur" => "git-credential-ur"`,

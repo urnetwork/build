@@ -5,7 +5,7 @@
 #
 #   ur-engine[.exe]   the confined program that runs a local model; none for Windows on arm64, which has no engine
 #   go-apps/          the compiler of Go apps as one wasm file, which the app runs itself, and its library: manifest.json,
-#                     go-tool.wasm, LICENSE and lib/, the same for every target. No native compiler: that is ur's alone
+#                     go-tool.wasm, LICENSE and lib/, the same for every target. No native compiler: none is made
 #
 # Both come from sidecar/cli's Makefile and are pure Go, so one host builds them for every target. run.sh makes them once
 # for a release and hands them on in UR_HELPER_DIR; build-linux.sh, linux/build-flatpak.sh and build-windows.sh make their
@@ -43,7 +43,7 @@ fi
 go_apps="${UR_GO_APPS_DIR:-$work}/go-apps"
 if [ -z "${UR_GO_APPS_DIR:-}" ]; then
   echo ">>> the compiler and the library of Go apps"
-  make -C "$BUILD_HOME/sidecar/cli" go-apps TARGETS= OUT="$work"
+  make -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$work"
 fi
 
 for target in "$@"; do
