@@ -26,8 +26,8 @@ smoke() {
         test \"\$(readlink -f \"\$(command -v \$cmd)\")\" = /usr/lib/ur/$version/ur
       done
       test -x /usr/lib/ur/$version/ur-engine
-      test -x /usr/lib/ur/$version/ur-go-tool
-      test -s /usr/lib/ur/$version/ur-go-library.zip
+      # a folder that isn't there: a ur with the compiler of Go apps inside answers about the folder
+      if ur go build /no-such-folder 2>&1 | grep 'came without the Go compiler'; then exit 1; fi
       $remove
       for path in /usr/lib/ur/$version /usr/bin/ur /usr/bin/git-credential-ur /usr/bin/git-remote-ur /usr/share/doc/ur; do
         if [ -e \"\$path\" ] || [ -L \"\$path\" ]; then echo \"\$path is left after the removal\" >&2; exit 1; fi

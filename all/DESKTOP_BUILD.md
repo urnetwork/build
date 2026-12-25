@@ -130,7 +130,7 @@ The AppImage, the Flatpak and the MSIs carry what the app runs while a person us
 - `ur-engine[.exe]`, the confined program for a local model. Not on Windows on arm64, which has no engine.
 - `go-apps/`, the compiler of Go apps as one wasm file, which the app runs itself, and its library.
 
-The Mac apps have neither, and no package has `ur`'s native Go compiler, `ur-go-tool`. One in a place that isn't its own is
+The Mac apps have neither. `ur` has its own compiler inside itself. A native one, `ur-go-tool`, is in no package, and is
 refused as `ur` is.
 
 ## run.sh flow (added after the macOS app build)

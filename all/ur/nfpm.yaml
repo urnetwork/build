@@ -12,8 +12,7 @@
 # (CORE-M1-12). git-remote-ur is a link to ur, which dispatches on argv[0]. ur-engine, the local
 # engine's helper, sits beside ur, where the daemon starts it; it confines itself with Landlock and a
 # seccomp filter before it loads anything, and pulls its engine's libraries at first use, so it too
-# depends on nothing the package names (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row; INFER-M11-05). ur-go-tool
-# and ur-go-library.zip, the compiler and the library of Go apps, are looked for there too (§58.3).
+# depends on nothing the package names (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row; INFER-M11-05).
 name: ur
 arch: "@ARCH@"
 platform: linux
@@ -62,18 +61,6 @@ contents:
     dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@/ur-engine
     file_info:
       mode: 0755
-      owner: root
-      group: root
-  - src: "@GO_TOOL@"
-    dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@/ur-go-tool
-    file_info:
-      mode: 0755
-      owner: root
-      group: root
-  - src: "@GO_LIBRARY@"
-    dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@/ur-go-library.zip
-    file_info:
-      mode: 0644
       owner: root
       group: root
   - src: "@LICENSE@"

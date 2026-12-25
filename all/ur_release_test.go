@@ -104,15 +104,17 @@ func writeTestScript(t *testing.T, path string, content string) {
 }
 
 // make: build writes the six targets' ur, engine the four targets' ur-engine (UR_STUB_ENGINE_TARGETS in place of
-// them where set), go-apps the six targets' ur-go-tool (without $UR_STUB_NO_GO_TOOL's) and the one library
-// (none with UR_STUB_NO_GO_LIBRARY), each a script printing its name and target.
+// them where set), each a script printing its name and target; go-apps the toolchain, without which
+// build stops. ur go says $UR_STUB_GO_SAYS.
 const urStubMake = `#!/bin/sh
 printf 'make %s\n' "$*" >> "$UR_STUB_LOG"
 out=""
 goal=build
+go_apps=""
 for argument in "$@"; do
     case "$argument" in
         OUT=*) out="${argument#OUT=}" ;;
+        GO_APPS=*) go_apps="${argument#GO_APPS=}" ;;
         build | engine | go-apps) goal="$argument" ;;
     esac
 done
@@ -123,16 +125,19 @@ if [ "$goal" = engine ]; then
     targets="${UR_STUB_ENGINE_TARGETS:-darwin/arm64 linux/amd64 linux/arm64 windows/amd64}"
 fi
 if [ "$goal" = go-apps ]; then
-    base=ur-go-tool
-    mkdir -p "$out"
-    [ -n "${UR_STUB_NO_GO_LIBRARY:-}" ] || echo library > "$out/ur-go-library.zip"
+    mkdir -p "$out/go-apps"
+    echo list > "$out/go-apps/manifest.json"
+    exit 0
+fi
+if [ "$goal" = build ] && [ ! -s "$go_apps/go-apps/manifest.json" ]; then
+    echo "make build: no toolchain at $go_apps" >&2
+    exit 2
 fi
 for target in $targets; do
-    [ "$base $target" != "ur-go-tool ${UR_STUB_NO_GO_TOOL:-}" ] || continue
     name=$base
     case "$target" in windows/*) name=$base.exe ;; esac
     mkdir -p "$out/$target"
-    printf '#!/bin/sh\necho "%s %s"\n' "$base" "$target" > "$out/$target/$name"
+    printf '#!/bin/sh\n[ "$1" != go ] || { echo "${UR_STUB_GO_SAYS:-no such folder}" >&2; exit 1; }\necho "%s %s"\n' "$base" "$target" > "$out/$target/$name"
     chmod 0755 "$out/$target/$name"
 done
 `
@@ -286,8 +291,8 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(steps) != 7 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli build OUT=") ||
-		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli engine OUT=") || !strings.HasPrefix(steps[2], "make -C "+home.directory+"/sidecar/cli go-apps OUT=") ||
+	if len(steps) != 7 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli go-apps OUT=") ||
+		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli build OUT=") || !strings.HasPrefix(steps[2], "make -C "+home.directory+"/sidecar/cli engine OUT=") ||
 		!strings.HasPrefix(steps[3], "go test ") || steps[4] != "macos" || steps[5] != "linux" || steps[6] != "windows" {
 		t.Errorf("build-ur.sh ran %q", steps)
 	}
@@ -323,37 +328,41 @@ func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
 	}
 }
 
-// Without the compiler of Go apps for one of the six targets, or without their library, the build stops before any package is
-// made (DESIGN-COMPUTE §58.3).
-func TestBuildUrShipsTheGoCompilerForEveryTarget(t *testing.T) {
-	for _, missing := range []string{"UR_STUB_NO_GO_LIBRARY=1", "UR_STUB_NO_GO_TOOL=darwin/amd64", "UR_STUB_NO_GO_TOOL=windows/arm64"} {
+// Every ur has the compiler and the library of Go apps inside (DESIGN-COMPUTE §58.3): build gets what go-apps made, by this
+// script or by the release before it, and a ur that says it came without them is no release.
+func TestBuildUrPutsTheGoCompilerInside(t *testing.T) {
+	home := newUrBuildHome(t)
+	if code, output := home.run(); code != 0 {
+		t.Fatalf("build-ur.sh failed: %d\n%s", code, output)
+	}
+	log, err := os.ReadFile(home.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := regexp.MustCompile(`(?m)^make -C \S+ go-apps OUT=(\S+) `).FindStringSubmatch(string(log))
+	if made == nil || !strings.Contains(string(log), " GO_APPS="+made[1]+"\n") {
+		t.Errorf("make build doesn't get what make go-apps made:\n%s", log)
+	}
+
+	// a release that made it already hands it over, and make isn't asked again
+	home = newUrBuildHome(t)
+	folder := filepath.Join(home.directory, "out", "go-apps")
+	copyTestContent(t, filepath.Join(folder, "go-apps", "manifest.json"), "list\n")
+	if code, output := home.run("UR_GO_APPS_DIR=" + folder); code != 0 {
+		t.Fatalf("build-ur.sh failed with the release's toolchain: %d\n%s", code, output)
+	}
+	if log, err := os.ReadFile(home.log); err != nil || strings.Contains(string(log), " go-apps ") || !strings.Contains(string(log), " GO_APPS="+folder+"\n") {
+		t.Errorf("make go-apps ran again, or build got another folder: %v\n%s", err, log)
+	}
+
+	for _, broken := range []string{"UR_GO_APPS_DIR=" + t.TempDir(), "UR_STUB_GO_SAYS=ur: this ur came without the Go compiler: install ur again from a release"} {
 		home := newUrBuildHome(t)
-		code, output := home.run(missing)
-		if code == 0 || !strings.Contains(output, "no ur-go-") {
-			t.Fatalf("%s went on: %d\n%s", missing, code, output)
+		if code, output := home.run(broken); code == 0 {
+			t.Fatalf("%s went on:\n%s", broken, output)
 		}
 		if written := home.written(); len(written) != 0 {
 			t.Errorf("a refused build wrote %v", written)
 		}
-	}
-	// a release that made them already hands them over, and make isn't asked again
-	home := newUrBuildHome(t)
-	made := filepath.Join(home.directory, "out", "go-apps")
-	copyTestContent(t, filepath.Join(made, "ur-go-library.zip"), "library\n")
-	for _, tool := range []string{"darwin/amd64/ur-go-tool", "darwin/arm64/ur-go-tool", "linux/amd64/ur-go-tool", "linux/arm64/ur-go-tool", "windows/amd64/ur-go-tool.exe", "windows/arm64/ur-go-tool.exe"} {
-		writeTestScript(t, filepath.Join(made, tool), "tool\n")
-	}
-	if code, output := home.run("UR_GO_APPS_DIR=" + made); code != 0 {
-		t.Fatalf("build-ur.sh failed with the release's files: %d\n%s", code, output)
-	}
-	if log, err := os.ReadFile(home.log); err != nil || strings.Contains(string(log), " go-apps ") {
-		t.Errorf("make go-apps ran again: %v\n%s", err, log)
-	}
-	if err := os.Remove(filepath.Join(made, "windows", "arm64", "ur-go-tool.exe")); err != nil {
-		t.Fatal(err)
-	}
-	if code, output := home.run("UR_GO_APPS_DIR=" + made); code == 0 || !strings.Contains(output, "no ur-go-tool of make go-apps for windows/arm64") {
-		t.Fatalf("a missing compiler went on: %d\n%s", code, output)
 	}
 }
 
@@ -390,10 +399,10 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 		if strings.HasPrefix(header.Name, "git-") && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
 			t.Errorf("%s is %c to %q, not a link to ur", header.Name, header.Typeflag, header.Linkname)
 		}
-		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine", "ur-go-tool"}, header.Name) {
+		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine"}, header.Name) {
 			t.Errorf("%s has the mode %o", header.Name, header.Mode)
 		}
-		if header.Name == "ur" || header.Name == "ur-engine" || header.Name == "ur-go-tool" {
+		if header.Name == "ur" || header.Name == "ur-engine" {
 			content, err := io.ReadAll(reader)
 			if err != nil {
 				t.Fatal(err)
@@ -403,7 +412,7 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine", "ur-go-library.zip", "ur-go-tool"}; !slices.Equal(names, want) {
+	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
 		t.Errorf("the archive holds %v, want %v", names, want)
 	}
 }

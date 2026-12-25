@@ -37,7 +37,7 @@ win_ssh() {
         *sign-ur.ps1*)
             printf 'sign\n' >> "$UR_STUB_EVENTS"
             [ "${UR_STUB_SIGN:-}" = fail ] && return 1
-            for exe in amd64/ur.exe amd64/ur-engine.exe arm64/ur.exe amd64/ur-go-tool.exe arm64/ur-go-tool.exe; do
+            for exe in amd64/ur.exe amd64/ur-engine.exe arm64/ur.exe; do
                 [ -f "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe" ] || return 1
                 [ "${UR_STUB_SIGN:-}" = none ] || printf 'SIGNATURE' >> "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe"
             done
@@ -70,9 +70,7 @@ func newUrWindowsHarness(t *testing.T) *urWindowsHarness {
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
 	for _, arch := range []string{"amd64", "arm64"} {
 		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur.exe"), "MZ ur "+arch+"\n")
-		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur-go-tool.exe"), "MZ ur-go-tool "+arch+"\n")
 	}
-	copyTestContent(t, filepath.Join(directory, "bin", "ur-go-library.zip"), "library\n")
 	// the helper for amd64 alone: Windows on arm64 gets remote models only
 	copyTestContent(t, filepath.Join(directory, "bin", "windows", "amd64", "ur-engine.exe"), "MZ ur-engine amd64\n")
 	if err := os.MkdirAll(self.out, 0o700); err != nil {
@@ -170,9 +168,6 @@ func TestZipHoldsTheHelpersByteEqual(t *testing.T) {
 		if contents["ur.exe"] != "MZ ur "+arch+"\nSIGNATURE" {
 			t.Errorf("%s's ur.exe is %q, not the signed one", arch, contents["ur.exe"])
 		}
-		if contents["ur-go-tool.exe"] != "MZ ur-go-tool "+arch+"\nSIGNATURE" || contents["ur-go-library.zip"] != "library\n" {
-			t.Errorf("%s's compiler is %q and its library %q, not the signed one and the one built", arch, contents["ur-go-tool.exe"], contents["ur-go-library.zip"])
-		}
 		for _, helper := range []string{"git-remote-ur.exe", "git-credential-ur.exe"} {
 			if contents[helper] != contents["ur.exe"] {
 				t.Errorf("%s's %s differs from ur.exe", arch, helper)
@@ -199,9 +194,9 @@ func TestZipHoldsNoWintun(t *testing.T) {
 				}
 			}
 		})
-		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-go-library.zip", "ur-go-tool.exe", "ur.exe"}
+		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur.exe"}
 		if arch == "amd64" {
-			want = []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur-go-library.zip", "ur-go-tool.exe", "ur.exe"}
+			want = []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur.exe"}
 		}
 		if !slices.Equal(names, want) {
 			t.Errorf("%s's zip holds %v, want %v", arch, names, want)
@@ -219,7 +214,7 @@ func TestZipHoldsNoWintun(t *testing.T) {
 	if !strings.Contains(string(readme), `%LOCALAPPDATA%\Programs\URnetwork\`) || !strings.Contains(string(readme), "PATH") {
 		t.Errorf("README.txt does not name the folder and the PATH step")
 	}
-	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "ur-go-tool.exe", "ur-go-library.zip", "https://github.com/urnetwork/sidecar/releases"} {
+	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "Go compiler", "https://github.com/urnetwork/sidecar/releases"} {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("README.txt does not name %s", want)
 		}
@@ -247,7 +242,7 @@ func TestWindowsStepShipsTheEngineOnAmd64Alone(t *testing.T) {
 	if result := stray.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") || !strings.Contains(result.output, "never ships") {
 		t.Errorf("an arm64 helper was taken: %+v", result)
 	}
-	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur-go-tool.exe", "ur-go-library.zip"} {
+	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur.exe"} {
 		missing := newUrWindowsHarness(t)
 		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {
 			t.Fatal(err)
@@ -267,7 +262,7 @@ func TestWindowsStepShipsTheEngineOnAmd64Alone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, exe := range []string{`"amd64\ur-engine.exe"`, `"amd64\ur-go-tool.exe"`, `"arm64\ur-go-tool.exe"`} {
+	for _, exe := range []string{`"amd64\ur.exe"`, `"amd64\ur-engine.exe"`, `"arm64\ur.exe"`} {
 		if !strings.Contains(string(script), exe) {
 			t.Errorf("sign-ur.ps1 does not sign %s", exe)
 		}
