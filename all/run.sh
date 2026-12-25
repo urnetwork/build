@@ -3885,7 +3885,7 @@ $a"
     if [ "$1" ]; then android_apk="the app in this release"; fi
     RELEASE_BODY="$RELEASE_BODY
 
-On Android, ${android_apk} can't build Go apps, the small programs that you or your agents write in URnetwork. The version from Google Play can. The two can't replace each other: to change, you have to remove the app first, and what is stored only on that phone is then gone."
+On Android, ${android_apk} can't build Go apps, the small programs that you or your agents write in URnetwork. The version from Google Play can. The two can't replace each other: to change, you have to remove the app first, and what is stored only on that phone is then gone. An export of your storage, made before that, can be restored in the other app with your 12 words. Burner, Bot and Storage open there after three days."
 
     # THE FULL CHANGELOG, and this is the only place it goes.
     #
