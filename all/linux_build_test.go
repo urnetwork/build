@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -88,11 +87,7 @@ type linuxBuildRun struct {
 // environment entries, such as the UR_REQUIRE_* knobs.
 func runLinuxBuildFixture(t *testing.T, roles string, overrides ...string) linuxBuildRun {
 	t.Helper()
-	_, currentFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate the build.sh test")
-	}
-	script := filepath.Join(filepath.Dir(currentFile), "linux", "build.sh")
+	script := filepath.Join(rolloutRoot(t), "linux", "build.sh")
 
 	buildHome := t.TempDir()
 	binDir := filepath.Join(buildHome, "bin")

@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -25,11 +24,7 @@ const buildArchDistributionOption = "option('distribution', type : 'combo', choi
 // declares the distribution option or not, and returns the meson setup line.
 func buildArchMesonSetup(t *testing.T, role string, declaresDistribution bool) string {
 	t.Helper()
-	_, currentFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate the build-arch.sh test")
-	}
-	script := filepath.Join(filepath.Dir(currentFile), "linux", "build-arch.sh")
+	script := filepath.Join(rolloutRoot(t), "linux", "build-arch.sh")
 
 	root := t.TempDir()
 	binDir := filepath.Join(root, "bin")

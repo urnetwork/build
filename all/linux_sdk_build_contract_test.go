@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -35,11 +34,7 @@ printf 'partial archive\n' >"$FAKE_BUILD_HOME/sdk/cgo/build/URnetworkSdkLinux.zi
 
 func buildLinuxScript(t *testing.T) string {
 	t.Helper()
-	_, currentFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate Linux build contract test")
-	}
-	return filepath.Join(filepath.Dir(currentFile), "build-linux.sh")
+	return filepath.Join(rolloutRoot(t), "build-linux.sh")
 }
 
 func linuxSdkBuildFixture(t *testing.T) (buildHome, binDir, makeLog string) {

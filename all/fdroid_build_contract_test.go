@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,11 +16,7 @@ import (
 // environment setup that Docker uses, rather than a test-only copy.
 func fdroidContainerBuildFunction(t *testing.T) string {
 	t.Helper()
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate F-Droid build contract test")
-	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(filename), "build-fdroid.sh"))
+	data, err := os.ReadFile(filepath.Join(rolloutRoot(t), "build-fdroid.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
