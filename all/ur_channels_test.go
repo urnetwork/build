@@ -348,9 +348,9 @@ func TestChannelsRefuseSumsWithoutAnArtifact(t *testing.T) {
 	}
 }
 
-// The cask installs the notarized bundle whole and links both names to its executable, and parses as
+// The cask installs the notarized bundle whole and links its three names to its executable, and parses as
 // Ruby; the release's darwin archive holds that bundle at its top.
-func TestCaskInstallsTheBundleAndBothBinaries(t *testing.T) {
+func TestCaskInstallsTheBundleAndItsNames(t *testing.T) {
 	out, _ := renderChannels(t)
 	cask := channelFiles(t, out)[channelPath("cask")]
 	binaries := regexp.MustCompile(`(?m)^\s*binary (.*)$`).FindAllStringSubmatch(cask, -1)
@@ -358,7 +358,8 @@ func TestCaskInstallsTheBundleAndBothBinaries(t *testing.T) {
 	for _, binary := range binaries {
 		got = append(got, binary[1])
 	}
-	if want := []string{`"ur.app/Contents/MacOS/ur", target: "ur"`, `"ur.app/Contents/MacOS/ur", target: "git-remote-ur"`}; !slices.Equal(got, want) {
+	if want := []string{`"ur.app/Contents/MacOS/ur", target: "ur"`, `"ur.app/Contents/MacOS/ur", target: "git-remote-ur"`,
+		`"ur.app/Contents/MacOS/ur", target: "git-credential-ur"`}; !slices.Equal(got, want) {
 		t.Errorf("the cask's binary stanzas are %v, not %v", got, want)
 	}
 	for _, unwanted := range []string{"\n  app ", "\n  pkg ", "\n  installer ", "\n  artifact ", "linux"} {
@@ -396,6 +397,7 @@ func TestFormulaIsLinuxOnly(t *testing.T) {
 		"depends_on :linux",
 		`bin.install "ur"`,
 		`bin.install_symlink "ur" => "git-remote-ur"`,
+		`bin.install_symlink "ur" => "git-credential-ur"`,
 		`url "https://github.com/urnetwork/build/releases/download/v` + urTestVersion + `/ur-` + urTestVersion + `-linux-amd64.tar.gz"`,
 		`url "https://github.com/urnetwork/build/releases/download/v` + urTestVersion + `/ur-` + urTestVersion + `-linux-arm64.tar.gz"`,
 	} {
@@ -411,9 +413,9 @@ func TestFormulaIsLinuxOnly(t *testing.T) {
 	assertRubyParses(t, filepath.Join(out, filepath.FromSlash(channelPath("formula"))))
 }
 
-// winget installs the zip's two exes as portables under their own aliases, so git finds
-// git-remote-ur on PATH, and the three manifests agree.
-func TestWingetHasBothAliases(t *testing.T) {
+// winget installs ur.exe and git's two helpers as portables under aliases of their own, so git finds
+// the helpers on PATH, and the three manifests agree.
+func TestWingetHasEachAlias(t *testing.T) {
 	out, _ := renderChannels(t)
 	rendered := channelFiles(t, out)
 	installer := rendered[channelPath("installer")]
@@ -422,6 +424,7 @@ func TestWingetHasBothAliases(t *testing.T) {
 		"NestedInstallerFiles:\n" +
 			"  - RelativeFilePath: ur.exe\n    PortableCommandAlias: ur\n" +
 			"  - RelativeFilePath: git-remote-ur.exe\n    PortableCommandAlias: git-remote-ur\n" +
+			"  - RelativeFilePath: git-credential-ur.exe\n    PortableCommandAlias: git-credential-ur\n" +
 			"Installers:\n",
 		"  - Architecture: x64\n    InstallerUrl: https://github.com/urnetwork/build/releases/download/v" + urTestVersion + "/ur-" + urTestVersion + "-windows-amd64.zip\n",
 		"  - Architecture: arm64\n    InstallerUrl: https://github.com/urnetwork/build/releases/download/v" + urTestVersion + "/ur-" + urTestVersion + "-windows-arm64.zip\n",
@@ -434,7 +437,7 @@ func TestWingetHasBothAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range []string{`"ur.exe=`, `"git-remote-ur.exe=`} {
+	for _, entry := range []string{`"ur.exe=`, `"git-remote-ur.exe=`, `"git-credential-ur.exe=`} {
 		if !strings.Contains(string(windows), entry) {
 			t.Errorf("build-ur-windows.sh's zip no longer holds %s at its top, where the manifest looks", entry)
 		}
