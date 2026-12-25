@@ -11,6 +11,7 @@
 # The Sidecar repository is checked out at the commit, with the repositories its go.mod names beside it. KERNEL is the
 # folder with Debian's linux-source and linux-config packages (builder/kernel.sh), or a linux-image-ur-enclave.deb made
 # before. CACHE keeps what was fetched between runs. OUTPUT is a new directory.
+# The Go on PATH has the version that sidecar's go.mod names: ur's Makefile takes no other.
 set -euo pipefail
 
 if [ "$#" -ne 4 ] && [ "$#" -ne 5 ]; then
