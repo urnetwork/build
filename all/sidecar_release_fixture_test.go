@@ -272,6 +272,8 @@ func (self *releaseFixture) archive(name string) {
 		self.t.Fatal(err)
 	}
 	command := exec.Command("sh", "-c", `git -C "$1" archive HEAD | tar -x -C "$2"`, "fixture-archive", fixtureCheckout(self.t, name), destination)
+	// sidecar's handoff/ holds 3.9 GB in git-lfs, which no test reads: their pointers are enough
+	command.Env = append(os.Environ(), "GIT_LFS_SKIP_SMUDGE=1")
 	if output, err := command.CombinedOutput(); err != nil {
 		self.t.Fatalf("archive %s: %v\n%s", name, err, output)
 	}
