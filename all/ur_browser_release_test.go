@@ -18,10 +18,16 @@ import (
 // signing, promotion, signature verification and image input copies are real.
 func TestBrowserOriginServesTheSignedPromotion(t *testing.T) {
 	mmmSource := filepath.Join(rolloutRoot(t), "..", "..", "mmm")
-	makefile := filepath.Join(mmmSource, "mmm", "Makefile")
 	if _, err := os.Stat(filepath.Join(mmmSource, "sidecar.ur.io", "promoted.py")); os.IsNotExist(err) {
 		t.Skip("the mmm checkout is required for the browser image fixture")
 	}
+	// run.sh changes into mmm and runs make there, so make names stage.mjs by its physical path. With -f from
+	// another directory make keeps a linked checkout's path, for which stage.mjs does not take itself as the program.
+	mmmSource, err := filepath.EvalSymlinks(mmmSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makefile := filepath.Join(mmmSource, "mmm", "Makefile")
 	key, public := throwawayReleaseKey(t)
 	mmm := newPromoteMmm(t)
 	promotion := filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur")
