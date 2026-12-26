@@ -4149,6 +4149,17 @@ go_link_check "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/build"
 error_trap 'bringyourctl Go module link check'
 
 
+# The operators' control program for the sidecar's data and policies. It is a
+# file of this checkout like bringyourctl, not a published one.
+if release_build sidecarctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl/build"; then
+(cd $BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl && make)
+error_trap 'build sidecarctl'
+release_complete sidecarctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl/build"
+fi
+go_link_check "$BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl/build"
+error_trap 'sidecarctl Go module link check'
+
+
 if release_build proxy-socks "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build"; then
 (cd $BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks && make)
 error_trap 'build proxy socks'
