@@ -180,3 +180,38 @@ builder_message() { :; }
 	makeTarget("stage-sidecar-image", true, "")
 	unchanged("a refused release")
 }
+
+// The program for a browser's moving storage is uploaded and signed exactly where the candidate has it.
+func TestRunPublishesTheWholeProgramOnlyWhereItIsStaged(t *testing.T) {
+	section := componentRegion(t, "ur_browser_files=(", "# The cloud wizard's images")
+	for _, isStaged := range []bool{false, true} {
+		candidate := t.TempDir()
+		want := []string{}
+		for _, name := range browserTestFiles {
+			copyTestContent(t, filepath.Join(candidate, "v1", name), "browser fixture: "+name)
+			want = append(want, name)
+		}
+		if isStaged {
+			copyTestContent(t, filepath.Join(candidate, "v1", "sidecar-whole.wasm"), "the whole program")
+			want = append(want, "sidecar-whole.wasm")
+		}
+		publish := exec.Command("zsh", "-f", "-e", "-c", `github_release_upload() { test -s "$2" && print -r -- "upload $1"; }
+`+section+`
+print -rl -- "${ur_browser_sums[@]}"`)
+		publish.Env = environmentWith("UR_BROWSER_OUT=" + candidate)
+		output, err := publish.CombinedOutput()
+		if err != nil {
+			t.Fatalf("publish the browser files: %v\n%s", err, output)
+		}
+		lines := []string{}
+		for _, name := range want {
+			lines = append(lines, "upload "+name)
+		}
+		for _, name := range want {
+			lines = append(lines, "-also", name+"="+candidate+"/v1/"+name)
+		}
+		if got := strings.TrimSpace(string(output)); got != strings.Join(lines, "\n") {
+			t.Errorf("with the whole program staged %v, run.sh does\n%s\nwant\n%s", isStaged, got, strings.Join(lines, "\n"))
+		}
+	}
+}
