@@ -35,7 +35,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -219,25 +218,41 @@ func outsideEnv(ctx context.Context, dir, module, origin string) ([]string, erro
 		return name == "GIT_DIR" || name == "GIT_INDEX_FILE" || name == "GIT_WORK_TREE" ||
 			keyName.MatchString(name) && !gitSetting.MatchString(name)
 	})
-	count, err := strconv.Atoi(cmpOr(os.Getenv("GIT_CONFIG_COUNT"), "0"))
-	if err != nil {
-		return nil, fmt.Errorf("GIT_CONFIG_COUNT: %w", err)
-	}
-	// git takes the longest address that matches, so this one wins over the
-	// build's own line for the whole owner
 	owner, name := path.Split(strings.TrimSuffix(module, "/"+path.Base(module)))
 	if !majorVersion.MatchString(path.Base(module)) {
 		owner, name = path.Split(module)
+	}
+	gitSettings, err := firstGitRule(ctx, dir, origin, "https://"+owner+name)
+	if err != nil {
+		return nil, err
 	}
 	return append(env,
 		"GOWORK=off", "GOFLAGS=-trimpath -modcacherw", "GO111MODULE=on",
 		"GOMODCACHE="+filepath.Join(dir, "modules"),
 		"GOPROXY=file://"+filepath.Join(settings[0], "cache", "download")+","+settings[1],
 		"GONOPROXY="+owned(settings[2]), "GONOSUMDB="+owned(settings[3]),
-		fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1),
-		fmt.Sprintf("GIT_CONFIG_KEY_%d=url.file://%s.insteadOf", count, origin),
-		fmt.Sprintf("GIT_CONFIG_VALUE_%d=https://%s%s", count, owner, name),
+		"GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM="+gitSettings,
 	), nil
+}
+
+// firstGitRule writes git settings that send address to origin, and returns the
+// file. git takes the longest rule that matches, and of two equally long ones the
+// first it reads. The file takes the place of the system's settings, which git
+// reads first, and includes those after the rule. So no rule of the build or of
+// the machine can send the project elsewhere.
+func firstGitRule(ctx context.Context, dir, origin, address string) (string, error) {
+	file := filepath.Join(dir, "gitconfig")
+	settings := [][]string{{"url.file://" + origin + ".insteadOf", address}}
+	// fails when the environment turns the system's settings off
+	if system, err := run(ctx, dir, os.Environ(), "git", "var", "GIT_CONFIG_SYSTEM"); err == nil {
+		settings = append(settings, []string{"include.path", strings.TrimSpace(system)})
+	}
+	for _, setting := range settings {
+		if _, err := run(ctx, dir, os.Environ(), "git", "config", "--file", file, setting[0], setting[1]); err != nil {
+			return "", err
+		}
+	}
+	return file, nil
 }
 
 // programEnv is the environment of the program outside, with home as its home
