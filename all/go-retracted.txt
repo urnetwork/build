@@ -1,0 +1,9 @@
+# Go versions of ours that no project outside our repositories can build. Every
+# release writes them into its go.mod as retract lines (go_mod_settle in run.sh):
+# go then never picks one for @latest and warns whoever asks for it.
+# Module without its major version, first version, last version.
+#
+# A release whose check fails takes itself back and passes its line on to the next
+# one. It needs no line here.
+github.com/urnetwork/connect v2026.12.3-1114856960 v2026.12.24-1133129840
+github.com/urnetwork/sdk v2026.12.3-1114856960 v2026.12.24-1133129840

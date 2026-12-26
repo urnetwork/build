@@ -1508,11 +1508,17 @@ if ! sdk_program_tests=$(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOK
     CARGO_REGISTRY_TOKEN MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SDK_GPG_KEY_ID \
     SDK_SWIFT_GIT_TOKEN CONAN_LOGIN_USERNAME CONAN_PASSWORD SDK_VCPKG_GIT_TOKEN \
     SDK_PACKAGE_VERSION SDK_PACKAGE_CHANNEL WARP_VERSION EXTERNAL_WARP_VERSION
-    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -timeout 10m . 2>&1); then
+    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -v -timeout 10m . 2>&1); then
     print -r -- "$sdk_program_tests"
     sdk_program_failures=$(print -r -- "$sdk_program_tests" | sed -n 's/^--- FAIL: \([^ ]*\).*/\1/p' | head -10 | paste -sd ' ' -)
     builder_message "WARNING: the tests of the SDK package programs failed (${sdk_program_failures:-they did not run to the end}). The build goes on; the SDK packages of this nightly need a look before they are published. The full output is in the build log."
 fi
+# A test that needs a tool this machine doesn't have skips itself and says why.
+# Name each, so that a green step doesn't look as if it had run.
+print -r -- "$sdk_program_tests" | awk '
+    /^=== RUN/ { why = "no reason given" }
+    /^ +[^ ]+_test\.go:[0-9]+: / { why = $0; sub(/^ +[^ ]+ /, "", why) }
+    /^--- SKIP: / { print "SDK package test not run: " $3 " (" why ")" }'
 
 # Cross-platform build guards (owner 2026-12-21). A native run type-checks only
 # the host's files, so a test or file in connect, sdk or server that reaches a
@@ -2308,6 +2314,83 @@ go_mod_fork_update () {
 }
 
 
+# Go versions can't be taken back: whoever asked a module proxy for one keeps
+# getting it. What a release can do is say in its go.mod which versions not to use
+# (retract). go reads those lines from the newest version only, so every release
+# has to repeat them. go refuses such a line in a module path without the major
+# version, so they can't stand in go.mod on main.
+GO_MOD_RETRACT_REASON="doesn't build outside URnetwork's own repositories; use a newer version"
+
+# Write a retract line for versions $2 to $3 into the go.mod in folder $1.
+go_mod_retract () {
+    printf '\nretract [%s, %s] // %s\n' "$2" "$3" "$GO_MOD_RETRACT_REASON" >> "$1/go.mod"
+}
+
+# The first and last version of each retract line of the go.mod $1.
+go_mod_retracted () {
+    go mod edit -json "$1" | jq -r '.Retract[]? | "\(.Low) \(.High)"'
+}
+
+# The retract lines of the previous release of the module in folder $1, from its
+# tag on origin. The highest version code is the newest release.
+go_mod_retracted_before () {
+    local dir="$1" previous before try
+    for try in 1 2 3; do
+        previous=$(git ls-remote --tags --refs origin "refs/tags/v${GO_MOD_VERSION}.*") && break
+        (( try < 3 )) || return 1
+        sleep 5
+    done
+    previous=$(print -r -- "$previous" | sed -n 's|^.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*-[0-9]*\)$|\1|p' | sort -t- -k2,2n | tail -1)
+    [[ -n "$previous" ]] || return 0
+    before=$(mktemp -d) || return $?
+    git fetch --quiet --no-tags origin "refs/tags/$previous" &&
+        git show "FETCH_HEAD:$dir/go.mod" > "$before/go.mod" &&
+        go_mod_retracted "$before/go.mod"
+}
+
+# Settle the Go version that the repository in this folder is about to tag.
+# $1 is the module without its major version. The module's edit is done, and
+# nothing of it is committed yet.
+#
+# all/gomodulecheck builds and starts a program with it in a project outside our
+# repositories. The version starts out as taken back, and only that check's
+# success removes the line, so a check that is itself broken counts as failed.
+# Then `go get <module>@latest` goes on giving the last good version, and this
+# release goes on: its own later modules need the tag.
+go_mod_settle () {
+    local module="$1${GO_MOD_SUFFIX}" version="v${EXTERNAL_WARP_VERSION}"
+    local dir="v${GO_MOD_VERSION}" saved known before line result
+    saved=$(mktemp) && cp "$dir/go.mod" "$saved" || return $?
+
+    known=$(awk -v module="$1" -v major="v${GO_MOD_VERSION}." \
+        '$1 == module && index($2, major) == 1 { print $2, $3 }' "$BUILD_HOME/all/go-retracted.txt") ||
+        builder_message "WARNING: all/go-retracted.txt is unreadable, so \`$module\` \`$version\` doesn't name the older broken versions"
+    before=$(go_mod_retracted_before "$dir") ||
+        builder_message "WARNING: the previous release's go.mod is unreadable, so \`$module\` \`$version\` may not name every broken version"
+    printf '%s\n%s\n' "$known" "$before" | awk 'NF == 2' | sort -u | while read -r line; do
+        go_mod_retract "$dir" ${=line}
+    done
+
+    go_mod_retract "$dir" "$version" "$version"
+    if result=$(GOWORK=off GOFLAGS= go -C "$BUILD_HOME/all" run ./gomodulecheck "$module" "$version" "$PWD" 2>&1) &&
+        go mod edit "-dropretract=$version" "$dir/go.mod"; then
+        print -r -- "$result"
+    else
+        print -r -- "$result"
+        print -r -- "THE GO MODULE CHECK FAILED: $module $version takes itself back in its go.mod"
+        builder_message "WARNING: \`$module\` \`$version\` doesn't pass the check of a project outside our repositories. The release goes on. For Go users this version takes itself back: \`go get $module@latest\` keeps the last good one. The reason is in the build log."
+    fi
+
+    # The tag must hold a go.mod that go can read, whatever happened above.
+    if ! go mod edit -json "$dir/go.mod" > /dev/null; then
+        cp "$saved" "$dir/go.mod" || return $?
+        go_mod_retract "$dir" "$version" "$version"
+        builder_message "WARNING: the retract lines of \`$module\` \`$version\` were unreadable. This version takes itself back and names no other."
+    fi
+    rm -f "$saved"
+}
+
+
 npm_edit_module () {
     jq --arg p "$1" --arg v "$EXTERNAL_WARP_VERSION" '.dependencies.[$p] = $v' package.json > package.json.2 && mv package.json.2 package.json
     jq --arg p "$1" --arg v "$EXTERNAL_WARP_VERSION" '.packages.[""].dependencies.[$p] = $v' package-lock.json > package-lock.json.2 && mv package-lock.json.2 package-lock.json
@@ -2542,6 +2625,10 @@ error_trap 'connect edit'
 require_build_artifacts "${provider_release_scripts[@]}"
 error_trap 'required provider release scripts after Connect module fork'
 
+(cd $BUILD_HOME/connect &&
+    go_mod_settle github.com/urnetwork/connect)
+error_trap 'connect Go version'
+
 (cd $BUILD_HOME/connect && 
     git_commit &&
     git_tag)
@@ -2629,6 +2716,10 @@ error_trap 'sdk js edit'
     $BUILD_SED -i "s/Version string = \"\"/Version string = \"${WARP_VERSION}\"/g" sdk.go &&
     go_mod_fork 'build' 'cgo' 'js' 'packaging' 'python' 'ruby' 'rust' 'csharp' 'java' 'kotlin' 'swift')
 error_trap 'sdk edit'
+
+(cd $BUILD_HOME/sdk &&
+    go_mod_settle github.com/urnetwork/sdk)
+error_trap 'sdk Go version'
 
 (cd $BUILD_HOME/sdk &&
     git_commit &&
