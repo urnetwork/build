@@ -4851,7 +4851,7 @@ error_trap 'retained required ur artifacts'
 for ur_artifact in "${(@f)$(ur_artifact_names "$EXTERNAL_WARP_VERSION")}"; do
     github_release_upload "$ur_artifact" "$UR_OUT/$ur_artifact"
 done
-ur_browser_files=(index.html loader.js worker.js sidecar.wasm sidecar-store.wasm sidecar-proof.wasm)
+ur_browser_files=(index.html loader.js worker.js sidecar.wasm sidecar-store.wasm sidecar-proof.wasm sidecar-tuning.wasm)
 ur_browser_sums=()
 for ur_artifact in "${ur_browser_files[@]}"; do
     github_release_upload "$ur_artifact" "$UR_BROWSER_OUT/v1/$ur_artifact"
