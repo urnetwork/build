@@ -4,12 +4,15 @@ package allbuild
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -110,7 +113,16 @@ builder_message() { :; }
 `+section)
 	workspace := t.TempDir()
 	writeRemovalFixtures(t, filepath.Join(workspace, "mmm", "ur.io", "astro", "public", "app"))
-	publish.Env = environmentWith("WARP_HOME="+workspace, "BUILD_HOME="+filepath.Dir(rolloutRoot(t)), "BUILD_OUT="+t.TempDir(),
+	// the release's list of AI models, from sidecar's version directory
+	copyTestContent(t, filepath.Join(workspace, "build", "sidecar", "v2026", "infer_manifest.json"), "{}\n")
+	allDirectory, err := filepath.Abs(rolloutRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(allDirectory, filepath.Join(workspace, "build", "all")); err != nil {
+		t.Fatal(err)
+	}
+	publish.Env = environmentWith("WARP_HOME="+workspace, "BUILD_HOME="+filepath.Join(workspace, "build"), "GO_MOD_VERSION=2026", "BUILD_OUT="+t.TempDir(),
 		"EXTERNAL_WARP_VERSION="+urTestVersion, "UR_BROWSER_OUT="+candidate, "UR_OUT="+native, "PUBLISHED="+published)
 	if output, err := publish.CombinedOutput(); err != nil {
 		t.Fatalf("publish the browser assets and the statement: %v\n%s", err, output)
@@ -119,8 +131,29 @@ builder_message() { :; }
 	makeTarget("fetch-promoted-sidecar", true, "fetched ur "+urTestVersion)
 	makeTarget("stage-sidecar-image", true, "")
 	served := channelFiles(t, origin)
-	if len(served) != len(browserTestFiles) {
-		t.Fatalf("served %d files", len(served))
+	// what is served beside the release's files is a compressed copy of one of them, for nginx (precompress.mjs)
+	for path, data := range served {
+		name := strings.TrimPrefix(path, "v1/")
+		if slices.Contains(browserTestFiles, name) {
+			continue
+		}
+		plain, isGzip := strings.CutSuffix(path, ".gz")
+		if !isGzip {
+			plain = strings.TrimSuffix(path, ".br")
+		}
+		if plain == path || served[plain] == "" {
+			t.Fatalf("%s is served, and the release has no such file", path)
+		}
+		if !isGzip {
+			continue
+		}
+		reader, err := gzip.NewReader(strings.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if unpacked, err := io.ReadAll(reader); err != nil || string(unpacked) != served[plain] {
+			t.Fatalf("%s isn't %s: %v", path, plain, err)
+		}
 	}
 	for _, name := range browserTestFiles {
 		staged, err := os.ReadFile(filepath.Join(candidate, "v1", name))
