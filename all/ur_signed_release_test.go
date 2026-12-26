@@ -92,7 +92,7 @@ func siblingSidecar(t *testing.T) string {
 }
 
 // The browser files of a release (run.sh's ur_browser_files).
-var browserTestFiles = []string{"index.html", "loader.js", "worker.js", "sidecar.wasm", "sidecar-store.wasm", "sidecar-proof.wasm"}
+var browserTestFiles = []string{"index.html", "loader.js", "worker.js", "sidecar.wasm", "sidecar-store.wasm", "sidecar-proof.wasm", "sidecar-tuning.wasm"}
 
 // The SHA256SUMS and ur-release.json that ursums writes for a release of version, with its browser files, its uninstall
 // scripts and also, each a "<name>=<path>" of its own.
