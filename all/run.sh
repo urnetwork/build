@@ -4286,14 +4286,6 @@ for cli_package in "${cli_packages[@]}"; do
     github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
 done
 
-# The stable SDK package assets go last: every asset of the nightly itself is
-# attached and scanned first, so on a quota-limited VirusTotal key the stable
-# assets are the ones left without a verdict. They still go before the release
-# is published, as a published release takes no new assets.
-for sdk_stable_asset in "${sdk_stable_uploads[@]}"; do
-    github_release_upload_staged "$(basename "$sdk_stable_asset")" "$sdk_stable_asset"
-done
-
 
 # =============================================================================
 # ur, the sidecar's command (DESIGN.md §4.10; REPO-M1-01 to REPO-M1-03).
@@ -4395,6 +4387,13 @@ error_trap 'ur prompt audit'
 github_release_upload "ur-prompt-audit-${EXTERNAL_WARP_VERSION}.json" "$UR_PROMPT_AUDIT"
 builder_message "ur prompt audit \`${EXTERNAL_WARP_VERSION}\` kept"
 
+# The stable SDK package assets go last: every asset of the nightly itself is
+# attached and scanned first, so on a quota-limited VirusTotal key the stable
+# assets are the ones left without a verdict. They still go before the release
+# is published, as a published release takes no new assets.
+for sdk_stable_asset in "${sdk_stable_uploads[@]}"; do
+    github_release_upload_staged "$(basename "$sdk_stable_asset")" "$sdk_stable_asset"
+done
 
 github_create_release
 
