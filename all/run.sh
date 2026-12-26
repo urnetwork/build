@@ -4851,7 +4851,8 @@ error_trap 'retained required ur artifacts'
 for ur_artifact in "${(@f)$(ur_artifact_names "$EXTERNAL_WARP_VERSION")}"; do
     github_release_upload "$ur_artifact" "$UR_OUT/$ur_artifact"
 done
-ur_browser_files=(index.html loader.js worker.js sidecar.wasm sidecar-store.wasm sidecar-proof.wasm sidecar-tuning.wasm)
+ur_browser_files=(index.html loader.js worker.js sidecar.wasm sidecar-store.wasm sidecar-proof.wasm sidecar-tuning.wasm
+    sidecar-cloud.wasm cloud-return.html cloud-return.js)
 # The program that a browser runs while its storage moves to a plan's hosted storage. A candidate has it only where the
 # key origin's allowed-origins.json asks for it (whole_program).
 if [[ -e "$UR_BROWSER_OUT/v1/sidecar-whole.wasm" ]]; then
