@@ -1062,7 +1062,8 @@ for number in {1..$COUNT}; do
 done
 ''' + (final[0] if final else "")
         environment = {"PATH": os.environ["PATH"], "REAL_PYTHON": sys.executable, "STAND_IN": str(self.root), "WARP_HOME": str(self.root), "BUILD_HOME": str(HERE.parent),
-                       "EXTERNAL_WARP_VERSION": VERSION, "RELEASE_STATE_VERSION": VERSION, "COUNT": str(count), **extra}
+                       "EXTERNAL_WARP_VERSION": VERSION, "RELEASE_STATE_VERSION": VERSION, "COUNT": str(count),
+                       "PYTHONDONTWRITEBYTECODE": "1", **extra}
         return subprocess.run(["/bin/zsh", "-f", "-c", body], env=environment, capture_output=True, text=True, timeout=300)
 
     def test_twenty_files_fit_into_the_smallest_hourly_allowance(self):
