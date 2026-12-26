@@ -3179,7 +3179,8 @@ github_release_upload () {
     GITHUB_UPLOAD=$("$BUILD_HOME/all/github-release-upload.zsh" \
         "$GITHUB_UPLOAD_URL" "$1" "$2")
     error_trap "github release upload $1"
-    python3 "$BUILD_HOME/all/release-publication.py" asset "$GITHUB_RELEASE_ID" "$1" "$2" >/dev/null
+    # GitHub's answer to the upload must name this file, its size and its sha256.
+    python3 "$BUILD_HOME/all/release-publication.py" uploaded "$GITHUB_RELEASE_ID" "$1" "$2" <<< "$GITHUB_UPLOAD" >/dev/null
     error_trap "verify published github release artifact $1"
     builder_sums_record "$1" "$2"
     error_trap "record the sha256 of $1"
@@ -3436,6 +3437,9 @@ github_create_release () {
     if (( finalized_status != 0 )); then exit "$finalized_status"; fi
     # the signed list of this machine's files, before anything is published
     builder_sums_publish "$1"
+    # every file checked above is still on the draft, unchanged
+    python3 "$BUILD_HOME/all/release-publication.py" published "$GITHUB_RELEASE_ID"
+    error_trap 'verify the files of the github release'
     if [ "$1" ]; then
         PRE_RELEASE=true
         HEADER="This is an architecture-specific release of v${EXTERNAL_WARP_VERSION%?}0"

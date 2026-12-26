@@ -725,6 +725,20 @@ class PublicationReadRetries(unittest.TestCase):
                 self.assertLessEqual(call.kwargs["timeout"], 45)
             self.assertIn("HTTP 403", diagnostics.getvalue())
 
+    def test_the_wait_says_which_limit_and_header_set_it_and_how_small_the_allowance_is(self):
+        hourly = {"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1002", "X-RateLimit-Resource": "core"}
+        for headers, message, wanted in (
+                (hourly, "private response marker", "retrying in 3s (1/4): hourly limit, wait set by x-ratelimit-reset; GitHub allows this key only 60 requests an hour (usual: 5000), limit core\n"),
+                (dict(hourly, **{"Retry-After": "9"}), "private response marker", "retrying in 9s (1/4): hourly limit, wait set by retry-after; GitHub allows this key only 60 requests"),
+                ({"Retry-After": "5", "X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "4000"}, "private response marker", "retrying in 5s (1/4): secondary limit, wait set by retry-after; GitHub allows this key 5000 requests an hour\n"),
+                ({}, "API rate limit exceeded for user ID 1.", "retrying in 60s (1/4): hourly limit, no header sets the wait; GitHub named no allowance\n"),
+                ({}, "You have exceeded a secondary rate limit", "retrying in 60s (1/4): secondary limit, no header sets the wait; GitHub named no allowance\n"),
+                (dict(hourly, **{"X-RateLimit-Limit": "private reason marker", "X-RateLimit-Resource": "private reason marker"}), "private response marker", "x-ratelimit-reset; GitHub named no allowance\n")):
+            publication.allowance.clear()
+            with self.subTest(headers=headers), self.transport([self.error(403, headers, message), io.BytesIO(b'{}')]) as (_, _, diagnostics):
+                publication.request(publication.API + "/releases/42")
+                self.assertIn(wanted, diagnostics.getvalue())
+
     def test_retry_after_and_primary_reset_both_respected(self):
         with self.transport([self.error(429, {"Retry-After": "5", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1002"}), io.BytesIO(b'{}')]) as (_, sleeps, _):
             self.assertEqual(publication.request(publication.API + "/releases/42"), {})
@@ -791,7 +805,7 @@ class PublicationReadRetries(unittest.TestCase):
                             "digest": "sha256:wrong", "state": "uploaded"}]
             with self.transport([self.error(429, {"Retry-After": "1"}), io.BytesIO(json.dumps(conflicting).encode())]) as (opener, sleeps, _):
                 with self.assertRaisesRegex(publication.Conflict, "conflicting/unverifiable"):
-                    publication.asset("42", "sdk.zip", artifact)
+                    publication.matching(publication.listing(42), "sdk.zip", artifact)
                 self.assertEqual(sum(sleeps), 1)
                 self.assertEqual(opener.open.call_count, 2)
                 self.assertTrue(all(call.args[0].method == "GET" for call in opener.open.call_args_list))
@@ -817,10 +831,11 @@ class Publications(unittest.TestCase):
         self.addCleanup(self.tag.stop)
 
     def test_draft_get_by_tag_404_then_resume_get_by_observed_id(self):
-        with mock.patch.object(publication, "request", side_effect=[None, self.release, self.release]) as request:
+        with mock.patch.object(publication, "request", side_effect=[None, self.release, [], self.release, []]) as request:
             self.assertEqual(publication.release(VERSION, self.commit, False)["id"], 42)
             self.assertEqual(publication.release(VERSION, self.commit, False)["id"], 42)
-            self.assertEqual([call.args[0].split(publication.API)[1] for call in request.call_args_list], ["/releases/tags/v" + VERSION, "/releases", "/releases/42"])
+            files = "/releases/42/assets?per_page=100&page=1"
+            self.assertEqual([call.args[0].split(publication.API)[1] for call in request.call_args_list], ["/releases/tags/v" + VERSION, "/releases", files, "/releases/42", files])
             self.assertEqual(sum(call.args[1:2] == ("POST",) for call in request.call_args_list), 1)
         self.assertEqual(stat.S_IMODE(self.receipt.stat().st_mode), 0o600)
         self.assertEqual(json.loads(self.receipt.read_text())["id"], 42)
@@ -838,7 +853,7 @@ class Publications(unittest.TestCase):
         with mock.patch.object(publication, "request", return_value=dict(self.release, prerelease=True)):
             with self.assertRaisesRegex(publication.Conflict, "identity"):
                 publication.release(VERSION, self.commit, False)
-        with mock.patch.object(publication, "request", side_effect=[None, self.release]):
+        with mock.patch.object(publication, "request", side_effect=[None, self.release, []]):
             publication.release(VERSION, self.commit, False)
         with mock.patch.object(publication, "request") as request:
             with self.assertRaisesRegex(publication.Conflict, "saved"):
@@ -849,7 +864,7 @@ class Publications(unittest.TestCase):
         self.tag.stop()
         tag = "refs/tags/v" + VERSION
         result = subprocess.CompletedProcess([], 0, ("f" * 40 + "\t" + tag + "\n" + self.commit + "\t" + tag + "^{}\n").encode())
-        with mock.patch.object(publication.subprocess, "run", return_value=result), mock.patch.object(publication, "request", return_value=self.release):
+        with mock.patch.object(publication.subprocess, "run", return_value=result), mock.patch.object(publication, "request", side_effect=[self.release, []]):
             publication.release(VERSION, self.commit, False)  # target_commitish=main is valid.
             with self.assertRaisesRegex(publication.Conflict, "different commit"):
                 publication.release(VERSION, "b" * 40, False)
@@ -859,12 +874,93 @@ class Publications(unittest.TestCase):
         path.write_bytes(b"verified bytes")
         asset = {"name": path.name, "id": 4, "size": path.stat().st_size, "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(), "state": "uploaded"}
         for listing, accepted in (([], True), ([asset], True), ([asset, asset], False), ([dict(asset, digest=None)], False), ([dict(asset, size=1)], False), ([dict(asset, state="starter")], False)):
-            with self.subTest(listing=listing), mock.patch.object(publication, "request", return_value=listing):
+            with self.subTest(listing=listing), self.opened(listing):
                 if accepted:
-                    self.assertEqual(publication.asset("42", path.name, path), asset if listing else None)
+                    self.assertEqual(publication.asset(42, path.name, path), asset if listing else None)
                 else:
                     with self.assertRaises(publication.Conflict):
-                        publication.asset("42", path.name, path)
+                        publication.asset(42, path.name, path)
+
+    @contextlib.contextmanager
+    def opened(self, assets, *later):
+        """The release as a run opens it: it exists with these files; later are the answers to further requests."""
+        replies = [self.release, assets, *later]
+        with mock.patch.object(publication, "request", side_effect=replies) as request:
+            publication.release(VERSION, self.commit, False)
+            yield request
+
+    def file(self, name="sdk.zip", content=b"verified bytes", number=4):
+        path = self.root / name
+        path.write_bytes(content)
+        return path, {"name": name, "id": number, "size": len(content), "digest": "sha256:" + hashlib.sha256(content).hexdigest(), "state": "uploaded"}
+
+    def test_an_upload_counts_only_with_githubs_own_answer_for_this_file(self):
+        path, answer = self.file()
+        with self.opened([]) as request:
+            self.assertIsNone(publication.asset(42, path.name, path))
+            for wrong in (dict(answer, name="other.zip"), dict(answer, size=1), dict(answer, digest="sha256:" + "0" * 64), dict(answer, state="starter"), [answer], {}):
+                with self.subTest(answer=wrong), self.assertRaises(publication.Conflict):
+                    publication.uploaded(42, path.name, path, json.dumps(wrong))
+                self.assertEqual(publication.saved_assets(42), ([], {}))
+            with self.assertRaises(ValueError):
+                publication.uploaded(42, path.name, path, "")
+            self.assertEqual(publication.uploaded(42, path.name, path, json.dumps(dict(answer, url="unused"))), answer)
+            self.assertEqual(publication.saved_assets(42), ([answer], {path.name: answer}))
+            self.assertEqual(publication.asset(42, path.name, path), answer)
+            self.assertEqual(request.call_count, 2, "the upload and its check listed the files again")
+
+    def test_an_answer_without_a_digest_is_checked_in_a_fresh_list(self):
+        path, answer = self.file()
+        for assets, accepted in (([answer], True), ([], False), ([dict(answer, digest=None)], False), ([answer, dict(answer, id=5)], False)):
+            with self.subTest(assets=assets), self.opened([], assets) as request:
+                if accepted:
+                    self.assertEqual(publication.uploaded(42, path.name, path, json.dumps(dict(answer, digest=None))), answer)
+                else:
+                    with self.assertRaises(publication.Conflict):
+                        publication.uploaded(42, path.name, path, json.dumps(dict(answer, digest=None)))
+                    self.assertEqual(publication.saved_assets(42)[1], {})
+                self.assertEqual(request.call_count, 3)
+
+    def test_the_list_never_hides_a_conflicting_file(self):
+        path, answer = self.file()
+        with self.opened([dict(answer, id=3, digest="sha256:" + "0" * 64)]):
+            with self.assertRaisesRegex(publication.Conflict, "never delete or replace"):
+                publication.asset(42, path.name, path)
+            with self.assertRaisesRegex(publication.Conflict, "never delete or replace"):
+                publication.uploaded(42, path.name, path, json.dumps(answer))
+
+    def test_a_restart_reads_the_list_again(self):
+        path, answer = self.file()
+        with self.opened([]):
+            self.assertIsNone(publication.asset(42, path.name, path))
+        with self.opened([answer]):
+            self.assertEqual(publication.asset(42, path.name, path), answer)
+        with self.opened([]):
+            self.assertIsNone(publication.asset(42, path.name, path), "the list of the run before was used")
+        with self.assertRaisesRegex(publication.Conflict, "lost"), self.opened(publication.Conflict("lost")):
+            pass
+        with mock.patch.object(publication, "request") as request:
+            with self.assertRaises(OSError):
+                publication.asset(42, path.name, path)
+            request.assert_not_called()
+
+    def test_a_release_goes_public_only_with_every_checked_file_unchanged(self):
+        one, first = self.file()
+        two, second = self.file("app.dmg", b"other bytes", 5)
+        foreign = {"name": "added-by-hand.txt", "id": 6, "size": 1, "digest": None, "state": "uploaded"}
+        for assets, accepted in (([first, second], True), ([foreign, second, first], True), ([first], False), ([], False),
+                                 ([first, dict(second, id=7)], False), ([first, dict(second, digest="sha256:" + "0" * 64)], False),
+                                 ([first, dict(second, state="starter")], False), ([first, second, dict(second, id=7)], False)):
+            with self.subTest(assets=assets), self.opened([first], assets):
+                publication.asset(42, one.name, one)
+                publication.uploaded(42, two.name, two, json.dumps(second))
+                if accepted:
+                    publication.published(42)
+                else:
+                    with self.assertRaisesRegex(publication.Conflict, "is not published"):
+                        publication.published(42)
+        with self.opened([first]), self.assertRaisesRegex(publication.Conflict, "no file"):
+            publication.published(42)
 
     def test_npm_checks_exact_tarball_not_just_version(self):
         path = self.root / "sdk.tgz"
@@ -882,6 +978,123 @@ class Publications(unittest.TestCase):
         with mock.patch.object(publication, "request", return_value=dict(package, dist={"integrity": "wrong"})):
             with self.assertRaisesRegex(publication.Conflict, "differs"):
                 publication.npm_archive(path, VERSION)
+
+
+# python3 for run.sh's functions: the real release-publication.py, with a stand-in for GitHub behind it
+# and a clock that only its waits move. One hour allows a key 60 requests, GitHub's smallest allowance.
+STAND_IN_GITHUB = r'''
+import hashlib, importlib.util, io, json, os, pathlib, sys, urllib.error
+from email.message import Message
+root = pathlib.Path(os.environ["STAND_IN"])
+hub = json.loads((root / "hub.json").read_text())
+def spend(cost, what):
+    if hub["now"] >= hub["reset"]: hub.update(used=0, reset=hub["now"] + 3600)
+    if hub["used"] >= 60: return False
+    hub["used"] += cost; hub["requests"].append(what); return True
+def save(): (root / "hub.json").write_text(json.dumps(hub))
+if sys.argv[1] == "upload":
+    name, path = sys.argv[3], pathlib.Path(sys.argv[4])
+    if not spend(2, "upload " + name): save(); sys.exit(22)
+    if any(item["name"] == name for item in hub["assets"]): save(); sys.exit(22)
+    body = path.read_bytes()
+    item = {"id": len(hub["assets"]) + 1, "name": name, "size": len(body), "digest": "sha256:" + hashlib.sha256(body).hexdigest(), "state": "uploaded"}
+    hub["assets"].append(item); save(); print(json.dumps(dict(item, label="", **json.loads(os.environ.get("ANSWER", "{}"))))); sys.exit(0)
+spec = importlib.util.spec_from_file_location("publication", sys.argv[1])
+publication = importlib.util.module_from_spec(spec); spec.loader.exec_module(publication)
+class Opener:
+    def open(self, request, timeout):
+        path = request.full_url.removeprefix(publication.API)
+        ok = spend(1, request.method + " " + path.split("?")[0]); headers = Message()
+        for key, value in (("Limit", 60), ("Remaining", max(0, 60 - hub["used"])), ("Reset", hub["reset"]), ("Resource", "core")): headers["X-RateLimit-" + key] = str(value)
+        if not ok or path.startswith("/releases/tags/"): raise urllib.error.HTTPError(request.full_url, 404 if ok else 403, "", headers, io.BytesIO(b"{}"))
+        reply = io.BytesIO(json.dumps(hub["assets"] if "/assets" in path else hub["release"]).encode()); reply.headers = headers; return reply
+class Clock:
+    time = monotonic = staticmethod(lambda: hub["now"])
+    def sleep(self, seconds): hub["now"] += seconds; hub["waited"] += seconds
+publication.time = Clock()
+publication.urllib.request.build_opener = lambda *_: Opener()
+publication.verify_tag = lambda *_: None
+publication.state.inherited_lock = lambda *_: True
+publication.state.load_manifest = lambda *_: (None, {"seal": "sealed"})
+sys.argv = sys.argv[1:]
+try: code = publication.main()
+except (publication.Conflict, OSError, ValueError, KeyError) as error: print("release publication refused: " + str(error), file=sys.stderr); code = 65
+save(); sys.exit(code)
+'''
+
+
+class HourlyAllowance(unittest.TestCase):
+    """run.sh's own functions, from the draft to the last check, on a key with a small hourly allowance."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="release-hourly-allowance-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (publication.state.state_root(self.root) / VERSION).mkdir(mode=0o700)
+        (self.root / "stand-in.py").write_text(STAND_IN_GITHUB)
+        self.save({"now": 1000, "reset": 0, "used": 0, "waited": 0, "requests": [], "assets": [],
+                   "release": {"id": 42, "tag_name": "v" + VERSION, "prerelease": False, "draft": True}})
+
+    def save(self, hub):
+        (self.root / "hub.json").write_text(json.dumps(hub))
+
+    def hub(self):
+        return json.loads((self.root / "hub.json").read_text())
+
+    def nightly(self, count, **extra):
+        source = (HERE / "run.sh").read_text()
+        functions = "".join(re.search(r"(?ms)^" + name + r" \(\) \{\n.*?^\}\n", source)[0]
+                            for name in ("github_create_draft_release", "github_release_upload"))
+        # The check before the release goes public, where run.sh has it.
+        final = re.search(r'(?m)^ *python3 "\$BUILD_HOME/all/release-publication.py" published .*\n.*\n', source)
+        body = r'''
+python3() { "$REAL_PYTHON" "$STAND_IN/stand-in.py" "$@"; }
+git() { print -r -- aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; }
+error_trap() { local code=$?; (( code == 0 )) || { print -u2 -r -- "error($code): $1"; exit $code; }; }
+require_build_artifacts() { [[ -s "$1" ]]; }
+virustotal() { :; }
+builder_sums_record() { print -r -- "$1" >> "$STAND_IN/sums"; }
+''' + functions.replace('"$BUILD_HOME/all/github-release-upload.zsh"', "python3 upload") + r'''
+github_create_draft_release ""
+for number in {1..$COUNT}; do
+    print -r -- "content $number" > "$STAND_IN/file-$number"
+    github_release_upload "file-$number" "$STAND_IN/file-$number"
+done
+''' + (final[0] if final else "")
+        environment = {"PATH": os.environ["PATH"], "REAL_PYTHON": sys.executable, "STAND_IN": str(self.root), "WARP_HOME": str(self.root), "BUILD_HOME": str(HERE.parent),
+                       "EXTERNAL_WARP_VERSION": VERSION, "RELEASE_STATE_VERSION": VERSION, "COUNT": str(count), **extra}
+        return subprocess.run(["/bin/zsh", "-f", "-c", body], env=environment, capture_output=True, text=True, timeout=300)
+
+    def test_twenty_files_fit_into_the_smallest_hourly_allowance(self):
+        result = self.nightly(20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hub = self.hub()
+        files = ["file-" + str(number) for number in range(1, 21)]
+        self.assertEqual([item["name"] for item in hub["assets"]], files)
+        self.assertEqual((self.root / "sums").read_text().split(), files)
+        self.assertEqual([what for what in hub["requests"] if what.startswith("upload")], ["upload " + name for name in files])
+        self.assertEqual(hub["waited"], 0, "the uploads used up the hour's allowance: " + result.stderr)
+        self.assertEqual(hub["requests"].count("GET /releases/42/assets"), 2)
+        self.assertIn("GitHub allows this key only 60 requests an hour (usual: 5000), limit core", result.stderr)
+
+    def test_a_restart_keeps_the_files_and_uploads_only_the_rest(self):
+        self.assertEqual(self.nightly(2).returncode, 0)
+        result = self.nightly(4)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([what for what in self.hub()["requests"] if what.startswith("upload")], ["upload file-1", "upload file-2", "upload file-3", "upload file-4"])
+
+    def test_an_answer_for_other_content_stops_the_release(self):
+        result = self.nightly(2, ANSWER='{"digest": "sha256:' + "0" * 64 + '"}')
+        self.assertEqual(result.returncode, 65, result.stderr)
+        self.assertIn("error(65): verify published github release artifact file-1", result.stderr)
+        self.assertEqual([item["name"] for item in self.hub()["assets"]], ["file-1"])
+        self.assertFalse((self.root / "sums").exists())
+
+    def test_the_last_check_runs_after_the_signed_list_and_before_the_release_is_public(self):
+        source = (HERE / "run.sh").read_text()
+        create = re.search(r"(?ms)^github_create_release \(\) \{\n.*?^\}\n", source)[0]
+        steps = [create.index(step) for step in ('builder_sums_publish "$1"', 'release-publication.py" published "$GITHUB_RELEASE_ID"', "-X PATCH")]
+        self.assertEqual(steps, sorted(steps))
 
 
 class ShellSideEffectGuards(unittest.TestCase):
