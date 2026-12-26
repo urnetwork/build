@@ -96,8 +96,9 @@ if [ -z "$existing_udid" ]; then
     runtime="$(xcrun simctl list runtimes available | awk '/^iOS / { runtime=$NF } END { print runtime }')"
   fi
   [ -n "$runtime" ] || { echo "ERROR: no iOS simulator runtime is available" >&2; exit 1; }
-  device_type="$(xcrun simctl list devicetypes | awk '/^iPhone 17 / { print $NF; exit }' | tr -d '()')"
-  [ -n "$device_type" ] || device_type="$(xcrun simctl list devicetypes | awk '/^iPhone / { print $NF; exit }' | tr -d '()')"
+  # no exit in awk: with pipefail, simctl would then count as failed
+  device_type="$(xcrun simctl list devicetypes | awk '/^iPhone 17 / && !found++ { print $NF }' | tr -d '()')"
+  [ -n "$device_type" ] || device_type="$(xcrun simctl list devicetypes | awk '/^iPhone / && !found++ { print $NF }' | tr -d '()')"
   [ -n "$device_type" ] || { echo "ERROR: no iPhone simulator device type is installed" >&2; exit 1; }
   echo ">>> creating $device_name ($device_type, $runtime)"
   existing_udid="$(xcrun simctl create "$device_name" "$device_type" "$runtime")"

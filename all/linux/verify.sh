@@ -220,7 +220,9 @@ else
 
     # WebKitGTK must NOT be linked: it hardcodes absolute paths to its
     # multi-process helpers, so no tool can relocate it into an AppDir.
-    if readelf -d "${APPDIR}/usr/bin/urnetwork-gui" 2>/dev/null | grep -qi webkit; then
+    # grep -q stops at its match, and with pipefail the program before it would then
+    # count as failed: read its output first
+    if grep -qi webkit <<< "$(readelf -d "${APPDIR}/usr/bin/urnetwork-gui" 2>/dev/null)"; then
       fail "GUI does not link webkitgtk (absolute helper paths cannot be relocated)"
     else
       pass "GUI does not link webkitgtk"

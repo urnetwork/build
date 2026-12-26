@@ -114,7 +114,9 @@ fi
 geckodriver_version=v0.37.1
 geckodriver_dir="$react/tests/.geckodriver"
 geckodriver_bin="$geckodriver_dir/geckodriver"
-if [ ! -x "$geckodriver_bin" ] || ! "$geckodriver_bin" --version 2>/dev/null | grep -Fq '0.37.1'; then
+# grep -q stops at its match, and with pipefail the program before it would then
+# count as failed: read its output first
+if [ ! -x "$geckodriver_bin" ] || ! grep -Fq '0.37.1' <<< "$("$geckodriver_bin" --version 2>/dev/null)"; then
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) geckodriver_archive=macos-aarch64 ;;
     Darwin-*) geckodriver_archive=macos ;;
