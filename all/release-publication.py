@@ -296,11 +296,14 @@ def asset(release_id, name, path):
 
 def uploaded(release_id, name, path, answer):
     assets, counted = saved_assets(release_id)
-    answer = json.loads(answer)
-    if not isinstance(answer, dict) or answer.get("name") != name:
+    try:
+        answer = json.loads(answer)
+    except ValueError:
+        answer = None
+    if answer is not None and (not isinstance(answer, dict) or answer.get("name") != name):
         raise Conflict("the answer to the upload of " + name + " names another file")
-    if answer.get("digest") is None:
-        # GitHub hasn't named the file's sha256 yet: the list has it.
+    if answer is None or answer.get("digest") is None:
+        # GitHub took the file, but its answer can't be read or has no sha256: a fresh list decides.
         assets = listing(release_id)
     else:
         assets = [item for item in assets if item["id"] != answer.get("id")] + [asset_fields(answer)]

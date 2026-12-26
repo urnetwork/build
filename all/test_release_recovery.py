@@ -902,24 +902,25 @@ class Publications(unittest.TestCase):
                 with self.subTest(answer=wrong), self.assertRaises(publication.Conflict):
                     publication.uploaded(42, path.name, path, json.dumps(wrong))
                 self.assertEqual(publication.saved_assets(42), ([], {}))
-            with self.assertRaises(ValueError):
-                publication.uploaded(42, path.name, path, "")
             self.assertEqual(publication.uploaded(42, path.name, path, json.dumps(dict(answer, url="unused"))), answer)
             self.assertEqual(publication.saved_assets(42), ([answer], {path.name: answer}))
             self.assertEqual(publication.asset(42, path.name, path), answer)
             self.assertEqual(request.call_count, 2, "the upload and its check listed the files again")
 
-    def test_an_answer_without_a_digest_is_checked_in_a_fresh_list(self):
+    def test_an_answer_without_a_digest_or_without_json_is_checked_in_a_fresh_list(self):
         path, answer = self.file()
-        for assets, accepted in (([answer], True), ([], False), ([dict(answer, digest=None)], False), ([answer, dict(answer, id=5)], False)):
-            with self.subTest(assets=assets), self.opened([], assets) as request:
-                if accepted:
-                    self.assertEqual(publication.uploaded(42, path.name, path, json.dumps(dict(answer, digest=None))), answer)
-                else:
-                    with self.assertRaises(publication.Conflict):
-                        publication.uploaded(42, path.name, path, json.dumps(dict(answer, digest=None)))
-                    self.assertEqual(publication.saved_assets(42)[1], {})
-                self.assertEqual(request.call_count, 3)
+        lists = (([answer], True), ([], False), ([dict(answer, digest=None)], False), ([dict(answer, digest="sha256:" + "0" * 64)], False), ([answer, dict(answer, id=5)], False))
+        for text in (json.dumps(dict(answer, digest=None)), "", "\n", "<html>", "null"):
+            for assets, accepted in lists:
+                with self.subTest(text=text, assets=assets), self.opened([], assets) as request:
+                    if accepted:
+                        self.assertEqual(publication.uploaded(42, path.name, path, text), answer)
+                        self.assertEqual(publication.saved_assets(42)[1], {path.name: answer})
+                    else:
+                        with self.assertRaises(publication.Conflict):
+                            publication.uploaded(42, path.name, path, text)
+                        self.assertEqual(publication.saved_assets(42)[1], {})
+                    self.assertEqual(request.call_count, 3)
 
     def test_the_list_never_hides_a_conflicting_file(self):
         path, answer = self.file()

@@ -93,9 +93,9 @@ the next hour if GitHub's last answer said that no request is left.
 GitHub counts each request, so a release's files are listed when a run opens the
 release and once more before it goes public, not for each upload. A file counts
 only when GitHub's own answer to its upload has its name, size, sha256 and the
-state `uploaded`; without a sha256 in the answer, the files are listed again. The
-last list must hold every file that counted, unchanged, or the release stays a
-draft. A restarted run reads a new list.
+state `uploaded`. If the answer can't be read or has no sha256, a new list
+decides. The last list must hold every file that counted, unchanged, or the
+release stays a draft. A restarted run reads a new list.
 
 Before generators, candidate builds or version allocation, component Node
 readiness reads exact `NODE_VERSION` pins from tracked Makefiles and version
