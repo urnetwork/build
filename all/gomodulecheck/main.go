@@ -7,7 +7,7 @@
 // Our own builds can't notice what this looks for. connect and the sdk replace
 // some modules (gvisor, sctp, yamux) with our versions of them, and go ignores a
 // dependency's replace lines: a project that requires our module gets the public
-// ones. From 2026.12.3 to 2026.12.22 no such project could build connect or the
+// ones. From 2026.12.3 to 2026.12.24 no such project could build connect or the
 // sdk, while every build of ours passed.
 //
 // The repository's files, as the release is about to commit them, become a commit
