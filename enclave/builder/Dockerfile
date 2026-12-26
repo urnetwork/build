@@ -6,7 +6,7 @@ FROM ${BASE}
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         'mkosi=25.3-*' apt binutils ca-certificates cpio cryptsetup-bin debian-archive-keyring dosfstools dpkg-dev dracut-core e2fsprogs \
-        fdisk git kmod mtools python3 python3-cryptography python3-pefile systemd-boot-efi systemd-container systemd-repart \
+        fdisk git kmod mtools python3 python3-cryptography python3-pefile reprepro systemd-boot-efi systemd-container systemd-repart \
         systemd-ukify ubuntu-keyring xz-utils zstd \
         bc bison build-essential debhelper flex libelf-dev libssl-dev rsync \
     && rm -rf /var/lib/apt/lists/*
