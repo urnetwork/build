@@ -124,7 +124,8 @@ warpctl() {
         done
     fi
 
-    if [[ "$1" = deploy && "$3" = connect ]]; then
+    # a preflight promotes nothing
+    if [[ "$1" = deploy && "$3" = connect && "$*" != *--preflight* ]]; then
         fake_connect_deploy "$4" "$5"
     fi
 }
@@ -414,6 +415,9 @@ sleep() {
     read now < "$clock_file"
     (( now += $1 ))
     print -r -- $now > "$clock_file"
+    if [[ -n "${FAKE_HOLD_AT:-}" ]] && (( now >= fake_start + FAKE_HOLD_AT )); then
+        print -r -- "$FAKE_HOLD" > "$WARP_HOME/.release-hold"
+    fi
     if [[ -n "${FAKE_CONNECT_NOW_AT:-}" ]] && (( now >= fake_start + FAKE_CONNECT_NOW_AT )); then
         : > "$WARP_HOME/connect-waves-now"
         FAKE_CONNECT_NOW_AT=""
@@ -681,6 +685,12 @@ for block in $fake_connect_blocks; do
     fi
 done > "$connect_versions_file"
 
+# FAKE_HOLD is the release hold's text, there from the start or, with
+# FAKE_HOLD_AT, that many seconds in (sleep).
+if [[ -n "${FAKE_HOLD:-}" && -z "${FAKE_HOLD_AT:-}" ]]; then
+    print -r -- "$FAKE_HOLD" > "$WARP_HOME/.release-hold"
+fi
+
 # Execute the exact source command used by run.sh. This catches entrypoint path
 # regressions while every external rollout boundary remains a local fake.
 eval "$rollout_source"
@@ -706,6 +716,10 @@ elif [[ -n "${FINISH_CONNECT:-}" ]]; then
     # the script the hold message names, run as it prints it
     set -- "$WARP_VERSION"
     source "$build_home/all/finish-connect-rollout.zsh"
+elif [[ -n "${BY_HAND:-}" ]]; then
+    # a step of a release by hand, run as the owner's steps give it
+    set -- "$WARP_VERSION" ${(s: :)BY_HAND}
+    source "$build_home/all/deploy-by-hand.zsh"
 elif [[ -n "${CONNECT_WAVE_READINGS:-}" ]]; then
     # block:clients:paced or unpaced:database primary CPU readings, in order
     connect_wave_list || exit $?

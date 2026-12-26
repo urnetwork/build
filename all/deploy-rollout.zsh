@@ -28,6 +28,9 @@
 # epoch's boundary (four for the taskworker) until the ended epoch's root is
 # committed. Each gated promotion checks it after the validator-idle gate.
 source "${${(%):-%x}:A:h}/epoch-freeze.zsh" || return $?
+# The release hold (release-hold.zsh, beside this file), read right before each
+# promotion, after the gates, which can wait for hours.
+source "${${(%):-%x}:A:h}/release-hold.zsh" || return $?
 
 VALIDATOR_IDLE_RPC_URL='https://lite.chain.opentensor.ai'
 VALIDATOR_IDLE_ORIGIN_BLOCK=9423802
@@ -592,6 +595,9 @@ warp_rollout_deploy() {
         fi
     fi
 
+    if [[ "${3:-}" != preflight ]]; then
+        release_hold_check "${BUILD_ENV}[${percent}%] ${service}" || return $?
+    fi
     if [[ "$service" = config-updater && "${3:-}" != preflight ]]; then
         # its output names the hosts that warp_rollout_config_wait waits for
         output=$(warpctl "${deploy_args[@]}" 2>&1)
@@ -1269,6 +1275,7 @@ warp_rollout_connect() {
             connect_wave_hold "${remaining[@]}"
             return 65
         fi
+        release_hold_check "$label" || return $?
         warpctl deploy "$BUILD_ENV" connect "$WARP_VERSION" "$block" --timeout 0 --only-older || return $?
         DNS_ROLLOUT_LAST=$(validator_idle_now)
         builder_message "${label} \`${EXTERNAL_WARP_VERSION}\` deployed (only older)"

@@ -58,6 +58,8 @@ umask 022
 #            records it.
 # (optional) SLACK_WEBHOOK
 # (optional) WARP_SKIP_DEPLOY set to skip deployment
+# The file .release-hold in WARP_HOME stops the Main migration and every
+#            promotion (release-hold.zsh); all/deploy-by-hand.zsh goes on by hand
 # (optional) BUILD_URIO_CHANGELOG=0 turns off the changelog generated from
 #            local Git: the release body and store notes are then the static
 #            changelog (the localizations release note) alone. Unset or 1
@@ -728,6 +730,8 @@ source "$BUILD_HOME/all/ip-databases.zsh"
 error_trap 'load release checkpoints'
 source "$BUILD_HOME/all/release-preflight.zsh"
 error_trap 'load read-only deployment preflight'
+source "$BUILD_HOME/all/release-hold.zsh"
+error_trap 'load release hold'
 export SDK_PACKAGE_CHANNEL="${SDK_PACKAGE_CHANNEL:-nightly}"
 sdk_package_stage () {
     go -C "$BUILD_HOME/sdk/packaging" run . release "$1"
@@ -5474,6 +5478,11 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
 
     release_preflight "$MAIN_BRINGYOURCTL_DIR" "$MAIN_BRINGYOURCTL_BINARY" future
     error_trap 'dynamic preflight immediately before Main mutations'
+
+    # A hold that came while the release was built (release-hold.zsh); the
+    # rollout reads it again before each promotion.
+    release_hold_check 'Main db migrate'
+    error_trap 'release hold before the Main migration'
 
     BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_BINARY" \
         "$MAIN_BRINGYOURCTL_DIR/run-main-lan.sh" db migrate

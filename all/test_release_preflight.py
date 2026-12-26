@@ -101,7 +101,7 @@ class CanonicalPreflight(unittest.TestCase):
         self.server = self.root / "server"
         self.server.mkdir()
         # deploy-rollout.zsh sources epoch-freeze.zsh from beside itself
-        for name in ("release-preflight.zsh", "release-preflight.py", "deploy-rollout.zsh", "epoch-freeze.zsh"):
+        for name in ("release-preflight.zsh", "release-preflight.py", "deploy-rollout.zsh", "epoch-freeze.zsh", "release-hold.zsh"):
             shutil.copyfile(HERE / name, self.all / name)
         self.write(self.bin / "warpctl", f"#!{sys.executable}\n" + FAKE_PROVIDER, 0o755)
         self.native = self.bin / "bringyourctl"
