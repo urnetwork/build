@@ -279,6 +279,46 @@ func TestGoVersionCheckKeepsTheBuildsKeysToItself(t *testing.T) {
 	}
 }
 
+// The build's and the machine's git settings can send our repositories' addresses
+// elsewhere. A rule for exactly the checked module's address once won over the
+// check's own, because git takes the first of two equally long ones. The check
+// then didn't find the version, and a good one took itself back.
+func TestGoVersionCheckWinsOverOtherGitRules(t *testing.T) {
+	const version = "v2026.12.30-1139000000"
+	for name, where := range map[string]func(g *goReleases, ours, other string) []string{
+		"the build's environment": func(g *goReleases, ours, other string) []string {
+			return []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_1=url." + other + ".insteadOf", "GIT_CONFIG_VALUE_1=https://github.com/urnetwork/sdk"}
+		},
+		"the user's settings": func(g *goReleases, ours, other string) []string {
+			g.write("gitconfig", "[url \""+other+"\"]\n\tinsteadOf = https://github.com/urnetwork/sdk\n")
+			return []string{"GIT_CONFIG_GLOBAL=" + filepath.Join(g.root, "gitconfig")}
+		},
+		// the rule for the owner is there too, and the sdk's connect needs it
+		"the system's settings": func(g *goReleases, ours, other string) []string {
+			g.write("gitconfig", "[url \""+other+"\"]\n\tinsteadOf = https://github.com/urnetwork/sdk\n[url \""+ours+"\"]\n\tinsteadOf = https://github.com/urnetwork/\n")
+			return []string{"GIT_CONFIG_COUNT=0", "GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM=" + filepath.Join(g.root, "gitconfig")}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGoReleases(t)
+			g.settle(g.connect(version, pacesByInterface), version)
+			dir := g.sdk(version, "2026.12.30+1139000000")
+			elsewhere := filepath.Join(g.root, "elsewhere")
+			g.run(g.root, "git", "init", "--quiet", "--bare", elsewhere)
+			env := g.env
+			g.env = append(g.env[:len(g.env):len(g.env)], where(g, "file://"+g.root+"/origin/", "file://"+elsewhere)...)
+			log := g.settle(dir, version)
+			g.env = env
+			if strings.Contains(log, "MESSAGE") || !strings.Contains(log, "sdk/v2026 "+version+": 1 packages build outside our repositories") {
+				t.Fatal(log)
+			}
+			if got := g.latest("github.com/urnetwork/sdk/v2026"); got != version {
+				t.Fatalf("@latest is %s", got)
+			}
+		})
+	}
+}
+
 // From 2026.12.3 on connect called a function that only our version of a
 // replaced module has. No build of ours noticed. Whatever makes the check fail,
 // itself included, the release goes on and Go users keep the last good version.
