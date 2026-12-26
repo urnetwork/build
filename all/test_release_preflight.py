@@ -19,10 +19,12 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 SERVICES = ("config-updater", "grafana", "mmm", "lb", "taskworker", "api", "connect",
             "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge",
-            "mxedge-platform", "gossip", "proxy", "smtpedge")
+            "mxedge-platform", "compute", "gossip", "proxy", "smtpedge")
 # the fixture's services.yml signers, as warpctl ls config-services lists them, and the order the release checks them
-CONFIG_SERVICES = ("api", "connect", "dnssigner-edge-b", "dns", "dnssigner-edge-a")
+CONFIG_SERVICES = ("api", "connect", "dnssigner-edge-b", "dns", "dnssigner-edge-a", "searchsigner", "feedback")
 SIGNERS = ("dnssigner-edge-a", "dnssigner-edge-b")
+# those of deploy-rollout.zsh's rollout_optional_services that the fixture's services.yml runs, in its order
+OPTIONAL = ("feedback", "searchsigner")
 
 FAKE_PROVIDER = r'''
 import fcntl, json, os, pathlib, signal, subprocess, sys, time
@@ -225,12 +227,14 @@ exit "$code"
                 self.assertEqual([(event["kind"], event["name"]) for event in events[:2]],
                                  [("start", "native"), ("end", "native")])
                 started = [event for event in events if event["kind"] == "start" and event["name"] != "native"]
-                self.assertCountEqual([event["name"] for event in started], SERVICES + SIGNERS)
-                self.assertEqual(len(started), len(SERVICES) + len(SIGNERS))
+                self.assertCountEqual([event["name"] for event in started], SERVICES + SIGNERS + OPTIONAL)
+                self.assertEqual(len(started), len(SERVICES) + len(SIGNERS) + len(OPTIONAL))
                 # the signers' worker lists them from services.yml once and checks each in deploy order
                 self.assertEqual([event["name"] for event in started if event["name"].startswith("dnssigner-")], list(SIGNERS))
+                self.assertEqual([event["name"] for event in started if event["name"] in OPTIONAL], list(OPTIONAL))
+                # and so does the optional services' worker
                 listings = [json.loads(line) for line in (self.root / "config-services.jsonl").read_text().splitlines()]
-                self.assertEqual(listings, [["ls", "config-services", "main"]])
+                self.assertEqual(listings, [["ls", "config-services", "main"]] * 2)
                 (self.root / "config-services.jsonl").unlink()
                 active = peak = 0
                 for event in events[2:]:
@@ -241,9 +245,9 @@ exit "$code"
                 for event in started:
                     name = event["name"]
                     expected = ["deploy", "main", name, "9999.0.0+0", "--percent=100", "--timeout", "0"]
-                    if name in ("mmm", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"):
+                    if name in ("mmm", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback"):
                         expected += ["--only-older", "--initialize-unset"]
-                    elif name == "smtpedge" or name in SIGNERS:
+                    elif name in ("smtpedge", "searchsigner") or name in SIGNERS:
                         expected += ["--initialize-unset"]
                     elif name in ("grafana", "taskworker", "api", "connect", "web", "app", "mcp"):
                         expected += ["--only-older"]

@@ -5284,6 +5284,52 @@ release_image_receipt smtpedge
 error_trap 'verify retained smtpedge image digest'
 builder_message "service smtpedge \`${EXTERNAL_WARP_VERSION}\` available"
 
+# The sidecar's compute services (sidecar DESIGN-COMPUTE.md §14.2, D-CSRV-1): server/cli/compute, the broker, which
+# joins the rollout's staged waves with its fragment warp/services/sidecar-blocks/compute.yml, and
+# server/cli/searchsigner, the search payer's signer on two hosts of its own, which a release deploys only where
+# services.yml runs it.
+if release_build image-compute "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-compute.json"; then
+release_image_publication_begin compute
+error_trap 'verify unpublished compute image'
+(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/compute/Makefile)
+error_trap 'warpctl build compute'
+release_image_publication_complete compute
+error_trap 'record compute image digest'
+release_complete image-compute "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-compute.json"
+fi
+release_image_receipt compute
+error_trap 'verify retained compute image digest'
+builder_message "service compute \`${EXTERNAL_WARP_VERSION}\` available"
+
+if release_build image-searchsigner "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-searchsigner.json"; then
+release_image_publication_begin searchsigner
+error_trap 'verify unpublished searchsigner image'
+(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/searchsigner/Makefile)
+error_trap 'warpctl build searchsigner'
+release_image_publication_complete searchsigner
+error_trap 'record searchsigner image digest'
+release_complete image-searchsigner "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-searchsigner.json"
+fi
+release_image_receipt searchsigner
+error_trap 'verify retained searchsigner image digest'
+builder_message "service searchsigner \`${EXTERNAL_WARP_VERSION}\` available"
+
+# The support conversation's service (sidecar DESIGN-COMPUTE.md §28.10): server/feedbackhost, whose recipe is
+# server/cli/feedback, since warpctl names an image after its Makefile's directory. Its fragment is
+# warp/services/sidecar-blocks/feedback.yml, and a release deploys it only where services.yml runs it.
+if release_build image-feedback "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-feedback.json"; then
+release_image_publication_begin feedback
+error_trap 'verify unpublished feedback image'
+(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/feedback/Makefile)
+error_trap 'warpctl build feedback'
+release_image_publication_complete feedback
+error_trap 'record feedback image digest'
+release_complete image-feedback "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-feedback.json"
+fi
+release_image_receipt feedback
+error_trap 'verify retained feedback image digest'
+builder_message "service feedback \`${EXTERNAL_WARP_VERSION}\` available"
+
 if release_build image-gossip "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-gossip.json"; then
 release_image_publication_begin gossip
 error_trap 'verify unpublished gossip image'

@@ -67,7 +67,7 @@ warpctl() {
             return "$FAIL_CONFIG_SERVICES"
         fi
         local listed
-        for listed in ${(z)CONFIG_SERVICES-api connect dnssigner-edge-b dns dnssigner-edge-a}; do
+        for listed in ${(z)CONFIG_SERVICES-api connect dnssigner-edge-b dns dnssigner-edge-a searchsigner feedback}; do
             printf '%s\n' "$listed"
         done
         return 0
@@ -866,7 +866,7 @@ func deployMessage(service string, percent int, onlyOlder bool) string {
 
 func rolloutInitializesUnset(service string) bool {
 	switch service {
-	case "mmm", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "smtpedge":
+	case "mmm", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "smtpedge", "compute", "searchsigner", "feedback":
 		return true
 	default:
 		return strings.HasPrefix(service, "dnssigner-")
@@ -874,26 +874,27 @@ func rolloutInitializesUnset(service string) bool {
 }
 
 // §19.11's staged list as each wave deploys it, mmm first, so no lb routes the mmm sites before mmm runs,
-// with the sidecar's services in its order and mxedge's platform listener after the router (QD-243), and
-// proxy closing every wave.
-var rolloutStagedServices = []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "proxy"}
+// with the sidecar's services in its order and mxedge's platform listener after the router (QD-243), then compute and
+// feedback, and proxy closing every wave.
+var rolloutStagedServices = []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback", "proxy"}
 
 // The staged sidecar services whose SLO burn each wave reads first (D-OPS-9), in the wave's order.
-var rolloutBurnGatedServices = []string{"dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"}
+var rolloutBurnGatedServices = []string{"dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute"}
 
 // The services each release deploys once, at 100%: gossip, whose running versions cannot be sampled, smtpedge
-// on its two sending hosts (D-OPS-11), and each edge host's dns signer, one host at a time in name order, with no NS
+// on its two sending hosts (D-OPS-11), searchsigner on its two, and each edge host's dns signer, one host at a time in name order, with no NS
 // edge named here (owner decision 809).
-var rolloutSinglePassServices = []string{"gossip", "smtpedge", "dnssigner-edge-a", "dnssigner-edge-b"}
+var rolloutSinglePassServices = []string{"gossip", "smtpedge", "searchsigner", "dnssigner-edge-a", "dnssigner-edge-b"}
 
 // The signers' services the harness's services.yml runs by default, in the order it lists them.
 var rolloutConfigSigners = []string{"dnssigner-edge-b", "dnssigner-edge-a"}
 
-// The rollout's first event: the signers read from services.yml before anything deploys.
+// The rollout's first two events: the signers, then the optional services, read from services.yml before anything
+// deploys.
 const rolloutConfigServicesEvent = "warpctl\tls\tconfig-services\tmain"
 
 // The single pass's sidecar services whose SLO burn the last wave reads with the staged ones (D-OPS-9).
-var rolloutSinglePassBurnGatedServices = []string{"smtpedge"}
+var rolloutSinglePassBurnGatedServices = []string{"smtpedge", "searchsigner"}
 
 // The validator-idle gate's two reads, as the fake boundaries record them.
 const (
@@ -926,6 +927,7 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 	// gate, which the fixture validator opens at once; only the first opening
 	// is reported.
 	expected := []string{
+		rolloutConfigServicesEvent,
 		rolloutConfigServicesEvent,
 		"warpctl\tls\tversions\tmain\t--sample",
 		"message\tmain[0%] services: ```sample-1```",
@@ -1473,7 +1475,7 @@ func TestRunPreservesWarpVersionLookupFailures(t *testing.T) {
 // §19.11's classes, ahead of each service's image, so landing an image cannot mean choosing one.
 // mxedge's platform listener is staged as mxedge is (QD-243).
 func TestRolloutClassesSidecarServices(t *testing.T) {
-	for _, service := range []string{"evs", "gkm", "sockets", "dns", "tlsedge", "mxedge", "mxedge-platform"} {
+	for _, service := range []string{"evs", "gkm", "sockets", "dns", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback"} {
 		result := runRollout(t, "SINGLE_SERVICE="+service)
 		if want := gatedSingleDeploy(service, 25, true); result.exitCode != 0 || !slices.Equal(result.events, want) {
 			t.Errorf("%s exit = %d, events = %q, want %q; output=%s", service, result.exitCode, result.events, want, result.output)
@@ -1605,7 +1607,7 @@ func TestRolloutDeploysOnlyServicesWithImages(t *testing.T) {
 // #12): the services each wave deploys keep that list's order, and with every block of §19.11's list landed,
 // the waves deploy the list whole, mxedge's platform listener after the router (QD-243).
 func TestRolloutStagesServicesInTheDesignOrder(t *testing.T) {
-	designOrder := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"}
+	designOrder := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback"}
 	result := runRollout(t)
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d; output=%s", result.exitCode, result.output)

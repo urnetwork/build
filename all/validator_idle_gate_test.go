@@ -360,12 +360,12 @@ func TestValidatorIdleGateCoversEveryRestartingService(t *testing.T) {
 			t.Errorf("%s %s deployed without the gate", service, fields[5])
 		}
 	}
-	for _, service := range []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "proxy"} {
+	for _, service := range []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback", "proxy"} {
 		if gated[service] != 4 {
 			t.Errorf("%s gated %d times, want once per wave", service, gated[service])
 		}
 	}
-	for _, service := range []string{"grafana", "gossip", "smtpedge"} {
+	for _, service := range []string{"grafana", "gossip", "smtpedge", "searchsigner"} {
 		if gated[service] != 1 {
 			t.Errorf("%s gated %d times, want 1", service, gated[service])
 		}
@@ -373,8 +373,8 @@ func TestValidatorIdleGateCoversEveryRestartingService(t *testing.T) {
 	if gated["config-updater"] != 0 {
 		t.Errorf("config-updater gated %d times", gated["config-updater"])
 	}
-	// 16 services in 4 waves, the 3 above and the 2 hosts' dns signers
-	if lines := strings.Count(result.output, ": SN25 validator idle: intent 26833 finalized"); lines != 68 {
-		t.Errorf("logged idle lines = %d, want 68 after the reported first:\n%s", lines, result.output)
+	// 18 services in 4 waves, the 4 above and the 2 hosts' dns signers
+	if lines := strings.Count(result.output, ": SN25 validator idle: intent 26833 finalized"); lines != 77 {
+		t.Errorf("logged idle lines = %d, want 77 after the reported first:\n%s", lines, result.output)
 	}
 }

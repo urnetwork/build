@@ -113,7 +113,7 @@ func connectBlockDeployMessage(block string) string {
 }
 
 func deployEventAt(version string, service string, percent int) string {
-	onlyOlder := !slices.Contains([]string{"config-updater", "lb", "proxy", "gossip", "smtpedge"}, service) && !strings.HasPrefix(service, "dnssigner-")
+	onlyOlder := !slices.Contains([]string{"config-updater", "lb", "proxy", "gossip", "smtpedge", "searchsigner"}, service) && !strings.HasPrefix(service, "dnssigner-")
 	return strings.Replace(deployEvent(service, percent, onlyOlder), "2026.9.3+1036806790", version, 1)
 }
 

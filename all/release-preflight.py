@@ -18,13 +18,16 @@ sys.dont_write_bytecode = True
 SERVICES = (
     "config-updater", "grafana", "mmm", "lb", "taskworker", "api", "connect",
     "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge",
-    "mxedge-platform", "gossip", "proxy", "smtpedge",
+    "mxedge-platform", "compute", "gossip", "proxy", "smtpedge",
 )
 # Each edge host's dns signer, dnssigner-<host>, whose names only the env's
 # services.yml holds: one worker lists them through deploy-rollout.zsh's
 # dns_signer_services, in the order the release deploys them, and checks each in
 # turn, so its listing is owned and bounded as every service's check is.
 DNS_SIGNERS = "dns-signers"
+# The services an env need not run (deploy-rollout.zsh's rollout_optional_services),
+# checked by a worker of their own where services.yml runs them.
+OPTIONAL_SERVICES = "optional-services"
 PARALLEL_SERVICES = 2
 PASS_SECONDS = 300
 NATIVE_SECONDS = 100
@@ -38,14 +41,18 @@ builder_message() { print -r -- "$1"; }
 warp_rollout_deploy "$1" 100 preflight "$2"
 '''
 
-DNS_SIGNERS_COMMAND = '''
+LISTED_COMMAND = '''
 source "$BUILD_HOME/all/deploy-rollout.zsh" || exit $?
 builder_message() { print -r -- "$1"; }
-order="$(dns_signer_services)" || exit $?
-for service in ${(f)order}; do
+listed="$(%s)" || exit $?
+for service in ${(f)listed}; do
     warp_rollout_deploy "$service" 100 preflight "$2" || exit $?
 done
 '''
+LISTED_COMMANDS = {
+    DNS_SIGNERS: LISTED_COMMAND % "dns_signer_services",
+    OPTIONAL_SERVICES: LISTED_COMMAND % "warp_rollout_optional_services",
+}
 
 
 class GateFailure(Exception):
@@ -162,7 +169,7 @@ class Coordinator:
                    [os.path.join(server_dir, "run-main-lan.sh"), "release-preflight"],
                    env=native_env)
         self.wait(native_deadline)
-        pending = iter(SERVICES + (DNS_SIGNERS,))
+        pending = iter(SERVICES + tuple(LISTED_COMMANDS))
         exhausted = False
         while self.active or not exhausted:
             self.check_deadline(self.deadline)
@@ -172,7 +179,7 @@ class Coordinator:
                 if service is None:
                     exhausted = True
                 else:
-                    command = DNS_SIGNERS_COMMAND if service == DNS_SIGNERS else SERVICE_COMMAND
+                    command = LISTED_COMMANDS.get(service, SERVICE_COMMAND)
                     self.start(service, ["zsh", "-c", command,
                                          "release-preflight-service", service, phase])
             if self.active:
