@@ -202,11 +202,13 @@ release or deployment.
 
 Each release builds the browser candidate once and publishes its `index.html`,
 `loader.js`, `worker.js`, `sidecar.wasm`, `sidecar-store.wasm`,
-`sidecar-proof.wasm` and `sidecar-tuning.wasm` alongside the native ur
-artifacts. `SHA256SUMS` covers all seven. factury/release's `ur-github` channel signs a
+`sidecar-proof.wasm`, `sidecar-tuning.wasm`, `sidecar-cloud.wasm`,
+`cloud-return.html` and `cloud-return.js` alongside the native ur
+artifacts. `SHA256SUMS` covers all ten, and `sidecar-whole.wasm` where the
+key origin's `allowed-origins.json` asks for it (`whole_program`). factury/release's `ur-github` channel signs a
 nightly's ur files and publishes them as the newest release of
 urnetwork/sidecar, where `ur update` and install.sh read them. The MMM image
-serves the seven files of that newest signed release, so of one before this
+serves the ten files of that newest signed release, so of one before this
 build's: `make fetch-promoted-sidecar` builds ur from this release's sidecar and
 runs `ur release fetch`, the check `ur update` does, into
 `.release-checkpoints/ur-site/release`, and the image runs `ur release verify`

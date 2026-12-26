@@ -4,12 +4,15 @@ package allbuild
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,7 +54,9 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 		"build_sidecar_proof_wasm:\n\ttest ! -e wasm/sidecar-proof.wasm\n\tprintf 'candidate proof wasm' > wasm/sidecar-proof.wasm\n"+
 		"\tprintf unpacked > wasm/sidecar-proof.unpacked.wasm\n"+
 		"build_sidecar_tuning_wasm:\n\ttest ! -e wasm/sidecar-tuning.wasm\n\tprintf 'candidate tuning wasm' > wasm/sidecar-tuning.wasm\n"+
-		"\tprintf unpacked > wasm/sidecar-tuning.unpacked.wasm\n")
+		"\tprintf unpacked > wasm/sidecar-tuning.unpacked.wasm\n"+
+		"build_sidecar_cloud_wasm:\n\ttest ! -e wasm/sidecar-cloud.wasm\n\tprintf 'candidate cloud wasm' > wasm/sidecar-cloud.wasm\n"+
+		"\tprintf unpacked > wasm/sidecar-cloud.unpacked.wasm\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
 	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
@@ -110,7 +115,16 @@ builder_message() { :; }
 `+section)
 	workspace := t.TempDir()
 	writeRemovalFixtures(t, filepath.Join(workspace, "mmm", "ur.io", "astro", "public", "app"))
-	publish.Env = environmentWith("WARP_HOME="+workspace, "BUILD_HOME="+filepath.Dir(rolloutRoot(t)), "BUILD_OUT="+t.TempDir(),
+	// the release's list of AI models, from sidecar's version directory
+	copyTestContent(t, filepath.Join(workspace, "build", "sidecar", "v2026", "infer_manifest.json"), "{}\n")
+	allDirectory, err := filepath.Abs(rolloutRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(allDirectory, filepath.Join(workspace, "build", "all")); err != nil {
+		t.Fatal(err)
+	}
+	publish.Env = environmentWith("WARP_HOME="+workspace, "BUILD_HOME="+filepath.Join(workspace, "build"), "GO_MOD_VERSION=2026", "BUILD_OUT="+t.TempDir(),
 		"EXTERNAL_WARP_VERSION="+urTestVersion, "UR_BROWSER_OUT="+candidate, "UR_OUT="+native, "PUBLISHED="+published)
 	if output, err := publish.CombinedOutput(); err != nil {
 		t.Fatalf("publish the browser assets and the statement: %v\n%s", err, output)
@@ -119,8 +133,29 @@ builder_message() { :; }
 	makeTarget("fetch-promoted-sidecar", true, "fetched ur "+urTestVersion)
 	makeTarget("stage-sidecar-image", true, "")
 	served := channelFiles(t, origin)
-	if len(served) != len(browserTestFiles) {
-		t.Fatalf("served %d files", len(served))
+	// what is served beside the release's files is a compressed copy of one of them, for nginx (precompress.mjs)
+	for path, data := range served {
+		name := strings.TrimPrefix(path, "v1/")
+		if slices.Contains(browserTestFiles, name) {
+			continue
+		}
+		plain, isGzip := strings.CutSuffix(path, ".gz")
+		if !isGzip {
+			plain = strings.TrimSuffix(path, ".br")
+		}
+		if plain == path || served[plain] == "" {
+			t.Fatalf("%s is served, and the release has no such file", path)
+		}
+		if !isGzip {
+			continue
+		}
+		reader, err := gzip.NewReader(strings.NewReader(data))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if unpacked, err := io.ReadAll(reader); err != nil || string(unpacked) != served[plain] {
+			t.Fatalf("%s isn't %s: %v", path, plain, err)
+		}
 	}
 	for _, name := range browserTestFiles {
 		staged, err := os.ReadFile(filepath.Join(candidate, "v1", name))
@@ -128,7 +163,7 @@ builder_message() { :; }
 			t.Fatalf("%s differs from the release's: %v", name, err)
 		}
 	}
-	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm", "v1/sidecar-proof.wasm", "v1/sidecar-tuning.wasm"} {
+	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm", "v1/sidecar-proof.wasm", "v1/sidecar-tuning.wasm", "v1/sidecar-cloud.wasm"} {
 		if !strings.Contains(served["v1/loader.js"], fmt.Sprintf("%x", sha256.Sum256([]byte(served[name])))) {
 			t.Fatalf("the served loader doesn't pin the candidate's %s", name)
 		}
@@ -179,4 +214,39 @@ builder_message() { :; }
 	makeTarget("fetch-promoted-sidecar", false, "a release was fetched before")
 	makeTarget("stage-sidecar-image", true, "")
 	unchanged("a refused release")
+}
+
+// The program for a browser's moving storage is uploaded and signed exactly where the candidate has it.
+func TestRunPublishesTheWholeProgramOnlyWhereItIsStaged(t *testing.T) {
+	section := componentRegion(t, "ur_browser_files=(", "# The cloud wizard's images")
+	for _, isStaged := range []bool{false, true} {
+		candidate := t.TempDir()
+		want := []string{}
+		for _, name := range browserTestFiles {
+			copyTestContent(t, filepath.Join(candidate, "v1", name), "browser fixture: "+name)
+			want = append(want, name)
+		}
+		if isStaged {
+			copyTestContent(t, filepath.Join(candidate, "v1", "sidecar-whole.wasm"), "the whole program")
+			want = append(want, "sidecar-whole.wasm")
+		}
+		publish := exec.Command("zsh", "-f", "-e", "-c", `github_release_upload() { test -s "$2" && print -r -- "upload $1"; }
+`+section+`
+print -rl -- "${ur_browser_sums[@]}"`)
+		publish.Env = environmentWith("UR_BROWSER_OUT=" + candidate)
+		output, err := publish.CombinedOutput()
+		if err != nil {
+			t.Fatalf("publish the browser files: %v\n%s", err, output)
+		}
+		lines := []string{}
+		for _, name := range want {
+			lines = append(lines, "upload "+name)
+		}
+		for _, name := range want {
+			lines = append(lines, "-also", name+"="+candidate+"/v1/"+name)
+		}
+		if got := strings.TrimSpace(string(output)); got != strings.Join(lines, "\n") {
+			t.Errorf("with the whole program staged %v, run.sh does\n%s\nwant\n%s", isStaged, got, strings.Join(lines, "\n"))
+		}
+	}
 }

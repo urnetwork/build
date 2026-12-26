@@ -58,6 +58,8 @@ umask 022
 #            records it.
 # (optional) SLACK_WEBHOOK
 # (optional) WARP_SKIP_DEPLOY set to skip deployment
+# The file .release-hold in WARP_HOME stops the Main migration and every
+#            promotion (release-hold.zsh); all/deploy-by-hand.zsh goes on by hand
 # (optional) BUILD_URIO_CHANGELOG=0 turns off the changelog generated from
 #            local Git: the release body and store notes are then the static
 #            changelog (the localizations release note) alone. Unset or 1
@@ -728,6 +730,8 @@ source "$BUILD_HOME/all/ip-databases.zsh"
 error_trap 'load release checkpoints'
 source "$BUILD_HOME/all/release-preflight.zsh"
 error_trap 'load read-only deployment preflight'
+source "$BUILD_HOME/all/release-hold.zsh"
+error_trap 'load release hold'
 export SDK_PACKAGE_CHANNEL="${SDK_PACKAGE_CHANNEL:-nightly}"
 sdk_package_stage () {
     go -C "$BUILD_HOME/sdk/packaging" run . release "$1"
@@ -4149,6 +4153,17 @@ go_link_check "$BUILD_HOME/server${GO_MOD_SUFFIX}/bringyourctl/build"
 error_trap 'bringyourctl Go module link check'
 
 
+# The operators' control program for the sidecar's data and policies. It is a
+# file of this checkout like bringyourctl, not a published one.
+if release_build sidecarctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl/build"; then
+(cd $BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl && make)
+error_trap 'build sidecarctl'
+release_complete sidecarctl "$BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl/build"
+fi
+go_link_check "$BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl/build"
+error_trap 'sidecarctl Go module link check'
+
+
 if release_build proxy-socks "$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build"; then
 (cd $BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks && make)
 error_trap 'build proxy socks'
@@ -4836,7 +4851,13 @@ error_trap 'retained required ur artifacts'
 for ur_artifact in "${(@f)$(ur_artifact_names "$EXTERNAL_WARP_VERSION")}"; do
     github_release_upload "$ur_artifact" "$UR_OUT/$ur_artifact"
 done
-ur_browser_files=(index.html loader.js worker.js sidecar.wasm sidecar-store.wasm sidecar-proof.wasm sidecar-tuning.wasm)
+ur_browser_files=(index.html loader.js worker.js sidecar.wasm sidecar-store.wasm sidecar-proof.wasm sidecar-tuning.wasm
+    sidecar-cloud.wasm cloud-return.html cloud-return.js)
+# The program that a browser runs while its storage moves to a plan's hosted storage. A candidate has it only where the
+# key origin's allowed-origins.json asks for it (whole_program).
+if [[ -e "$UR_BROWSER_OUT/v1/sidecar-whole.wasm" ]]; then
+    ur_browser_files+=(sidecar-whole.wasm)
+fi
 ur_browser_sums=()
 for ur_artifact in "${ur_browser_files[@]}"; do
     github_release_upload "$ur_artifact" "$UR_BROWSER_OUT/v1/$ur_artifact"
@@ -5284,6 +5305,52 @@ release_image_receipt smtpedge
 error_trap 'verify retained smtpedge image digest'
 builder_message "service smtpedge \`${EXTERNAL_WARP_VERSION}\` available"
 
+# The sidecar's compute services (sidecar DESIGN-COMPUTE.md §14.2, D-CSRV-1): server/cli/compute, the broker, which
+# joins the rollout's staged waves with its fragment warp/services/sidecar-blocks/compute.yml, and
+# server/cli/searchsigner, the search payer's signer on two hosts of its own, which a release deploys only where
+# services.yml runs it.
+if release_build image-compute "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-compute.json"; then
+release_image_publication_begin compute
+error_trap 'verify unpublished compute image'
+(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/compute/Makefile)
+error_trap 'warpctl build compute'
+release_image_publication_complete compute
+error_trap 'record compute image digest'
+release_complete image-compute "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-compute.json"
+fi
+release_image_receipt compute
+error_trap 'verify retained compute image digest'
+builder_message "service compute \`${EXTERNAL_WARP_VERSION}\` available"
+
+if release_build image-searchsigner "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-searchsigner.json"; then
+release_image_publication_begin searchsigner
+error_trap 'verify unpublished searchsigner image'
+(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/searchsigner/Makefile)
+error_trap 'warpctl build searchsigner'
+release_image_publication_complete searchsigner
+error_trap 'record searchsigner image digest'
+release_complete image-searchsigner "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-searchsigner.json"
+fi
+release_image_receipt searchsigner
+error_trap 'verify retained searchsigner image digest'
+builder_message "service searchsigner \`${EXTERNAL_WARP_VERSION}\` available"
+
+# The support conversation's service (sidecar DESIGN-COMPUTE.md §28.10): server/feedbackhost, whose recipe is
+# server/cli/feedback, since warpctl names an image after its Makefile's directory. Its fragment is
+# warp/services/sidecar-blocks/feedback.yml, and a release deploys it only where services.yml runs it.
+if release_build image-feedback "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-feedback.json"; then
+release_image_publication_begin feedback
+error_trap 'verify unpublished feedback image'
+(cd $BUILD_HOME && warpctl build $BUILD_ENV server${GO_MOD_SUFFIX}/cli/feedback/Makefile)
+error_trap 'warpctl build feedback'
+release_image_publication_complete feedback
+error_trap 'record feedback image digest'
+release_complete image-feedback "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-feedback.json"
+fi
+release_image_receipt feedback
+error_trap 'verify retained feedback image digest'
+builder_message "service feedback \`${EXTERNAL_WARP_VERSION}\` available"
+
 if release_build image-gossip "$WARP_HOME/.release-checkpoints/$EXTERNAL_WARP_VERSION/image-gossip.json"; then
 release_image_publication_begin gossip
 error_trap 'verify unpublished gossip image'
@@ -5417,6 +5484,11 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
 
     release_preflight "$MAIN_BRINGYOURCTL_DIR" "$MAIN_BRINGYOURCTL_BINARY" future
     error_trap 'dynamic preflight immediately before Main mutations'
+
+    # A hold that came while the release was built (release-hold.zsh); the
+    # rollout reads it again before each promotion.
+    release_hold_check 'Main db migrate'
+    error_trap 'release hold before the Main migration'
 
     BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_BINARY" \
         "$MAIN_BRINGYOURCTL_DIR/run-main-lan.sh" db migrate

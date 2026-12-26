@@ -62,9 +62,10 @@ The steps, for release `<version>`:
 2. On the Linux builder, from that tagged commit and the uploaded `ur_<version>_amd64.deb`:
    1. Prepare the enclave images' inputs, once for each distribution, and build the images twice each:
       - `docker build -t ur-enclave-builder:local enclave/builder`, the builder, which stays on this machine;
-      - `enclave/inputs.sh <sidecar> <kernel> <cache> <inputs> debian`, and then `ubuntu`. `<kernel>` is a folder with the newest `linux-source-6.12` and `linux-config-6.12` packages of trixie-security, or the `linux-image-ur-enclave.deb` of the first run;
+      - `enclave/inputs.sh <sidecar> <kernel> <cache> <inputs> debian`, and then `ubuntu`. `<sidecar>` is a checkout of the release commit, which has the recipe in its version folder. `<kernel>` is a folder with the newest `linux-source-6.12` and `linux-config-6.12` packages of trixie-security, or the `linux-image-ur-enclave.deb` of the first run;
       - `build/enclave/build.sh` with final arguments `debian cloud:gcp` for GCP's Debian 13 image
       - the same script with final arguments `ubuntu cloud:aws` for AWS's image.
+      - `<sidecar>/v2026/enclave/image/room-test.sh <image> <linux-image-ur-enclave.deb> <test program>` for each of the two, on a machine with `/dev/kvm`. The program is `CGO_ENABLED=0 go test -c -tags ur_enclave .`, made in `<sidecar>/v2026`. No other check starts the agents' container on the image's own kernel. Go on only if it passes.
    2. Build the indexer images, `indexer/build.sh <in> <out> <version> gcp`, and then `aws`.
    3. Measure AWS's shapes: `measure.zsh <AWS firmware> aws-enclave-shapes.txt measurements.tsv`.
    4. Import privately, appending each command's rows to `gcp.tsv` or `aws.tsv`:

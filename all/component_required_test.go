@@ -101,6 +101,9 @@ xcodebuild() {
     record_component_step "$step" || return $?
     if [[ "$step" == archive ]]; then
         mkdir -p "build.xcarchive/Products/Applications/URnetwork.app${ARCHIVED_UR:+/Contents/Helpers/ur.app}"
+        # the toolchain of Go apps, as the iPhone app carries it
+        mkdir -p build.xcarchive/Products/Applications/URnetwork.app/goapp
+        printf 'manifest\n' > build.xcarchive/Products/Applications/URnetwork.app/goapp/manifest.json.z
     fi
     if [[ "$step" == export ]]; then
         case "$ARTIFACT_MODE" in
@@ -185,7 +188,7 @@ func runComponent(t *testing.T, source, setup string, overrides ...string) compo
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_no_ur", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign", "go_link_check")
+	functions := componentFunctions(t, "error_trap", "warn_trap", "require_build_artifacts", "require_no_ur", "go_apps_in_ios_app", "require_windows_artifacts", "require_linux_artifacts", "github_release_upload", "builder_sums_record", "windows_codesign", "go_link_check")
 	if strings.Contains(source, "sdk_package_stage desktop") {
 		stage := componentFunctions(t, "sdk_package_stage")
 		if stage == "" {

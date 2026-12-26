@@ -89,9 +89,9 @@ func TestEpochFreezeReadsTheChainBeforeEveryPromotionAndChangesNothingAwayFromAB
 			}
 			gated++
 		}
-		// grafana, 16 staged services in 4 waves, gossip, smtpedge, 2 hosts' dns signers
-		if gated != 69 {
-			t.Fatalf("report %s: gated promotions = %d, want 69", report, gated)
+		// grafana, 18 staged services in 4 waves, gossip, smtpedge, searchsigner, 2 hosts' dns signers
+		if gated != 78 {
+			t.Fatalf("report %s: gated promotions = %d, want 78", report, gated)
 		}
 	}
 }
@@ -402,6 +402,7 @@ python3() { print -r -- "python3" >> "$record"; return 1; }
 sleep() { print -r -- "sleep $*" >> "$record"; }
 release_preflight() { print -r -- "preflight $3" >> "$record"; }
 epoch_freeze_gate() { print -r -- "gate $*" >> "$record"; return "${GATE_EXIT:-0}"; }
+release_hold_check() { print -r -- "hold $*" >> "$record"; return "${HOLD_EXIT:-0}"; }
 builder_message() { print -r -- "message $*" >> "$record"; }
 error_trap() {
     local code=$?
@@ -445,8 +446,15 @@ print -r -- done >> "$record"
 		t.Fatalf("frozen deploy: exit %d, calls:\n%s\nwant:\n%s", code, record, want)
 	}
 
+	// the release hold is the last check before the migration
+	code, record = run("WARP_SKIP_DEPLOY=", "HOLD_EXIT=75")
+	want = "go env GOOS\ngo env GOARCH\nsource /nonexistent-build-home/all/epoch-freeze.zsh\ngate Main db migrate close\npreflight future\nhold Main db migrate\nerror_trap release hold before the Main migration 75\n"
+	if code != 75 || record != want {
+		t.Fatalf("held deploy: exit %d, calls:\n%s\nwant:\n%s", code, record, want)
+	}
+
 	code, record = run("WARP_SKIP_DEPLOY=")
-	want = "go env GOOS\ngo env GOARCH\nsource /nonexistent-build-home/all/epoch-freeze.zsh\ngate Main db migrate close\npreflight future\nerror_trap Main database migration before service rollout 127\n"
+	want = "go env GOOS\ngo env GOARCH\nsource /nonexistent-build-home/all/epoch-freeze.zsh\ngate Main db migrate close\npreflight future\nhold Main db migrate\nerror_trap Main database migration before service rollout 127\n"
 	if code != 127 || record != want {
 		t.Fatalf("clear deploy: exit %d, calls:\n%s\nwant:\n%s", code, record, want)
 	}

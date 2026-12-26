@@ -364,6 +364,11 @@ func TestRunChecksGoLinksBeforePublishing(t *testing.T) {
 			before: []string{"MAIN_BRINGYOURCTL_DIR="},
 		},
 		{
+			after:  "release_complete sidecarctl ",
+			check:  "fi\ngo_link_check \"$BUILD_HOME/server${GO_MOD_SUFFIX}/sidecarctl/build\"\nerror_trap 'sidecarctl Go module link check'\n",
+			before: []string{"release_build proxy-socks "},
+		},
+		{
 			after:  "error_trap \"retained proxy socks $proxy_socks_arch softfloat\"\n",
 			check:  "go_link_check \"$BUILD_HOME/proxy${GO_MOD_SUFFIX}/socks/build\"\nerror_trap 'proxy socks Go module link check'\n",
 			before: []string{"github_release_upload \"urnetwork-proxy-socks-"},

@@ -28,6 +28,9 @@
 # epoch's boundary (four for the taskworker) until the ended epoch's root is
 # committed. Each gated promotion checks it after the validator-idle gate.
 source "${${(%):-%x}:A:h}/epoch-freeze.zsh" || return $?
+# The release hold (release-hold.zsh, beside this file), read right before each
+# promotion, after the gates, which can wait for hours.
+source "${${(%):-%x}:A:h}/release-hold.zsh" || return $?
 
 VALIDATOR_IDLE_RPC_URL='https://lite.chain.opentensor.ai'
 VALIDATOR_IDLE_ORIGIN_BLOCK=9423802
@@ -478,8 +481,9 @@ warp_rollout_dns_signers_after_connect() {
 }
 
 # The sidecar's services, whose SLO burn gates every rollout wave they are in
-# (D-OPS-9, §19.8; OPS-M3-02).
-sidecar_burn_gated_services=(evs gkm sockets dns tlsedge mxedge mxedge-platform smtpedge)
+# (D-OPS-9, §19.8; OPS-M3-02). feedback is none of them: §19.8 gives it no SLO,
+# so the monitor has nothing to read for it.
+sidecar_burn_gated_services=(evs gkm sockets dns tlsedge mxedge mxedge-platform smtpedge compute searchsigner)
 
 # D-OPS-9's stop before a wave: SLO_BURN_CHECK names a command that takes
 # --service=<svc> and exits 0 only while the service's SLOs read clear, which is
@@ -501,6 +505,24 @@ warp_rollout_gate() {
         return 1
     fi
     ${(z)SLO_BURN_CHECK} --service="$service"
+}
+
+# The services that an env need not run. searchsigner needs two hosts and a
+# database of its own, feedback the support host's name. run.sh builds their
+# images with every release, and a release deploys the ones that the env's
+# services.yml runs, since warpctl deploy stops on a service with no blocks.
+rollout_optional_services=(feedback searchsigner)
+
+# The optional services that services.yml runs, one a line, as `warpctl ls
+# config-services` lists them. A list that cannot be read fails closed.
+warp_rollout_optional_services() {
+    local listed service
+    local -a running
+    listed="$(warpctl ls config-services "$BUILD_ENV")" || return $?
+    running=(${(f)listed})
+    for service in "${rollout_optional_services[@]}"; do
+        (( ! ${running[(Ie)$service]} )) || printf '%s\n' "$service"
+    done
 }
 
 # Every promotion except config-updater's waits for the validator-idle gate
@@ -530,7 +552,7 @@ warp_rollout_deploy() {
             ;;
         lb|proxy|gossip)
             ;;
-        smtpedge|dnssigner-?*)
+        smtpedge|searchsigner|dnssigner-?*)
             # an NS edge's signer reads the stop rule right before its deploy while
             # the release holds the zone; a preflight checks the class alone
             if [[ "$service" == dnssigner-?* ]] && dns_rollout_holds && dns_ns_signer "$service"; then
@@ -539,7 +561,7 @@ warp_rollout_deploy() {
             deploy_args+=(--initialize-unset)
             success_suffix=" (initialize unset)"
             ;;
-        mmm|evs|gkm|sockets|dns|tlsedge|mxedge|mxedge-platform)
+        mmm|evs|gkm|sockets|dns|tlsedge|mxedge|mxedge-platform|compute|feedback)
             # Newly added blocks have no selector or old-LB status route. The
             # opt-in initializes only absent records, then recognizes this
             # release's completed initialization in later cumulative waves.
@@ -573,6 +595,9 @@ warp_rollout_deploy() {
         fi
     fi
 
+    if [[ "${3:-}" != preflight ]]; then
+        release_hold_check "${BUILD_ENV}[${percent}%] ${service}" || return $?
+    fi
     if [[ "$service" = config-updater && "${3:-}" != preflight ]]; then
         # its output names the hosts that warp_rollout_config_wait waits for
         output=$(warpctl "${deploy_args[@]}" 2>&1)
@@ -1250,6 +1275,7 @@ warp_rollout_connect() {
             connect_wave_hold "${remaining[@]}"
             return 65
         fi
+        release_hold_check "$label" || return $?
         warpctl deploy "$BUILD_ENV" connect "$WARP_VERSION" "$block" --timeout 0 --only-older || return $?
         DNS_ROLLOUT_LAST=$(validator_idle_now)
         builder_message "${label} \`${EXTERNAL_WARP_VERSION}\` deployed (only older)"
@@ -1285,7 +1311,8 @@ warp_rollout() {
     # on a service with no blocks. The sidecar's take §19.11's order, mmm lb
     # taskworker api connect web app mcp dns gkm evs sockets tlsedge mxedge, each
     # joining in the milestone its block lands (plan-OPS-small-readings #12), with
-    # mxedge's platform listener staged after the router (QD-243).
+    # mxedge's platform listener staged after the router (QD-243), then compute,
+    # the broker, and feedback where services.yml runs it.
     # Proxy closes every wave (2026-12-09): restarting all of its blocks in
     # one pass made their clients reconnect at once and slowed the api, so a
     # quarter of them restarts per wave, with the wave's sample, stage wait
@@ -1294,7 +1321,14 @@ warp_rollout() {
     # earlier waves promoted again: that rewrites their deployment selectors
     # to the same version and retags them, and a block's worker restarts it
     # only when its selector's version changes, so each block restarts once.
-    staged_services=(mmm lb taskworker api connect web app mcp dns gkm evs sockets tlsedge mxedge mxedge-platform proxy)
+    local optional_service_list
+    local -a optional_services feedback searchsigner
+    # read before anything deploys, as the signers are below
+    optional_service_list="$(warp_rollout_optional_services)" || return $?
+    optional_services=(${(f)optional_service_list})
+    feedback=(${(M)optional_services:#feedback})
+    searchsigner=(${(M)optional_services:#searchsigner})
+    staged_services=(mmm lb taskworker api connect web app mcp dns gkm evs sockets tlsedge mxedge mxedge-platform compute "${feedback[@]}" proxy)
     # Connect rolls after the waves, one block per wave (Connect waves above).
     if connect_waves_apply; then
         connect_waves=yes
@@ -1306,7 +1340,9 @@ warp_rollout() {
     # one host at a time, the edges holding no NS first and each NS edge's once
     # the stop rule holds (owner decision 809; dns_signer_services), so a stop
     # before an NS edge's signer leaves the others deployed.
-    single_pass_services=(gossip smtpedge)
+    # The search signer, on two hosts of its own with no lb front, does as
+    # smtpedge does, where services.yml runs it.
+    single_pass_services=(gossip smtpedge "${searchsigner[@]}")
     local -a dns_signers
     local dns_signer_order
     # read before anything deploys, so a signer list that cannot be read or
@@ -1315,6 +1351,10 @@ warp_rollout() {
     dns_signers=(${(f)dns_signer_order})
 
     warp_rollout_sample 0 || return $?
+    for service in "${rollout_optional_services[@]}"; do
+        (( ${optional_services[(Ie)$service]} )) ||
+            builder_message "${BUILD_ENV} ${service} is not deployed: services.yml does not run it. Its image is \`${EXTERNAL_WARP_VERSION}\`"
+    done
 
     # Request the complete config rollout before any service-image rollout.
     # run.sh builds this config-updater with --config_restart=no, so landing

@@ -37,6 +37,8 @@ if (( ! $+functions[builder_message] )); then
 fi
 
 source "$BUILD_HOME/all/deploy-rollout.zsh" || exit $?
+# a person runs this, so the release hold, which stops the daily job, doesn't
+RELEASE_BY_HAND=finish-connect-rollout
 dns_signer_order="$(dns_signer_services)" || exit $?
 warp_rollout_connect now || exit $?
 if dns_rollout_holds; then

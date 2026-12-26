@@ -23,7 +23,13 @@ for path in "$sidecar" "$kernel" "$cache" "$output"; do
     case "$path" in /*) ;; *) echo 'use absolute paths' >&2; exit 2 ;; esac
 done
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-recipe="$sidecar/enclave/image"
+# a release commit has the root module, and the recipe with it, in its version folder (all/run.sh's go_mod_fork)
+recipes=()
+for recipe in "$sidecar/enclave/image" "$sidecar"/v[0-9]*/enclave/image; do
+    if [ -d "$recipe" ]; then recipes+=("$recipe"); fi
+done
+[ "${#recipes[@]}" -eq 1 ] || { echo "$sidecar has the image recipe in ${#recipes[@]} folders, not in one" >&2; exit 1; }
+recipe=${recipes[0]}
 builder=${UR_ENCLAVE_BUILDER:-ur-enclave-builder:local}
 mkdir -p "$cache"
 mkdir "$output"

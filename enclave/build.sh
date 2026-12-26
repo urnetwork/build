@@ -104,9 +104,17 @@ def extract_recipe(git_program, repository, commit, source, git_home):
     if resolved != commit:
         raise ValueError("use the full Sidecar commit ID")
 
+    # A release commit has the root module, and the recipe with it, in its version folder (all/run.sh's go_mod_fork).
+    folders = [name for name in git("ls-tree", "-dz", "--name-only", commit).decode("utf-8").split("\0")
+               if name == "enclave" or re.fullmatch(r"v[0-9]+", name)
+               and git("ls-tree", "-dz", "--name-only", commit + ":" + name, "enclave")]
+    if len(folders) != 1:
+        raise ValueError("the commit has the image recipe in " + (" and ".join(folders) or "no folder"))
+    recipe_tree = commit + ":" + ("enclave" if folders == ["enclave"] else folders[0] + "/enclave") + "/"
+
     # Read the two required trees and their exact blobs, including modes. No checkout or archive filters apply.
     for subtree in ("image", "container"):
-        tree = git("rev-parse", "--verify", "--end-of-options", commit + ":enclave/" + subtree).decode("ascii").strip()
+        tree = git("rev-parse", "--verify", "--end-of-options", recipe_tree + subtree).decode("ascii").strip()
         destination = source / "enclave" / subtree
         destination.mkdir(parents=True)
         for record in git("ls-tree", "-rz", tree).split(b"\0"):
