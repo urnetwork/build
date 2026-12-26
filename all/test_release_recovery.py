@@ -1077,6 +1077,19 @@ done
         self.assertEqual(hub["requests"].count("GET /releases/42/assets"), 2)
         self.assertIn("GitHub allows this key only 60 requests an hour (usual: 5000), limit core", result.stderr)
 
+    def test_a_request_that_is_never_repeated_waits_when_the_hour_has_none_left(self):
+        # Of the 60 requests, the look for the release takes the last one in the first run, the last list in the second.
+        for used in (59, 54):
+            with self.subTest(used=used):
+                self.setUp()
+                self.save(dict(self.hub(), used=used, reset=1100))
+                result = self.nightly(1)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.hub()["waited"], 101)
+                self.assertIn("no request of this hour is left; waiting 101s before the next change: GitHub allows this key only 60 requests an hour", result.stderr)
+                self.assertNotIn("rate-limited", result.stderr)
+                self.assertEqual(self.hub()["requests"].count("POST /releases"), 1)
+
     def test_a_restart_keeps_the_files_and_uploads_only_the_rest(self):
         self.assertEqual(self.nightly(2).returncode, 0)
         result = self.nightly(4)

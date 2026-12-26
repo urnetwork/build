@@ -86,7 +86,9 @@ transport failures stop immediately. This read-only retry does not replay draft
 POSTs or finalization PATCHes, change the account's API allowance, or replace
 the separate upload helper's explicit-rejection policy. GitHub's upload server
 doesn't say when the hour ends; the helper asks `GET /rate_limit`, which GitHub
-doesn't count, and waits until then within its own budget.
+doesn't count, and waits until then within its own budget. Before the draft's
+POST and the publishing PATCH, which are never sent twice, the script waits for
+the next hour if GitHub's last answer said that no request is left.
 
 GitHub counts each request, so a release's files are listed when a run opens the
 release and once more before it goes public, not for each upload. A file counts

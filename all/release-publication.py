@@ -42,10 +42,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def note_allowance(headers):
     """Keep the hourly allowance GitHub names in an answer: plain numbers and the limit's name, nothing about the account."""
-    values = {key: (headers or {}).get("X-RateLimit-" + key) for key in ("Limit", "Resource")}
+    values = {key: (headers or {}).get("X-RateLimit-" + key) for key in ("Limit", "Remaining", "Reset", "Resource")}
     if re.fullmatch(r"[0-9]{1,12}", values["Limit"] or ""):
         allowance.clear()
-        allowance["limit"] = int(values["Limit"])
+        for key in ("Limit", "Remaining", "Reset"):
+            if re.fullmatch(r"[0-9]{1,12}", values[key] or ""):
+                allowance[key.lower()] = int(values[key])
         if re.fullmatch(r"[a-z_]{1,40}", values["Resource"] or ""):
             allowance["resource"] = values["Resource"]
 
@@ -57,6 +59,20 @@ def allowance_text():
     usual = f" (usual: {USUAL_HOURLY_LIMIT})" if only else ""
     resource = f", limit {allowance['resource']}" if "resource" in allowance else ""
     return f"GitHub allows this key{only} {allowance['limit']} requests an hour{usual}{resource}"
+
+
+def wait_before_change():
+    """Before a POST or PATCH, which is never sent twice: if GitHub's last answer
+    said that none of this hour's requests is left, wait for the next hour."""
+    if allowance.get("remaining") != 0 or "reset" not in allowance:
+        return
+    delay = math.ceil(allowance["reset"] - time.time() + 1)
+    if not 0 < delay <= GET_RETRY_SECONDS:
+        return
+    print(f"no request of this hour is left; waiting {delay}s before the next change: {allowance_text()}", file=sys.stderr, flush=True)
+    until = time.monotonic() + delay
+    while (left := until - time.monotonic()) > 0:
+        time.sleep(min(60, left))
 
 
 def rate_limit_delay(error, attempt):
@@ -188,6 +204,7 @@ def release(version, commit, prerelease):
     if existing is None and recorded is not None:
         raise Conflict("draft creation outcome is uncertain and no ID was observed; inspect this exact draft before continuing, do not repeat POST")
     if existing is None:
+        wait_before_change()
         state.atomic_json(receipt, dict(identity, state="uncertain"))
         existing = request(API + "/releases", "POST", {
             "tag_name": tag, "target_commitish": commit, "name": tag, "body": tag,
@@ -302,6 +319,7 @@ def published(release_id):
     for name, expected in counted.items():
         if [item for item in assets if item["name"] == name] != [expected]:
             raise Conflict("release asset " + name + " changed after it was checked; the release is not published")
+    wait_before_change()  # run.sh sends the PATCH next
 
 
 def npm_archive(path, expected_version):
