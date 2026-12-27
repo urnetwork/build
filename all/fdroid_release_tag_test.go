@@ -12,10 +12,11 @@ import (
 	"testing"
 )
 
-// F-Droid tracks v<version>-fdroid tags. Exercise the production helper
-// against a local origin: the tag must peel to the -ungoogle commit (not the
-// branch head). Exact re-observation is safe; a conflicting target must fail.
-func TestGitTagFdroidAliasesUngoogleCommit(t *testing.T) {
+// v<version>-fdroid-ready says that F-Droid can rebuild a version. Exercise the
+// production helper against a local origin: the tag must peel to the -ungoogle
+// commit (not the branch head). Exact re-observation is safe; a conflicting
+// target must fail.
+func TestGitTagFdroidReadyAliasesUngoogleCommit(t *testing.T) {
 	tempDir := t.TempDir()
 	remote := filepath.Join(tempDir, "remote.git")
 	repository := filepath.Join(tempDir, "build")
@@ -38,10 +39,10 @@ set -u
 EXTERNAL_WARP_VERSION="$1"
 builder_message() { print -r -- "$*" }
 eval "$2"
-git_tag_fdroid
+git_tag_fdroid_ready
 `
 	run := func() (string, error) {
-		command := exec.Command("zsh", "-c", harness, "fdroid-tag-test", version, runFunction(t, "git_tag_fdroid"))
+		command := exec.Command("zsh", "-c", harness, "fdroid-tag-test", version, runFunction(t, "git_tag_fdroid_ready"))
 		command.Dir = repository
 		output, err := command.CombinedOutput()
 		return string(output), err
@@ -49,7 +50,7 @@ git_tag_fdroid
 	if output, err := run(); err != nil {
 		t.Fatalf("fdroid tag publication failed: %v\n%s", err, output)
 	}
-	tagRef := "refs/tags/v" + version + "-fdroid"
+	tagRef := "refs/tags/v" + version + "-fdroid-ready"
 	remoteCommit := runGit(t, tempDir, "--git-dir", remote, "rev-parse", tagRef+"^{commit}")
 	if remoteCommit != ungoogleCommit {
 		t.Fatalf("fdroid tag peels to %s, want the -ungoogle commit %s", remoteCommit, ungoogleCommit)
@@ -76,17 +77,60 @@ git_tag_fdroid
 	}
 }
 
-// The -fdroid tag is the only tag F-Droid should build from, so it must be
-// pushed after the last APK release it verifies against, and never before a
-// build or upload that can still fail.
-func TestRunPushesFdroidTagAfterApkReleases(t *testing.T) {
+// The recipe's UpdateCheckMode: F-Droid builds each version that has a tag of
+// this form, and its users get it.
+var fdroidBuildsTag = regexp.MustCompile(`^.+-fdroid$`)
+
+// A build is not a release, so none of the tags that run.sh sets for a version
+// starts F-Droid's build.
+func TestRunSetsNoTagThatFdroidBuilds(t *testing.T) {
+	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAllString(string(runData), "")
+	set := map[string]bool{}
+	for _, way := range []struct {
+		uses, name *regexp.Regexp
+	}{
+		{regexp.MustCompile(`\brelease_git_tag "`), regexp.MustCompile(`local tag="(v\$\{EXTERNAL_WARP_VERSION\}[^"]*)"`)},
+		{regexp.MustCompile(`\bgit tag\b`), regexp.MustCompile(`\bgit tag -a (v\$\{EXTERNAL_WARP_VERSION\}\S*)`)},
+		{regexp.MustCompile(`tag_name\\":`), regexp.MustCompile(`tag_name\\":\\"(v\$\{EXTERNAL_WARP_VERSION\}[^"\\]*)`)},
+	} {
+		names := way.name.FindAllStringSubmatch(source, -1)
+		if uses := way.uses.FindAllString(source, -1); len(uses) != len(names) || len(names) == 0 {
+			t.Errorf("run.sh has %q %d times, and the names of %d tags", way.uses, len(uses), len(names))
+		}
+		for _, name := range names {
+			set[strings.ReplaceAll(name[1], "${EXTERNAL_WARP_VERSION}", "2026.9.7-9999999990")] = true
+		}
+	}
+	for _, want := range []string{"", "-ungoogle", "-fdroid-ready"} {
+		if !set["v2026.9.7-9999999990"+want] {
+			t.Errorf("run.sh does not set v<version>%s: %v", want, set)
+		}
+	}
+	for tag := range set {
+		if fdroidBuildsTag.MatchString(tag) {
+			t.Errorf("run.sh sets %s, which F-Droid builds", tag)
+		}
+	}
+	if !fdroidBuildsTag.MatchString("v2026.9.7-9999999990-fdroid") {
+		t.Error("the release program's tag does not start F-Droid's build")
+	}
+}
+
+// The -fdroid-ready tag says that F-Droid can rebuild and verify this version,
+// so it must be pushed after the last APK release it verifies against, and
+// never before a build or upload that can still fail.
+func TestRunPushesFdroidReadyTagAfterApkReleases(t *testing.T) {
 	runData, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := string(runData)
 
-	call := "(cd $BUILD_HOME &&\n    git_tag_fdroid)\nerror_trap 'push fdroid tag'"
+	call := "(cd $BUILD_HOME &&\n    git_tag_fdroid_ready)\nerror_trap 'push fdroid ready tag'"
 	if got := strings.Count(source, call); got != 1 {
 		t.Fatalf("run.sh fdroid tag publication count = %d, want 1", got)
 	}
@@ -291,7 +335,7 @@ func TestFdroidBuildPathCheckMatchesTheContainerBuildPath(t *testing.T) {
 	}
 }
 
-// The -fdroid tag asks F-Droid to rebuild and verify this version, so it may be
+// The -fdroid-ready tag says that F-Droid can rebuild this version, so it may be
 // pushed only when the per-ABI APKs F-Droid compares against pass the build
 // path check. A failed check must leave the published releases alone.
 func TestRunTagsFdroidOnlyWhenItsApksWereBuiltAtFdroidsPath(t *testing.T) {
@@ -304,12 +348,12 @@ func TestRunTagsFdroidOnlyWhenItsApksWereBuiltAtFdroidsPath(t *testing.T) {
 	gate := "if fdroid_build_path_check \\\n" +
 		"    \"" + apkDir + "com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-armeabi-v7a-release.apk\" \\\n" +
 		"    \"" + apkDir + "com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-arm64-v8a-release.apk\"; then\n" +
-		"(cd $BUILD_HOME &&\n    git_tag_fdroid)\nerror_trap 'push fdroid tag'\n"
+		"(cd $BUILD_HOME &&\n    git_tag_fdroid_ready)\nerror_trap 'push fdroid ready tag'\n"
 	if got := strings.Count(source, gate); got != 1 {
 		t.Fatalf("run.sh gated fdroid tag publication count = %d, want 1", got)
 	}
-	if got := strings.Count(source, "git_tag_fdroid)"); got != 1 {
-		t.Fatalf("run.sh calls git_tag_fdroid %d times, want once, behind the check", got)
+	if got := strings.Count(source, "git_tag_fdroid_ready)"); got != 1 {
+		t.Fatalf("run.sh calls git_tag_fdroid_ready %d times, want once, behind the check", got)
 	}
 	// The per-ABI pre-releases upload exactly the APKs the gate checks.
 	for _, abi := range []string{"armeabi-v7a", "arm64-v8a"} {
@@ -326,7 +370,7 @@ func TestRunTagsFdroidOnlyWhenItsApksWereBuiltAtFdroidsPath(t *testing.T) {
 		t.Fatal("the fdroid tag gate has no else branch before its fi")
 	}
 	otherwise := rest[elseIndex:fiIndex]
-	if !strings.Contains(otherwise, "builder_message \"warning: no \\`v${EXTERNAL_WARP_VERSION}-fdroid\\` tag") {
+	if !strings.Contains(otherwise, "builder_message \"warning: no \\`v${EXTERNAL_WARP_VERSION}-fdroid-ready\\` tag") {
 		t.Errorf("a failed check does not report the missing tag: %q", otherwise)
 	}
 	for _, forbidden := range []string{"exit", "error_trap", "git_tag", "github_"} {
