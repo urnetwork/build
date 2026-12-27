@@ -320,8 +320,9 @@ func TestRunCLIPackagesFailuresOnlyWarn(t *testing.T) {
 	mustContainAll(t, result.events, "message:warning: urnetwork-provider package `urnetwork-provider-0.0.0-123-linux-amd64.tar.gz` was not attached")
 }
 
-// In run.sh the packages build right after the miner's own upload and upload
-// before the release is published.
+// In run.sh the packages build right after the miner's own upload and upload at
+// once. After the F-Droid build, with the last files and the two per-ABI
+// releases, they are more than GitHub allows the key in one hour.
 func TestRunCLIPackagesOrder(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(rolloutRoot(t), "run.sh"))
 	if err != nil {
@@ -332,11 +333,12 @@ func TestRunCLIPackagesOrder(t *testing.T) {
 	minerUpload := strings.Index(source, `github_release_upload "urnetwork-provider-${EXTERNAL_WARP_VERSION}.tar.gz"`)
 	build := strings.Index(source, `"$BUILD_HOME/all/cli-packages.zsh" "$EXTERNAL_WARP_VERSION"`)
 	upload := strings.Index(source, `github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"`)
-	publish := strings.Index(source, "\ngithub_create_release\n")
-	if miner < 0 || minerUpload < 0 || build < 0 || upload < 0 || publish < 0 {
-		t.Fatalf("missing a step: miner %d upload %d build %d staged %d publish %d", miner, minerUpload, build, upload, publish)
+	validator := strings.Index(source, "\nsn_cli_release validator ")
+	fdroid := strings.Index(source, "\n\"$BUILD_HOME/all/build-fdroid.sh\"\n")
+	if miner < 0 || minerUpload < 0 || build < 0 || upload < 0 || validator < 0 || fdroid < 0 {
+		t.Fatalf("missing a step: miner %d upload %d build %d staged %d validator %d F-Droid %d", miner, minerUpload, build, upload, validator, fdroid)
 	}
-	if !(miner < minerUpload && minerUpload < build && build < upload && upload < publish) {
-		t.Fatalf("order: miner %d, its upload %d, packages %d, staged uploads %d, publish %d", miner, minerUpload, build, upload, publish)
+	if !(miner < minerUpload && minerUpload < build && build < upload && upload < validator && validator < fdroid) {
+		t.Fatalf("order: miner %d, its upload %d, packages %d, staged uploads %d, validator %d, F-Droid build %d", miner, minerUpload, build, upload, validator, fdroid)
 	}
 }

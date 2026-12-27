@@ -3712,7 +3712,12 @@ github_release_upload "urnetwork-provider-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUI
 # Homebrew, winget and Chocolatey, and .deb/.rpm for the apt and dnf
 # repositories. Never fatal: a failed build leaves them off this nightly, and
 # the release program's package-manager channels wait for a nightly that has
-# them. They upload with the staged assets, after the nightly's own.
+# them.
+#
+# They upload at once, staged: a refused or failed upload warns too. GitHub
+# gives the key only so many requests an hour and counts an upload twice. After
+# the F-Droid build these packages, the last files and the two per-ABI releases
+# would be more than one hour allows, and the run would wait for the next one.
 cli_packages_dir="$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build/packages"
 cli_packages=()
 if "$BUILD_HOME/all/cli-packages.zsh" "$EXTERNAL_WARP_VERSION" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build" \
@@ -3721,6 +3726,10 @@ if "$BUILD_HOME/all/cli-packages.zsh" "$EXTERNAL_WARP_VERSION" "$BUILD_HOME/sn${
 else
     builder_message "warning: the urnetwork-provider packages for \`${EXTERNAL_WARP_VERSION}\` did not build; the nightly continues without them"
 fi
+
+for cli_package in "${cli_packages[@]}"; do
+    github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
+done
 
 builder_message "provider (sn miner) \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
@@ -4412,12 +4421,6 @@ fi
 # Upload releases to testing channels
 
 builder_message "android github \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
-
-# The CLI's package-manager assets, built after the miner above: staged, so
-# a refused or failed upload warns and the nightly goes on.
-for cli_package in "${cli_packages[@]}"; do
-    github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
-done
 
 # The stable SDK package assets go last: every asset of the nightly itself is
 # attached and scanned first, so on a quota-limited VirusTotal key the stable
