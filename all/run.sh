@@ -2734,13 +2734,7 @@ error_trap 'sn push branch'
     go_edit_require_subpackages github.com/urnetwork/userwireguard &&
     go_edit_require_subpackages github.com/urnetwork/sdk &&
     go_edit_require_subpackages github.com/urfoundation/sn &&
-    # The committed sim-latency baseline is an immutable 500+ MiB evidence
-    # dataset, not a server package or runtime asset. Keep it beside the
-    # versioned module on the release branch so it remains in the Git tag for
-    # audit/reproduction without entering the Go module's source archive.
-    # Otherwise server/v20xx exceeds Go's 500 MiB module-zip limit and cannot be
-    # resolved by sn (or any other module consumer).
-    go_mod_fork 'connect/sim-latency/baseline')
+    go_mod_fork)
 error_trap 'server edit'
 
 (cd $BUILD_HOME/server &&

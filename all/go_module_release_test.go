@@ -381,7 +381,7 @@ func main() {
 	}
 	snFork := regexp.MustCompile(`(?m)^    (go_mod_fork [^\n]+)\)$`).FindStringSubmatch(snEdit)
 	serverEdit := componentRegion(t, "(cd $BUILD_HOME/server &&\n    go_mod_edit_module", "error_trap 'server edit'")
-	serverFork := regexp.MustCompile(`(?m)^    (go_mod_fork [^\n]+)\)$`).FindStringSubmatch(serverEdit)
+	serverFork := regexp.MustCompile(`(?m)^    (go_mod_fork)\)$`).FindStringSubmatch(serverEdit)
 	if len(snFork) != 2 || len(serverFork) != 2 {
 		t.Fatal("SN or server release module fork command is missing")
 	}
@@ -641,7 +641,7 @@ func TestRunPublishesImmutableAcyclicGoModuleTags(t *testing.T) {
 
 	snFork := strings.Index(source, "go_mod_fork 'sim-testnet'")
 	snTag := strings.Index(source, "error_trap 'sn push branch'")
-	serverFork := strings.Index(source, "go_mod_fork 'connect/sim-latency/baseline'")
+	serverFork := strings.Index(source, "go_mod_fork)\nerror_trap 'server edit'")
 	serverTag := strings.Index(source, "error_trap 'server push branch'")
 	if snFork < 0 || snTag < 0 || serverFork < 0 || serverTag < 0 || !(snFork < snTag && snTag < serverFork && serverFork < serverTag) {
 		t.Fatalf("immutable module order is sn-fork=%d sn-tag=%d server-fork=%d server-tag=%d", snFork, snTag, serverFork, serverTag)
