@@ -1326,6 +1326,8 @@ error_trap 'linux auth/session and UI preflight'
 # A test that reports no pass has not run, and fails too. GOFLAGS empty: a builder
 # -mod=mod would rewrite the sdk's go.sum.
 # -count=1: the tests read files that Go's test cache does not know.
+# -timeout 30m is for a hang: with an empty Go cache the C interface test compiles
+# the sdk and all its modules within its own time.
 sdk_source_failed=()
 sdk_source_passed=()
 sdk_source_check () {
@@ -1351,7 +1353,7 @@ sdk_source_check () {
 }
 sdk_source_check error 'C interface' '--- PASS: TestGeneratedArtifactsMatchCurrentSDKSurface' ' is stale: |omitted manual export' \
     'older than the sdk. In the sdk run `make -C cgo generate`, then `go -C packaging run . generate`, and commit both.' \
-    -C cgo test -count=1 -timeout 10m -v -run '^TestGeneratedArtifactsMatchCurrentSDKSurface$' ./gen
+    -C cgo test -count=1 -timeout 30m -v -run '^TestGeneratedArtifactsMatchCurrentSDKSurface$' ./gen
 sdk_source_check warning 'package bindings' '' 'generated bindings stale or unreadable: ' \
     'older than the C header. The build goes on without this release'"'"'s Python, Java, C#, Rust and Ruby packages. In the sdk run `go -C packaging run . generate` and commit the files.' \
     -C packaging run . check-generated
@@ -1364,7 +1366,7 @@ for sdk_mobile_view in 'android sdk_mobile_bind' 'ios sdk_mobile_bind' 'ios sdk_
 done
 sdk_source_check error 'mobile API' '--- PASS: TestMobileApiAvoidsAliasesGobindMishandles' ' (has|uses) alias type ' \
     'gobind does not handle an alias type here. Declare the basic type in the sdk instead.' \
-    -C build test -count=1 -timeout 10m -v -run '^TestMobileApiAvoidsAliasesGobindMishandles$' ./cmd/mobileexports
+    -C build test -count=1 -timeout 30m -v -run '^TestMobileApiAvoidsAliasesGobindMishandles$' ./cmd/mobileexports
 (( ${#sdk_source_failed} == 0 ))
 error_trap "sdk source checks: ${(j:, :)sdk_source_failed}"
 builder_message "sdk source checks passed: ${(j:, :)sdk_source_passed}"

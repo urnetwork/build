@@ -18,14 +18,14 @@ builder_message() { echo -n "message: $1\n"; }
 go() {
     local check pass stale
     case "$*" in
-        "-C cgo test -count=1 -timeout 10m -v -run ^TestGeneratedArtifactsMatchCurrentSDKSurface\$ ./gen")
+        "-C cgo test -count=1 -timeout 30m -v -run ^TestGeneratedArtifactsMatchCurrentSDKSurface\$ ./gen")
             check=c
             pass='--- PASS: TestGeneratedArtifactsMatchCurrentSDKSurface (2.00s)'
             stale='    currentness_test.go:57: coverage_report.txt is stale: tracked sha256 1, freshly generated sha256 2' ;;
         "-C packaging run . check-generated")
             check=bindings
             stale='SDK packaging: generated bindings stale or unreadable: python/_raw.py, rust/raw.rs' ;;
-        "-C build test -count=1 -timeout 10m -v -run ^TestMobileApiAvoidsAliasesGobindMishandles\$ ./cmd/mobileexports")
+        "-C build test -count=1 -timeout 30m -v -run ^TestMobileApiAvoidsAliasesGobindMishandles\$ ./cmd/mobileexports")
             check=mobile
             pass='--- PASS: TestMobileApiAvoidsAliasesGobindMishandles (2.00s)'
             stale='device_stats.go:134: field Stats.Bytes has alias type ByteCount, whose Java equals would compare a primitive with null; declare it int64' ;;
