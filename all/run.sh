@@ -4890,10 +4890,8 @@ done
 # uploads the templates, from the signed release. A release without them doesn't exist: ur_release_preflight has
 # refused it.
 ur_cloud_sums=()
-ur_cloud_commit=$(git -C "$BUILD_HOME/sidecar" rev-parse --verify 'HEAD^{commit}')
-error_trap 'ur cloud images: the sidecar release commit'
 # sidecar's root module is in its version directory since its release above
-ur_cloud_names=$(zsh "$BUILD_HOME/cloud/release-check.zsh" images "$EXTERNAL_WARP_VERSION" "$ur_cloud_commit" "$BUILD_HOME/sidecar/v${GO_MOD_VERSION}" "${UR_CLOUD_IMAGES:-}")
+ur_cloud_names=$(zsh "$BUILD_HOME/cloud/release-check.zsh" images "$EXTERNAL_WARP_VERSION" "$ur_commit" "$BUILD_HOME/sidecar/v${GO_MOD_VERSION}" "${UR_CLOUD_IMAGES:-}")
 error_trap 'ur cloud images: UR_CLOUD_IMAGES does not hold this release (build/cloud/README.md); fill it, then resume'
 for ur_artifact in "${(@f)ur_cloud_names}"; do
     ur_cloud_sums+=(-also "$ur_artifact=$UR_CLOUD_IMAGES/$ur_artifact")

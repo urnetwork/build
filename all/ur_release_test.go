@@ -532,17 +532,13 @@ done
 for name in ` + strings.Join(browserTestFiles, " ") + `; do
     printf 'browser fixture\n' > "$UR_BROWSER_OUT/v1/$name"
 done
-# The four files for the own cloud, with stand-ins for the sidecar commit and their check.
+# The four files for the own cloud, with a stand-in for their check.
 UR_CLOUD_IMAGES="$BUILD_OUT/cloud"
-mkdir -p "$UR_CLOUD_IMAGES" "$BUILD_HOME/sidecar" "$BUILD_HOME/cloud"
+mkdir -p "$UR_CLOUD_IMAGES" "$BUILD_HOME/cloud"
 for name in ` + strings.Join(cloudReleaseNames("0.0.0-123"), " ") + `; do
     printf 'cloud fixture\n' > "$UR_CLOUD_IMAGES/$name"
 done
-printf '%s\n' '[[ "$*" == "images 0.0.0-123 synthetic-commit $BUILD_HOME/sidecar "* ]] || exit 1' 'print -rl -- ${(o)$(ls "$5")}' > "$BUILD_HOME/cloud/release-check.zsh"
-git() {
-    [[ "$1 $2 $3" == "-C $BUILD_HOME/sidecar rev-parse" ]] || { printf 'unexpected-git\n' >> "$event_log"; return 44; }
-    print synthetic-commit
-}
+printf '%s\n' '[[ "$*" == "images 0.0.0-123 $(command git -C "$BUILD_HOME/sidecar" rev-parse HEAD) $BUILD_HOME/sidecar/v2026 "* ]] || exit 1' 'print -rl -- ${(o)$(ls "$5")}' > "$BUILD_HOME/cloud/release-check.zsh"
 # ursums, after every artifact's upload
 go() {
     [[ "$1 $2" == "run ./ursums" && "$PWD" == "$BUILD_HOME/all" ]] || { printf 'unexpected-go\n' >> "$event_log"; return 41; }
