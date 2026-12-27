@@ -105,7 +105,7 @@ func TestSdkReleaseRequiresTheTaggedProxyForTheHotspotProxy(t *testing.T) {
 			"replace github.com/urnetwork/proxy => ../proxy\n\n" +
 			"replace github.com/urnetwork/userwireguard => ../userwireguard\n",
 		"hotspot/hotspot_proxy.go": "package hotspot\n\nimport (\n\t\"github.com/urnetwork/proxy\"\n\t\"github.com/urnetwork/sdk\"\n)\n\nvar _ = proxy.DefaultHttpProxySettings\nvar _ = sdk.Version\n",
-		"build/Makefile": "_build_android:\n\tgomobile bind \\\n\t\t\"github.com/urnetwork/sdk\" \\\n\t\t\"github.com/urnetwork/sdk/hotspot\"; \\\n",
+		"build/Makefile":           "_build_android:\n\tgomobile bind \\\n\t\t\"github.com/urnetwork/sdk\" \\\n\t\t\"github.com/urnetwork/sdk/hotspot\"; \\\n",
 	})
 
 	edits := runStageModuleEdits(t, "(cd $BUILD_HOME/sdk &&\n    go_mod_edit_module github.com/urnetwork/sdk &&", "sdk edit")
