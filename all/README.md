@@ -68,13 +68,34 @@ before both fresh preparation and the first resume validation. Reapplying this
 setup preserves caller settings and does not append duplicate canonical rules.
 Effective Go input drift still fails validation; setup never changes a seal.
 
+The Go versions of connect and the sdk are settled before they are tagged,
+because a published version can't be taken away again. `gomodulecheck` builds and
+starts a program with the version in a project outside our repositories, where
+go ignores the replace lines of our go.mod. A version that fails the check, or
+whose check can't run, gets a `retract` line for itself. The release goes on,
+and `go get <module>@latest` keeps the last good version. `go-retracted.txt`
+names the broken versions from before this check; each release repeats them and
+the lines of the release before it.
+
 Exact GitHub reconciliation GETs wait on positively identified primary or
 secondary rate limits, honoring reset/Retry-After with at most four attempts
-and a 3700-second total retry budget per request. No extra metadata calls or
-weaker asset checks are used. Authentication failures, ordinary 403s, invalid
-JSON and transport failures stop immediately. This read-only retry does not
-replay draft POSTs or finalization PATCHes, change the account's API allowance,
-or replace the separate upload helper's explicit-rejection policy.
+and a 3700-second total retry budget per request. The log names the limit, what
+set the wait, and the key's hourly allowance when GitHub gives less than the
+usual 5,000 requests. Authentication failures, ordinary 403s, invalid JSON and
+transport failures stop immediately. This read-only retry does not replay draft
+POSTs or finalization PATCHes, change the account's API allowance, or replace
+the separate upload helper's explicit-rejection policy. GitHub's upload server
+doesn't say when the hour ends; the helper asks `GET /rate_limit`, which GitHub
+doesn't count, and waits until then within its own budget. Before the draft's
+POST and the publishing PATCH, which are never sent twice, the script waits for
+the next hour if GitHub's last answer said that no request is left.
+
+GitHub counts each request, so a release's files are listed when a run opens the
+release and once more before it goes public, not for each upload. A file counts
+only when GitHub's own answer to its upload has its name, size, sha256 and the
+state `uploaded`. If the answer can't be read or has no sha256, a new list
+decides. The last list must hold every file that counted, unchanged, or the
+release stays a draft. A restarted run reads a new list.
 
 Before generators, candidate builds or version allocation, component Node
 readiness reads exact `NODE_VERSION` pins from tracked Makefiles and version
@@ -316,6 +337,36 @@ and a resumed release does not run it. To clear the report, move the pin in an
 sdk commit, as sdk `AUTHZ-CLIENT.md` says. To see the report by hand, run
 `go run ./tools/serverroutepin check origin/main` in the sdk repository, with
 the server repository beside it.
+
+## The sdk's generated files and mobile API
+
+Every nightly checks the sdk checkout before it builds anything, whether
+`BUILD_TEST` is set or not. Without these checks a declaration that gobind
+mishandles stops a release hours later, at the Android library. Files older than
+their source stop it at a desktop app that uses a new C function, or cost the
+release its Python, Java, C#, Rust and Ruby packages: `make package` refuses
+stale bindings, and for the stable packages that is only a warning.
+
+| Check | Repair in the sdk |
+|---|---|
+| The C interface is what its generator writes (`TestGeneratedArtifactsMatchCurrentSDKSurface`) | `make -C cgo generate`, then `go -C packaging run . generate` |
+| The Python, Java, C#, Rust and Ruby bindings are what theirs writes from the C header (`packaging check-generated`) | `go -C packaging run . generate` |
+| No constant, number field or interface method of the mobile API has an alias type (`TestMobileApiAvoidsAliasesGobindMishandles`) | declare the basic type, such as `int64` |
+
+All three report before a failure stops the release. Each message names the
+files or declarations; the full output is in the build log. A test that reports
+no pass, for example because it has a new name, counts as failed. Stale bindings
+are a warning: the release goes on without the packages of those five languages,
+which can be made later from its libraries. Only a builder that has a key of
+their registries stops at its package stage, as with any package that fails.
+
+To run them by hand, from the sdk's root:
+
+```sh
+go -C cgo test -count=1 -run '^TestGeneratedArtifactsMatchCurrentSDKSurface$' ./gen
+go -C packaging run . check-generated
+go -C build test -count=1 -run '^TestMobileApiAvoidsAliasesGobindMishandles$' ./cmd/mobileexports
+```
 
 ## Cross-platform build guards
 

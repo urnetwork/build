@@ -98,7 +98,7 @@ check_windows_iso() {
   on this QEMU/edk2 device layout (verified; see README.md \"Windows ISO\"). Use the 24H2 ARM64 ISO.
   To re-test a newer build deliberately: WIN_REQUIRED_BUILD=$WIN_ISO_BUILD ./setup.sh ..."
   fi
-  if ! printf '%s\n' "$WIN_ISO_EDITIONS" | grep -qxF "$WIN_REQUIRED_EDITION"; then
+  if ! grep -qxF "$WIN_REQUIRED_EDITION" <<< "$WIN_ISO_EDITIONS"; then
     win_die "$(basename "$iso") does not contain the '$WIN_REQUIRED_EDITION' edition the unattend installs
   (it has: $(win_iso_editions_str)).
   Setup would fail headless with no useful signal. Use an ISO with that edition, or set

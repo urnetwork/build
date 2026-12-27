@@ -18,13 +18,14 @@ func TestRunTestsTheSDKPackagePrograms(t *testing.T) {
 	const setup = `
 export NPM_TOKEN=x NUGET_API_KEY=x EXTERNAL_WARP_VERSION
 go() {
-    [[ "$*" == "-C $BUILD_HOME/sdk/packaging test -count=1 -timeout 10m ." ]] || { record_component_step "unexpected-go:$*"; return 41; }
+    [[ "$*" == "-C $BUILD_HOME/sdk/packaging test -count=1 -v -timeout 10m ." ]] || { record_component_step "unexpected-go:$*"; return 41; }
     local name
     for name in ${=SDK_CREDENTIALS} EXTERNAL_WARP_VERSION; do
         if [[ -n "${(P)name}" ]]; then record_component_step "inherited:$name"; fi
     done
     record_component_step packaging-tests
-    if [[ -n "$TEST_OUTPUT" ]]; then print -r -- "$TEST_OUTPUT"; return 1; fi
+    print -r -- "$TEST_OUTPUT"
+    [[ -z "$TEST_OUTPUT" || "$TEST_OUTPUT" == *$'\n'ok ]]
 }
 builder_message() { record_component_step "message:$1"; }
 `
@@ -52,6 +53,26 @@ builder_message() { record_component_step "message:$1"; }
 		result := runComponent(t, source, setup, append(overrides, "TEST_OUTPUT="+output)...)
 		if result.exitCode != 0 || !strings.HasPrefix(result.events, started+"message:WARNING: ") || !strings.Contains(result.events, named) || !strings.HasSuffix(result.events, "release-continued\n") {
 			t.Errorf("%q: %+v", output, result)
+		}
+	}
+}
+
+// The nightly's log names every test that skipped itself, with its reason, also
+// when the step is green. No message is sent for them.
+func TestRunNamesTheSDKPackageTestsThatDidNotRun(t *testing.T) {
+	source := componentRegion(t, "# The tests of the programs that build, check and publish the SDK packages", "\n# Cross-platform build guards")
+	const setup = `
+go() { print -r -- "$TEST_OUTPUT"; [[ "$TEST_OUTPUT" == *$'\n'ok ]]; }
+builder_message() { record_component_step "message:$1"; }
+`
+	const skipped = "=== RUN   TestOne\n    a_test.go:71: not run, no cmake\n--- SKIP: TestOne (0.00s)\n" +
+		"=== RUN   TestTwo\n    a_test.go:9: a note\n--- PASS: TestTwo (0.00s)\n" +
+		"=== RUN   TestThree\n=== RUN   TestThree/part\n--- SKIP: TestThree (0.00s)\n"
+	const named = "SDK package test not run: TestOne (not run, no cmake)\nSDK package test not run: TestThree (no reason given)\n"
+	for result, messages := range map[string]int{"ok": 1, "--- FAIL: TestFour (0.01s)\nFAIL": 2} {
+		got := runComponent(t, source, setup, "TEST_OUTPUT="+skipped+result)
+		if got.exitCode != 0 || !strings.Contains(got.output, named) || strings.Count(got.output, "test not run: ") != 2 || strings.Count(got.events, "message:") != messages {
+			t.Errorf("%q: %+v", result, got)
 		}
 	}
 }

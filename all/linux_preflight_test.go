@@ -8,7 +8,7 @@ import (
 )
 
 func TestLinuxPreflightFailureStopsReleasePreparation(t *testing.T) {
-	source := componentRegion(t, "# These dependency-free Linux regressions", "# Gradle and deployment guard")
+	source := componentRegion(t, "# These dependency-free Linux regressions", "# The sdk's generated files and mobile API")
 	setup := `
 BUILD_TEST=
 python3() {

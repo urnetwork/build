@@ -11,7 +11,9 @@
 # (its pkg still uploads to App Store Connect and is still never published;
 # see macos-release-asset.test.sh). Step fatality and artifact gating are the
 # Go component tests' job (component_required_test.go, "macos-direct").
-set -euo pipefail
+# no pipefail: grep -q stops reading at its first match, and the command before it
+# can then fail although the text is there
+set -eu
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 run_sh="$here/run.sh"
@@ -24,7 +26,7 @@ fail() {
 zsh -n "$run_sh" || fail "run.sh does not parse"
 
 # one region, after the App Store macOS block, before the desktop apps
-store_line=$(grep -En 'xcrun altool .*--upload-app --file build/URnetwork\.pkg -t macos' "$run_sh" | cut -d: -f1 | head -n 1)
+store_line=$(grep -n '^release_apple_upload macos "\$BUILD_HOME/apple/app/build/URnetwork\.pkg"$' "$run_sh" | cut -d: -f1)
 region_line=$(grep -En '^# macOS direct download:' "$run_sh" | cut -d: -f1)
 desktop_line=$(grep -En '^# Desktop apps:' "$run_sh" | cut -d: -f1)
 [ -n "$store_line" ] || fail "the App Store macOS pkg upload is gone"
@@ -69,20 +71,26 @@ echo "$region" | grep -E '^error_trap ' | tr '\n' '|' |
   grep -q "error_trap 'macos direct: Developer ID Application identity'|error_trap 'macos direct: Developer ID provisioning profiles'|error_trap 'macos direct build and notarize'|error_trap 'macos direct zip'|error_trap 'macos direct dmg'|" ||
   fail "the region's error traps changed"
 # exactly two assets, the updater zip before the DMG, and both after the app's
-# Gatekeeper assessment
+# Gatekeeper assessment: once for an app this run built, before it is zipped,
+# and once for an app that a resumed run kept
 [ "$(echo "$region" | grep -c '^github_release_upload ')" = 2 ] || fail "the region must publish exactly two assets (zip, then dmg)"
 echo "$region" | grep -E '^github_release_upload ' | cut -d'"' -f2 | tr '\n' '|' |
   grep -q '^URnetwork-${EXTERNAL_WARP_VERSION}-macos.zip|URnetwork-${EXTERNAL_WARP_VERSION}-macos.dmg|$' ||
   fail "the region does not publish the zip and then the dmg: $(echo "$region" | grep -E '^github_release_upload ')"
 echo "$region" | grep -E '^github_release_upload ' | grep -q '\.pkg' && fail "the region publishes a pkg"
-assess_app_line=$(echo "$region" | grep -n 'spctl --assess --type execute -vv build/direct/URnetwork\.app' | cut -d: -f1)
+assess_app_lines=$(echo "$region" | grep -n 'spctl --assess --type execute -vv build/direct/URnetwork\.app' | cut -d: -f1)
+kept_app_line=$(echo "$region" | grep -n '^else$' | head -n 1 | cut -d: -f1)
 first_upload_line=$(echo "$region" | grep -n '^github_release_upload ' | head -n 1 | cut -d: -f1)
-[ "$(echo "$assess_app_line" | wc -l | tr -d ' ')" = 1 ] && [ "$assess_app_line" -lt "$first_upload_line" ] ||
+[ "$(echo "$assess_app_lines" | wc -l | tr -d ' ')" = 2 ] && [ -n "$kept_app_line" ] || fail "a built app and a kept one must each pass a Gatekeeper assessment"
+built_assess_line=${assess_app_lines%%$'\n'*}
+kept_assess_line=${assess_app_lines##*$'\n'}
+[ "$built_assess_line" -lt "$kept_app_line" ] && [ "$kept_app_line" -lt "$kept_assess_line" ] && [ "$kept_assess_line" -lt "$first_upload_line" ] ||
   fail "the app must pass its Gatekeeper assessment before either asset is published"
 zip_line=$(echo "$region" | grep -n 'ditto -c -k --keepParent build/direct/URnetwork\.app "build/\$MACOS_DIRECT_ZIP"' | cut -d: -f1)
 staple_line=$(echo "$region" | grep -n 'macos_notarize_and_staple build/direct/URnetwork\.app' | cut -d: -f1)
 dmg_line=$(echo "$region" | grep -n 'hdiutil create' | cut -d: -f1)
-[ "$staple_line" -lt "$zip_line" ] && [ "$zip_line" -lt "$dmg_line" ] || fail "the updater zip is not made after stapling the app and before the DMG"
+[ "$staple_line" -lt "$built_assess_line" ] && [ "$built_assess_line" -lt "$zip_line" ] && [ "$zip_line" -lt "$dmg_line" ] ||
+  fail "the updater zip is not made after stapling and assessing the app and before the DMG"
 
 # the notarization helper: explicit API key, --wait, an Accepted verdict, staple
 helper=$(sed -n '/^macos_notarize_and_staple () {/,/^}/p' "$run_sh")
