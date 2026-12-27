@@ -22,6 +22,7 @@ import importlib.util
 
 HERE = Path(__file__).resolve().parent
 XOPS = HERE.parents[1] / "xops"
+CHIP_KEY_HOME = "/Users/builder/.urnetwork-build"
 VERSION = "2026.10.15-123456789"
 # go_link_check of the SDK stage's Go artifacts, relative to the fixture root.
 SDK_LINK_CHECK = "go-link-check:" + " ".join("build/sdk/" + path for path in (
@@ -104,6 +105,7 @@ elif name=="ps": pass # Hermetic owned-process inventory, never the host's VMs.
 elif name=="security":
     if args[:1]==["find-identity"]:
         print('1) '+hashlib.sha1(b"fixture-certificate").hexdigest().upper()+' "Developer ID Application: Fixture (F7RQ5ZZ798)"')
+        print('2) '+hashlib.sha1(b"fixture-installer").hexdigest().upper()+' "Developer ID Installer: Fixture (F7RQ5ZZ798)"')
     elif args[:1]==["cms"]: sys.stdout.buffer.write(pathlib.Path(args[-1]).read_bytes())
     elif args[:1]==["list-keychains"]: print('"fixture-keychain"')
 elif name=="plutil":
@@ -148,7 +150,7 @@ class CanonicalEntrypoint(unittest.TestCase):
         cls.env = dict(cls.base_env, WARP_HOME=str(cls.root), BRINGYOUR_HOME=str(cls.build),
                        BUILD_HOME=str(cls.build), BUILD_TEST="", BUILD_RESET="",
                        BUILD_URIO_CHANGELOG="0", CONNECT_IP_UPDATE="1", BUILD_APPLE_IDENTITY="1",
-                       BUILD_OUT=str(cls.home/"Google Drive/My Drive/URnetwork/Build"), NPM_TOKEN="synthetic-only",
+                       BUILD_OUT="", NPM_TOKEN="synthetic-only",
                        SDK_PACKAGE_CHANNEL="nightly", FDROID_VERSION_CODE_OFFSETS="0 2 3", STAGE_SECONDS="60",
                        ANDROID_NDK_HOME=str(cls.root/"android-sdk/ndk/29.0.14206865"))
         # This fixture intentionally seals deployment disabled. Apply that
@@ -164,7 +166,7 @@ class CanonicalEntrypoint(unittest.TestCase):
         for name in (".apple-api-key", ".apple-api-issuer", ".slack-webhook", ".github-api-key", ".virustotal-api-key", ".npm-token"):
             cls.write(cls.root/name, "synthetic-only")
             (cls.root/name).chmod(0o600)
-        for index, name in enumerate(("URnetwork Download", "URnetwork Extension Download", "URnetwork Split Tunnel Download")):
+        for index, name in enumerate(("URnetwork Download", "URnetwork Extension Download", "URnetwork Split Tunnel Download", "ur Download")):
             cls.write(cls.home/f".provisionprofiles/{index}.provisionprofile", plistlib.dumps({"Name":name,"UUID":str(index),"ExpirationDate":"2999-01-01T00:00:00Z","DeveloperCertificates":[b"fixture-certificate"]}))
         # Every required command exists, but unexpected execution fails closed.
         tools = ("python3 git go govulncheck make java node npm xcodebuild docker zig warpctl df lsof ps security plutil jq curl codesign ffprobe geoipupdate gsed hdiutil nc npx pandoc pip productbuild productsign python qemu-img qemu-system-aarch64 rsync scp sdkmanager ssh ssh-keygen timeout xcrun").split()
@@ -182,6 +184,14 @@ class CanonicalEntrypoint(unittest.TestCase):
         # source. Copying them makes this synthetic test consume tens of GiB.
         shutil.copytree(HERE, cls.build/"all", ignore=shutil.ignore_patterns("__pycache__", "output", ".ssh"))
         shutil.copytree(XOPS/"builder", cls.root/"xops/builder", ignore=shutil.ignore_patterns("__pycache__"))
+        # One word of them is not the canonical one: build.sh names the build
+        # machine's chip key by its absolute path and signs with it at once. A
+        # test must never sign with it, and no other machine has it.
+        entry = cls.root/"xops/builder/build.sh"
+        text = entry.read_text()
+        if CHIP_KEY_HOME not in text: raise AssertionError("xops builder/build.sh no longer names "+CHIP_KEY_HOME)
+        cls.write(entry, text.replace(CHIP_KEY_HOME, str(cls.root/"chip")))
+        cls.write(cls.root/"chip/chipsign", '#!/bin/sh\n/bin/cat >/dev/null\nprintf "%06172d\\n" 0\n', mode=0o755)
         # A real fresh run seals AFTER canonical private-module setup. Execute
         # that exact function here; the unchanged resume entrypoint must derive
         # identical settings BEFORE its first validation, with no adoption.
@@ -204,7 +214,7 @@ class CanonicalEntrypoint(unittest.TestCase):
             else:
                 cls.write(repo/".gitignore", "build/\ncgo/\njs/\npackaging/\nwarpctl/build/\nv2026/\n")
             cls.commit_repo(repo)
-        cls.write(cls.build/".gitignore", "".join(name+"/\n" for name in modules)+"changelogs/\n")
+        cls.write(cls.build/".gitignore", "".join(name+"/\n" for name in modules)+"changelogs/\nout\n")
         cls.commit_repo(cls.build)
         # sidecar is a tagged component here (release-state.py
         # TAGGED_COMPONENTS), with smtpproof's nested tag beside its own
@@ -253,7 +263,7 @@ class CanonicalEntrypoint(unittest.TestCase):
         # refreshes themselves.
         warp_version="+".join(VERSION.rsplit("-",1))
         for stage in ("ip-databases","crypto-sanctions"):
-            output=Path(cls.env["BUILD_OUT"])/stage/("release-"+warp_version)
+            output=cls.build/"out"/stage/("release-"+warp_version)
             cls.write(output/"receipt.txt","synthetic completed "+stage+"\n")
             for action in ("begin","complete"):
                 command=[sys.executable,str(cls.build/"all/release-state.py"),"locked",str(cls.root),"--",sys.executable,str(cls.build/"all/release-state.py"),action,str(cls.root),VERSION,stage,str(output)]
