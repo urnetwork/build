@@ -22,10 +22,16 @@ import (
 // changed or an unfetched release stops the build, and with none published there is no copy at all.
 func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 	mmmSource := filepath.Join(rolloutRoot(t), "..", "..", "mmm")
-	makefile := filepath.Join(mmmSource, "mmm", "Makefile")
 	if _, err := os.Stat(filepath.Join(mmmSource, "sidecar.ur.io", "promoted.py")); os.IsNotExist(err) {
 		t.Skip("the mmm checkout is required for the browser image fixture")
 	}
+	// run.sh changes into mmm and runs make there, so make names stage.mjs by its physical path. With -f from
+	// another directory make keeps a linked checkout's path, for which stage.mjs does not take itself as the program.
+	mmmSource, err := filepath.EvalSymlinks(mmmSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makefile := filepath.Join(mmmSource, "mmm", "Makefile")
 	image := t.TempDir()
 	origin := filepath.Join(image, "build", "sidecar.ur.io")
 	site := filepath.Join(image, "build", "preview.ur.io", "app")

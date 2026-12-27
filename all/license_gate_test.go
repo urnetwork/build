@@ -19,6 +19,12 @@ func TestRunBootstrapsWarpctlBeforeLicenseGate(t *testing.T) {
 WARP_HOME="$BUILD_HOME/workspace"
 mkdir -p "$BUILD_HOME/warp/warpctl"
 release_early_preflight() { return 0; }
+# The toolchain of Go apps is its own step in this region, before the licenses (go_apps_release_test.go).
+go_apps_build() { return 0; }
+mkdir -p "$WARP_HOME/mmm/ur.io/react"
+node() {
+    [[ "$PWD" == "$WARP_HOME/mmm/ur.io/react" && "$1" == scripts/stage-go-toolchain.mjs && "$#" == 2 ]] || return 57
+}
 timeout() {
     [[ "$1 $2" == '--kill-after=10 300' ]] || return 55
     shift 2

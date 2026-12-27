@@ -39,6 +39,9 @@ func TestReleaseRepositoryStagesWithoutRetiredDocs(t *testing.T) {
 	setup := componentFunctions(t, "go_mod_edit_require", "go_mod_drop_require", "go_edit_require", "go_mod_edit_gvisor", "nginx_release_workspace") + `
 export TMPDIR="$BUILD_HOME/tmp"
 mkdir -p "$TMPDIR"
+# their own steps, inside the pull and publish regions (go_apps_release_test.go)
+go_apps_preflight() { return 0; }
+go_apps_build() { return 0; }
 for component in ` + strings.Join(components, " ") + `; do
     mkdir -p "$BUILD_HOME/$component"
 done

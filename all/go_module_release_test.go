@@ -908,6 +908,8 @@ func TestRunReleasesQuicGoLikeGlog(t *testing.T) {
 			t.Errorf("%s requires the released glog but not the released quic-go", block[1])
 		}
 	}
+	// operator-core comes twice: its own module in its edit, and coretest, the
+	// module nested in it, in its push once the root's tag is up
 	wantPublished := []string{"connect", "operator-core", "operator-core", "proxy", "sdk/build", "sdk/cgo", "sdk/js", "sdk", "sn", "server", "openwrt"}
 	if strings.Join(published, " ") != strings.Join(wantPublished, " ") {
 		t.Errorf("published module edits = %v, want %v", published, wantPublished)

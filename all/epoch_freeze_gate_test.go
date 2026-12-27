@@ -60,6 +60,7 @@ func requireExit(t *testing.T, result rolloutResult, exitCode int, expected []st
 // wait, the same deploys in the same order. The epoch-step report is not even
 // read there, so a Mimir outage cannot hold the rollout.
 func TestEpochFreezeReadsTheChainBeforeEveryPromotionAndChangesNothingAwayFromABoundary(t *testing.T) {
+	t.Parallel()
 	plain := runRollout(t)
 	if plain.exitCode != 0 {
 		t.Fatalf("rollout exit = %d; output=%s", plain.exitCode, plain.output)
@@ -89,9 +90,10 @@ func TestEpochFreezeReadsTheChainBeforeEveryPromotionAndChangesNothingAwayFromAB
 			}
 			gated++
 		}
-		// grafana, 18 staged services in 4 waves, gossip, smtpedge, searchsigner, 2 hosts' dns signers
-		if gated != 78 {
-			t.Fatalf("report %s: gated promotions = %d, want 78", report, gated)
+		// grafana, the first pass, the staged services in 4 waves, the single pass
+		want := 1 + len(rolloutFirstPassServices) + 4*len(rolloutStagedServices) + len(rolloutSinglePassServices)
+		if gated != want {
+			t.Fatalf("report %s: gated promotions = %d, want %d", report, gated, want)
 		}
 	}
 }
@@ -104,6 +106,7 @@ func TestEpochFreezeReadsTheChainBeforeEveryPromotionAndChangesNothingAwayFromAB
 // freeze is read every 5 minutes, the minutes after the boundary, before a
 // report can confirm anything, every minute.
 func TestEpochFreezeHoldsARolloutFromBeforeTheBoundaryUntilTheRootCommits(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_SETTLE_END_IN=700")
 	expected := []string{
 		gateRpcEvent,
@@ -133,6 +136,7 @@ func TestEpochFreezeHoldsARolloutFromBeforeTheBoundaryUntilTheRootCommits(t *tes
 
 // One block outside the span, the same promotion goes at once.
 func TestEpochFreezeLetsAStepThatSettlesBeforeTheSpanGo(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_SETTLE_END_IN=751")
 	requireExit(t, result, 0, []string{
 		gateRpcEvent,
@@ -146,6 +150,7 @@ func TestEpochFreezeLetsAStepThatSettlesBeforeTheSpanGo(t *testing.T) {
 // The taskworker runs the close: its span starts four hours before the
 // boundary, while every other service may still roll.
 func TestEpochFreezeStartsFourHoursBeforeTheBoundaryForTheTaskworker(t *testing.T) {
+	t.Parallel()
 	api := runRollout(t, "DEPLOYS=api:25", "FAKE_SETTLE_END_IN=1300")
 	requireExit(t, api, 0, []string{
 		gateRpcEvent,
@@ -180,6 +185,7 @@ func TestEpochFreezeStartsFourHoursBeforeTheBoundaryForTheTaskworker(t *testing.
 // usable, the step waits; after 30 minutes the rollout stops before it and
 // deploys nothing. The second RPC stands in for the first.
 func TestEpochFreezeFailsClosedWhenTheCoordinatorIsUnreadable(t *testing.T) {
+	t.Parallel()
 	for _, rpc := range []string{"fail", "garbage"} {
 		result := runRollout(t, "DEPLOYS=api:25 connect:25", "FAKE_FREEZE_RPC="+rpc)
 		expected := []string{
@@ -210,6 +216,7 @@ func TestEpochFreezeFailsClosedWhenTheCoordinatorIsUnreadable(t *testing.T) {
 // confirm the commit; a report that cannot be read, is stale or is not a
 // Prometheus answer holds it, and after 30 minutes stops the rollout.
 func TestEpochFreezeFailsClosedInsideAWindowWithoutAUsableReport(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		report string
 		reason string
@@ -239,6 +246,7 @@ func TestEpochFreezeFailsClosedInsideAWindowWithoutAUsableReport(t *testing.T) {
 // still lists the commit outstanding does not hold the step once the newest
 // report has it committed (50 blocks after the start here).
 func TestEpochFreezeReleasesWhenTheNewestReportHasTheRootCommitted(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_SETTLE_END_IN=-100", "FAKE_FREEZE_EVENTS=record")
 	if result.exitCode != 0 {
 		t.Fatalf("exit = %d; output=%s", result.exitCode, result.output)
@@ -259,6 +267,7 @@ func TestEpochFreezeReleasesWhenTheNewestReportHasTheRootCommitted(t *testing.T)
 // report's 15-minute grace (here 1,175 blocks), not longer: the report then
 // calls it missed, and ops must be able to act.
 func TestEpochFreezeEndsAtTheWindowCloseWhenTheRootNeverCommits(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_SETTLE_END_IN=-100", "FAKE_COMMIT_AFTER=100000")
 	if result.exitCode != 0 {
 		t.Fatalf("exit = %d; output=%s", result.exitCode, result.output)
@@ -274,6 +283,7 @@ func TestEpochFreezeEndsAtTheWindowCloseWhenTheRootNeverCommits(t *testing.T) {
 // A freeze that outlasts 10 hours (a two-day window whose root does not
 // commit) stops the rollout before the step rather than waiting on.
 func TestEpochFreezeStopsTheRolloutAfterTenHoursFrozen(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_SETTLE_END_IN=-100", "FAKE_SETTLE_WINDOW=14400", "FAKE_COMMIT_AFTER=100000")
 	if result.exitCode != 75 {
 		t.Fatalf("exit = %d, want 75; output tail=%s", result.exitCode, result.output[max(0, len(result.output)-2000):])
@@ -289,6 +299,7 @@ func TestEpochFreezeStopsTheRolloutAfterTenHoursFrozen(t *testing.T) {
 // The owner's override lets a step into the freeze and says so with its
 // reason; an override that gives no reason stops the step.
 func TestEpochFreezeOverrideNeedsAReasonAndIsAnnounced(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_SETTLE_END_IN=700", "EPOCH_FREEZE_OVERRIDE=owner 12-18: the hotfix for the close itself")
 	requireExit(t, result, 0, []string{
 		gateRpcEvent,
@@ -312,6 +323,7 @@ func TestEpochFreezeOverrideNeedsAReasonAndIsAnnounced(t *testing.T) {
 
 // run.sh's Main migration gate (scope close: four hours) on the same fakes.
 func TestEpochFreezeGatesTheMainMigrationFourHoursAhead(t *testing.T) {
+	t.Parallel()
 	clear := runRollout(t, "FREEZE_GATE=Main db migrate:close", "FAKE_SETTLE_END_IN=1351")
 	requireExit(t, clear, 0, []string{"passed"})
 

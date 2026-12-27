@@ -44,19 +44,45 @@ func TestRunChecksTheSmtpEdgeImagesFileCapability(t *testing.T) {
 	if buildAt < 0 || checkAt < buildAt || completeAt < checkAt || strings.Count(stage, "check-image") != 1 {
 		t.Fatalf("the smtpedge stage does not build, check, then record: build %d, check %d, complete %d", buildAt, checkAt, completeAt)
 	}
-	checkpoints, err := os.ReadFile(filepath.Join(rolloutRoot(t), "release-checkpoints.zsh"))
+
+	// The stage's own two receipt lines, run by release-checkpoints.zsh's functions over a docker that only
+	// records what it is asked, name the image the check names. The receipt takes a repository as an option,
+	// so its text alone does not say which image it reads.
+	checked := regexp.MustCompile(`check-image "([^"]+)"`).FindStringSubmatch(stage)
+	receipts := regexp.MustCompile(`(?m)^release_image_(?:publication_complete|receipt) .*$`).FindAllString(stage, -1)
+	if len(checked) != 2 || len(receipts) != 2 {
+		t.Fatalf("the smtpedge stage checks %q and records it with %q, want one image and two lines", checked, receipts)
+	}
+	harness := `set -u
+asked="$1"
+source "$2" || exit 1
+docker() { print -r -- "docker $*" >> "$asked"; print -r -- manifest }
+release_state() { return 0 }
+print -r -- "docker buildx imagetools inspect --raw ${(e)3}"
+eval "$4" >&2
+`
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".release-checkpoints", "2026.11.18-1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	asked := filepath.Join(home, "asked")
+	command := exec.CommandContext(t.Context(), "zsh", "-f", "-c", harness, "receipt-image", asked,
+		filepath.Join(rolloutRoot(t), "release-checkpoints.zsh"), checked[1], strings.Join(receipts, " &&\n"))
+	command.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "BUILD_HOME=" + home, "WARP_HOME=" + home, "BUILD_ENV=main", "EXTERNAL_WARP_VERSION=2026.11.18-1",
+	}
+	var diagnostic strings.Builder
+	command.Stderr = &diagnostic
+	want, err := command.Output()
+	if err != nil {
+		t.Fatalf("the receipt of the smtpedge image failed: %v: %s", err, diagnostic.String())
+	}
+	got, err := os.ReadFile(asked)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the receipt reads bringyour/<repository>, which is the environment's own name for the service unless a caller
-	// names another, and this stage names none
-	receipt := string(checkpoints)
-	receipt = receipt[max(0, strings.Index(receipt, "release_image_receipt() {")):]
-	receipt = receipt[:max(0, strings.Index(receipt, "\n}\n"))]
-	if !strings.Contains(receipt, `local service="$1" repository="${2:-${BUILD_ENV}-$1}" `) ||
-		!strings.Contains(receipt, `docker buildx imagetools inspect --raw "bringyour/${repository}:${EXTERNAL_WARP_VERSION}"`) ||
-		!strings.Contains(stage, "\nrelease_image_receipt smtpedge\n") {
-		t.Fatal("the receipt reads another image than the check")
+	if !strings.HasSuffix(string(want), " bringyour/main-smtpedge:2026.11.18-1\n") || string(got) != strings.Repeat(string(want), 2) {
+		t.Fatalf("the receipt reads another image than the check:\n%s\nwant twice:\n%s", got, want)
 	}
 }
 

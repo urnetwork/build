@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -103,11 +102,7 @@ type buildArchRun struct {
 // overrides are extra environment entries, such as the UR_REQUIRE_* knobs.
 func runBuildArchFixture(t *testing.T, rpmMode string, archMode string, overrides ...string) buildArchRun {
 	t.Helper()
-	_, currentFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate the build-arch.sh test")
-	}
-	script := filepath.Join(filepath.Dir(currentFile), "linux", "build-arch.sh")
+	script := filepath.Join(rolloutRoot(t), "linux", "build-arch.sh")
 
 	root := t.TempDir()
 	binDir := filepath.Join(root, "bin")

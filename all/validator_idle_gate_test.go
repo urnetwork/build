@@ -3,6 +3,7 @@
 package allbuild
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,6 +58,7 @@ func countEvents(events []string, event string) int {
 // opening is reported and later quiet ones only logged; the credential reaches
 // Grafana on curl's stdin only.
 func TestValidatorIdleGateOpensAtOnceWhenTheIntentIsCurrent(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25 connect:25", "FAKE_INTO=150")
 	requireEvents(t, result, []string{
 		gateRpcEvent,
@@ -82,6 +84,7 @@ func TestValidatorIdleGateOpensAtOnceWhenTheIntentIsCurrent(t *testing.T) {
 // current epoch finalizes, with one message when the wait starts and one
 // when it ends.
 func TestValidatorIdleGateWaitsForTheScoringPass(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_INTO=10", "FAKE_FINALIZE=100")
 	expected := []string{
 		gateRpcEvent,
@@ -104,6 +107,7 @@ func TestValidatorIdleGateWaitsForTheScoringPass(t *testing.T) {
 // Within 15 minutes of a boundary the gate waits without reading the intent,
 // then waits out the next pass.
 func TestValidatorIdleGateHoldsTheLastQuarterHourBeforeABoundary(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_INTO=300", "FAKE_FINALIZE=100")
 	expected := []string{
 		gateRpcEvent,
@@ -129,6 +133,7 @@ func TestValidatorIdleGateHoldsTheLastQuarterHourBeforeABoundary(t *testing.T) {
 // falls back to boundary timing: no deploy in the first 45 minutes after a
 // boundary. It says so once, and the next deploy goes straight to timing.
 func TestValidatorIdleGateFallsBackToBoundaryTimingWithoutTheIntent(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25 connect:25", "FAKE_INTO=10", "FAKE_GRAFANA=fail")
 	reason := "the validator's gauges are unreadable (Grafana curl exit 22)"
 	expected := []string{
@@ -164,6 +169,7 @@ func TestValidatorIdleGateFallsBackToBoundaryTimingWithoutTheIntent(t *testing.T
 // Gauges that come back within the 10 minutes decide as usual, with no
 // fallback: Grafana's own deploy interrupts them for a few minutes.
 func TestValidatorIdleGateRidesOutAShortGaugeOutage(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_INTO=150", "FAKE_GRAFANA=fail", "FAKE_GRAFANA_FAIL_CALLS=3")
 	expected := []string{
 		gateRpcEvent,
@@ -186,6 +192,7 @@ func TestValidatorIdleGateRidesOutAShortGaugeOutage(t *testing.T) {
 // Every intent the gate cannot trust is read again for 10 minutes and then
 // falls back to boundary timing, which is open 46 minutes after the boundary.
 func TestValidatorIdleGateDistrustsUnusableGauges(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		environment []string
@@ -231,6 +238,7 @@ func TestValidatorIdleGateDistrustsUnusableGauges(t *testing.T) {
 // Without a chain head the gate cannot place the boundary, so it waits; after
 // 80 minutes it gives up loudly, and the next deploy does not wait again.
 func TestValidatorIdleGateGivesUpAfterACycleWithoutAChainHead(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		rpc    string
 		reason string
@@ -265,6 +273,7 @@ func TestValidatorIdleGateGivesUpAfterACycleWithoutAChainHead(t *testing.T) {
 // A validator that never finishes its pass cannot hold a release: the gate
 // gives up after 80 minutes of polls, naming what it last read.
 func TestValidatorIdleGateGivesUpOnAValidatorThatNeverFinishes(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "DEPLOYS=api:25", "FAKE_INTO=10", "FAKE_FINALIZE=999")
 	if result.exitCode != 0 {
 		t.Fatalf("exit = %d, want 0; output=%s", result.exitCode, result.output)
@@ -290,6 +299,7 @@ func TestValidatorIdleGateGivesUpOnAValidatorThatNeverFinishes(t *testing.T) {
 // After a give-up, the first idle reading arms the gate again; later deploys
 // open quietly.
 func TestValidatorIdleGateArmsAgainWhenTheValidatorReadsIdle(t *testing.T) {
+	t.Parallel()
 	result := runRollout(
 		t,
 		"DEPLOYS=api:25 connect:25 web:25",
@@ -322,6 +332,7 @@ func TestValidatorIdleGateArmsAgainWhenTheValidatorReadsIdle(t *testing.T) {
 // config-updater restarts no block, and preflight changes nothing: neither
 // reads the gate, so the preflight keeps its own deadline.
 func TestValidatorIdleGateSkipsConfigUpdaterAndPreflight(t *testing.T) {
+	t.Parallel()
 	result := runRollout(
 		t,
 		"DEPLOYS=config-updater:100 api:100:preflight:images grafana:100:preflight:future",
@@ -338,6 +349,7 @@ func TestValidatorIdleGateSkipsConfigUpdaterAndPreflight(t *testing.T) {
 // Every service the rollout restarts is gated, in each wave and in the single
 // pass.
 func TestValidatorIdleGateCoversEveryRestartingService(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "FAKE_INTO=150")
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d; output=%s", result.exitCode, result.output)
@@ -360,12 +372,12 @@ func TestValidatorIdleGateCoversEveryRestartingService(t *testing.T) {
 			t.Errorf("%s %s deployed without the gate", service, fields[5])
 		}
 	}
-	for _, service := range []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback", "proxy"} {
+	for _, service := range rolloutStagedServices {
 		if gated[service] != 4 {
 			t.Errorf("%s gated %d times, want once per wave", service, gated[service])
 		}
 	}
-	for _, service := range []string{"grafana", "gossip", "smtpedge", "searchsigner"} {
+	for _, service := range slices.Concat([]string{"grafana"}, rolloutFirstPassServices, rolloutSinglePassServices) {
 		if gated[service] != 1 {
 			t.Errorf("%s gated %d times, want 1", service, gated[service])
 		}
@@ -373,8 +385,10 @@ func TestValidatorIdleGateCoversEveryRestartingService(t *testing.T) {
 	if gated["config-updater"] != 0 {
 		t.Errorf("config-updater gated %d times", gated["config-updater"])
 	}
-	// 18 services in 4 waves, the 4 above and the 2 hosts' dns signers
-	if lines := strings.Count(result.output, ": SN25 validator idle: intent 26833 finalized"); lines != 77 {
-		t.Errorf("logged idle lines = %d, want 77 after the reported first:\n%s", lines, result.output)
+	// grafana, the first pass, the staged services in 4 waves and the single
+	// pass, less the first opening, which is reported
+	want := 1 + len(rolloutFirstPassServices) + 4*len(rolloutStagedServices) + len(rolloutSinglePassServices) - 1
+	if lines := strings.Count(result.output, ": SN25 validator idle: intent 26833 finalized"); lines != want {
+		t.Errorf("logged idle lines = %d, want %d after the reported first:\n%s", lines, want, result.output)
 	}
 }

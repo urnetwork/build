@@ -20,7 +20,7 @@
 #      spctl --assess --type install.
 #
 # Traps: a restricted entitlement outside a bundle with its profile kills the process at launch, so ur is
-# never a bare Mach-O, and the two names on PATH are links, never copies. The helper is signed before the
+# never a bare Mach-O, and the three names on PATH are links, never copies. The helper is signed before the
 # bundle around it and never with --deep, so each keeps its own entitlements, and ur's never take the
 # sandbox or library validation off. Staple after signing and pack after stapling: re-signing or
 # stripping after that breaks the seal. The .pkg needs the Installer

@@ -18,6 +18,8 @@ import (
 // prints it.
 const sdkRoutePinSetup = `
 mkdir -p "$BUILD_HOME/sdk" "$BUILD_HOME/server"
+# its own step before this one (go_apps_release_test.go)
+go_apps_preflight() { return 0; }
 builder_message() {
     record_component_step message
     print -r -- "message: $1"

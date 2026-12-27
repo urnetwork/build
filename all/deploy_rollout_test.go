@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -791,16 +792,67 @@ func rolloutSourceCommand(t *testing.T) string {
 	return strings.TrimSpace(matches[0])
 }
 
+// At most this many rollouts run at once, however many tests ask for one. A
+// rollout starts hundreds of programs one after another, and the stalled-upload
+// tests, which run in parallel too, have a limit by the clock.
+var rolloutSlots = make(chan struct{}, 4)
+
+// One run of the rollout that several tests read.
+type sharedRollout struct {
+	once   sync.Once
+	result rolloutResult
+	err    error
+}
+
+// The first caller runs it, and each caller gets a copy of its own to change. A
+// run that could not be carried out fails every caller, not only the first: its
+// empty result would read as a rollout that exited 0.
+func (self *sharedRollout) get(run func() (rolloutResult, error)) (rolloutResult, error) {
+	self.once.Do(func() {
+		self.result, self.err = run()
+	})
+	result := self.result
+	result.events = slices.Clone(self.result.events)
+	return result, self.err
+}
+
+// The whole rollout without settings.
+var plainRollout sharedRollout
+
 // Execute the production source path and shell functions against deterministic
 // fake boundaries. No command in this harness reaches a live Warp service.
+// Without settings the run is the same for every test, so they share one.
 func runRollout(t *testing.T, environment ...string) rolloutResult {
 	t.Helper()
 	tempDir := t.TempDir()
+	buildHome := filepath.Dir(rolloutRoot(t))
+	source := rolloutSourceCommand(t)
+	run := func() (rolloutResult, error) {
+		return executeRollout(tempDir, buildHome, source, environment...)
+	}
+	var result rolloutResult
+	var err error
+	if len(environment) == 0 {
+		result, err = plainRollout.get(run)
+	} else {
+		result, err = run()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// Run the harness once in an empty directory, when one of the slots is free.
+func executeRollout(tempDir string, buildHome string, source string, environment ...string) (rolloutResult, error) {
+	rolloutSlots <- struct{}{}
+	defer func() { <-rolloutSlots }()
+
 	eventLog := filepath.Join(tempDir, "events")
 	sampleCountFile := filepath.Join(tempDir, "sample-count")
 	fakeHome := filepath.Join(tempDir, "home")
 	if err := os.Mkdir(fakeHome, 0o700); err != nil {
-		t.Fatal(err)
+		return rolloutResult{}, err
 	}
 	command := exec.Command(
 		"zsh",
@@ -809,8 +861,8 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 		"rollout-test",
 		eventLog,
 		sampleCountFile,
-		filepath.Dir(rolloutRoot(t)),
-		rolloutSourceCommand(t),
+		buildHome,
+		source,
 		fakeHome,
 	)
 	command.Env = append(
@@ -824,21 +876,50 @@ func runRollout(t *testing.T, environment ...string) rolloutResult {
 	if err != nil {
 		var exitError *exec.ExitError
 		if !errors.As(err, &exitError) {
-			t.Fatal(err)
+			return rolloutResult{}, err
 		}
 		exitCode = exitError.ExitCode()
 	}
 
 	eventData, readErr := os.ReadFile(eventLog)
 	if readErr != nil {
-		t.Fatalf("read rollout events: %v; output=%s", readErr, output)
+		return rolloutResult{}, fmt.Errorf("read rollout events: %w; output=%s", readErr, output)
 	}
 	eventText := strings.TrimSuffix(string(eventData), "\n")
 	events := []string{}
 	if eventText != "" {
 		events = strings.Split(eventText, "\n")
 	}
-	return rolloutResult{exitCode: exitCode, events: events, output: string(output)}
+	return rolloutResult{exitCode: exitCode, events: events, output: string(output)}, nil
+}
+
+// Tests share the rollout without settings, so what one does to its result must
+// not reach another, and a run that failed must not pass for an empty one.
+func TestSharedRolloutRunsOnceAndGivesEachTestItsOwnCopy(t *testing.T) {
+	want := rolloutResult{exitCode: 3, events: []string{"first", "second"}, output: "output"}
+	runs := 0
+	var shared sharedRollout
+	for range 3 {
+		result, err := shared.get(func() (rolloutResult, error) {
+			runs++
+			return rolloutResult{exitCode: want.exitCode, events: slices.Clone(want.events), output: want.output}, nil
+		})
+		if err != nil || result.exitCode != want.exitCode || !slices.Equal(result.events, want.events) || result.output != want.output {
+			t.Fatalf("a test was given %+v, %v; want %+v", result, err, want)
+		}
+		result.events[0] = "changed by a test"
+	}
+	if runs != 1 {
+		t.Errorf("the shared rollout ran %d times, want once", runs)
+	}
+
+	failure := errors.New("the harness did not start")
+	var failed sharedRollout
+	for range 2 {
+		if _, err := failed.get(func() (rolloutResult, error) { return rolloutResult{}, failure }); !errors.Is(err, failure) {
+			t.Errorf("a test was given a run that failed with %v, want %v", err, failure)
+		}
+	}
 }
 
 // Format the fake process boundary exactly as the shell harness records it.
@@ -944,6 +1025,7 @@ func gatedSingleDeploy(service string, percent int, onlyOlder bool) []string {
 // every deploy, every only-older boundary, proxy in every wave, and the single
 // pass for gossip.
 func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t)
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
@@ -1169,6 +1251,7 @@ func TestRolloutNamesTheHostsWithoutTheConfig(t *testing.T) {
 // Prove observed and mid-wave deploy failures preserve their code and stop at
 // the failed command, before its success message or the next service.
 func TestRolloutDeployFailureStopsImmediately(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		service  string
 		percent  int
@@ -1223,6 +1306,7 @@ func TestRolloutDeployFailureStopsImmediately(t *testing.T) {
 // validator-idle gate, and the wave's sample and stage wait separate it from
 // the next proxy wave. Gossip stays one pass at 100%.
 func TestRolloutStagesProxyWithStageWaitsBetweenWaves(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t)
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
@@ -1395,6 +1479,7 @@ func TestRunPublishesTheSignerImageUnderEachSignerServiceBeforeRollout(t *testin
 // Keep new rollout services fail closed until their observation capability is
 // classified explicitly.
 func TestRolloutRejectsUnknownServiceBeforeWarpctl(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "SINGLE_SERVICE=unknown-service", "SINGLE_PERCENT=25")
 	if result.exitCode != 64 {
 		t.Fatalf("unknown service exit = %d, want 64; output=%s", result.exitCode, result.output)
@@ -1413,6 +1498,7 @@ func TestRolloutRejectsUnknownServiceBeforeWarpctl(t *testing.T) {
 // out of the release: the rollout rejects it as unclassified before Warpctl,
 // and run.sh builds no image for it.
 func TestReleaseOmitsRetiredAltService(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "SINGLE_SERVICE=alt", "SINGLE_PERCENT=100")
 	if result.exitCode != 64 {
 		t.Fatalf("alt rollout exit = %d, want 64; output=%s", result.exitCode, result.output)
@@ -1435,6 +1521,7 @@ func TestReleaseOmitsRetiredAltService(t *testing.T) {
 // Prove a failed post-wave observation cannot be labeled successful or allow
 // the next wait and deployment wave to start.
 func TestRolloutStatusSampleFailureStopsBeforeNextWave(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "FAIL_SAMPLE_INDEX=3", "FAIL_CODE=41")
 	if result.exitCode != 41 {
 		t.Fatalf("status failure exit = %d, want 41; output=%s", result.exitCode, result.output)
@@ -1516,6 +1603,7 @@ func TestRunPreservesWarpVersionLookupFailures(t *testing.T) {
 // §19.11's classes, ahead of each service's image, so landing an image cannot mean choosing one.
 // mxedge's platform listener is staged as mxedge is (QD-243).
 func TestRolloutClassesSidecarServices(t *testing.T) {
+	t.Parallel()
 	for _, service := range []string{"evs", "gkm", "sockets", "dns", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback"} {
 		result := runRollout(t, "SINGLE_SERVICE="+service)
 		if want := gatedSingleDeploy(service, 25, true); result.exitCode != 0 || !slices.Equal(result.events, want) {
@@ -1534,6 +1622,7 @@ func TestRolloutClassesSidecarServices(t *testing.T) {
 // a passing check, or an operator's override by name, deploys it. A signer of an edge holding no NS, and every signer
 // while the zone is not held, deploys with no check.
 func TestRolloutDeploysEachSignerInOnePassAndHoldsTheNsEdgesOnTheStopRule(t *testing.T) {
+	t.Parallel()
 	for _, unheld := range [][]string{
 		{"SINGLE_SERVICE=dnssigner-edge-a", "DNSEDGE_ROLLOUT=1", "DNS_NS_SIGNERS=dnssigner-edge-b", "DNS_ROLLOUT_CHECK="},
 		{"SINGLE_SERVICE=dnssigner-edge-b", "DNS_NS_SIGNERS=dnssigner-edge-b", "DNS_ROLLOUT_CHECK="},
@@ -1572,6 +1661,7 @@ func unheldService(environment []string) string {
 // each signer is a service of its own, dnssigner-<host>, and dnsedge runs in connect's blocks; the retired dnsedge-1
 // and dnsedge-2 are no service either.
 func TestRolloutRefusesAServiceWithoutAClass(t *testing.T) {
+	t.Parallel()
 	for _, service := range []string{"dnssigner", "dnsedge", "dnsedge-1", "dnsedge-2", "not-a-service"} {
 		result := runRollout(t, "SINGLE_SERVICE="+service)
 		if result.exitCode != 64 || len(result.events) != 0 {
@@ -1620,6 +1710,7 @@ func rolloutImageServices(t *testing.T) []string {
 // An image with no class would exit 64 in the middle of a production rollout, after every build
 // has passed. This stops it at the change that adds the image.
 func TestEveryImageRunShBuildsHasARolloutClass(t *testing.T) {
+	t.Parallel()
 	for _, service := range rolloutImageServices(t) {
 		// an NS edge's signer's stop rule reads clean here, so the run shows its class alone
 		if result := runRollout(t, "SINGLE_SERVICE="+service, "DNS_ROLLOUT_CHECK=dns_rollout_receipt"); result.exitCode != 0 {
@@ -1631,6 +1722,7 @@ func TestEveryImageRunShBuildsHasARolloutClass(t *testing.T) {
 // A service named in a wave with no image fails every release at that service, so a class landing
 // early must not bring its name into the lists with it.
 func TestRolloutDeploysOnlyServicesWithImages(t *testing.T) {
+	t.Parallel()
 	images := rolloutImageServices(t)
 	result := runRollout(t)
 	if result.exitCode != 0 {
@@ -1648,6 +1740,7 @@ func TestRolloutDeploysOnlyServicesWithImages(t *testing.T) {
 // #12): the services each wave deploys keep that list's order, and with every block of §19.11's list landed,
 // the waves deploy the list whole, mxedge's platform listener after the router (QD-243).
 func TestRolloutStagesServicesInTheDesignOrder(t *testing.T) {
+	t.Parallel()
 	designOrder := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback"}
 	result := runRollout(t)
 	if result.exitCode != 0 {
@@ -1680,6 +1773,7 @@ func TestRolloutStagesServicesInTheDesignOrder(t *testing.T) {
 // order, then the NS edges' in DNS_NS_SIGNERS's order, each after the stop rule reads clean while the zone is held;
 // a check that fails before an NS edge's signer stops the release there, everything before it deployed.
 func TestRolloutDeploysTheSignersLastAndTheNsEdgesAfterTheStopRule(t *testing.T) {
+	t.Parallel()
 	held := []string{"DNSEDGE_ROLLOUT=1", "CONFIG_SERVICES=api connect dnssigner-edge-d dnssigner-edge-b dns dnssigner-edge-a dnssigner-edge-c", "DNS_NS_SIGNERS=dnssigner-edge-c dnssigner-edge-a"}
 	result := runRollout(t, held...)
 	if result.exitCode != 0 {
@@ -1731,6 +1825,7 @@ func TestRolloutDeploysTheSignersLastAndTheNsEdgesAfterTheStopRule(t *testing.T)
 // A hold stops its wave before any of it deploys, the waves before it standing; an override by name passes it; and
 // with the zone not held no connect wave reads either.
 func TestRolloutHoldsEveryConnectWaveWhileTheZoneIsHeld(t *testing.T) {
+	t.Parallel()
 	held := []string{"DNSEDGE_ROLLOUT=1", "DNS_NS_SIGNERS=dnssigner-edge-b"}
 	result := runRollout(t, held...)
 	if result.exitCode != 0 {
@@ -1791,6 +1886,7 @@ func TestRolloutHoldsEveryConnectWaveWhileTheZoneIsHeld(t *testing.T) {
 // and a release holding the zone with signers and no DNS_NS_SIGNERS waits with 65, since an NS edge's signer would
 // deploy unheld.
 func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		environment []string
 		code        int
@@ -1824,6 +1920,7 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 // D-OPS-9's stop: a burn read before a wave stops that wave, and only that, before any of it deploys, the
 // waves before it standing.
 func TestRolloutBurnStopsTheNextWaveAndOnlyThat(t *testing.T) {
+	t.Parallel()
 	// the burn read of the 50% wave's third gated service, evs
 	result := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", len(rolloutBurnGatedServices)+len(rolloutFirstPassBurnGatedServices)+3))
 	if result.exitCode != 65 {
@@ -1848,6 +1945,7 @@ func TestRolloutBurnStopsTheNextWaveAndOnlyThat(t *testing.T) {
 // A burn nothing can read stops the first wave, nothing deployed; an operator's override by name passes
 // the stop and is posted.
 func TestRolloutUnknownBurnStopsAndAnOverridePassesLogged(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "SLO_BURN_CHECK=")
 	if result.exitCode != 65 || !strings.Contains(result.output, "dns waits: no SLO_BURN_CHECK reads its SLO burn") {
 		t.Fatalf("unknown: exit = %d; output=%s", result.exitCode, result.output)
@@ -1881,6 +1979,7 @@ func TestRolloutUnknownBurnStopsAndAnOverridePassesLogged(t *testing.T) {
 
 // Only the sidecar's services are gated: a release with none of them in its waves reads no burn.
 func TestRolloutGatesOnlyTheSidecarServices(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t, "SINGLE_SERVICE=api")
 	for _, event := range result.events {
 		if strings.HasPrefix(event, "check-burn") {
@@ -1908,6 +2007,7 @@ func TestRolloutGatesOnlyTheSidecarServices(t *testing.T) {
 // burning or unreadable smtpedge stops that wave before any of it deploys, the earlier waves standing
 // (D-OPS-9), and an override by name passes it.
 func TestRolloutDeploysSmtpEdgeOnceBehindItsBurn(t *testing.T) {
+	t.Parallel()
 	result := runRollout(t)
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d; output=%s", result.exitCode, result.output)
@@ -1947,7 +2047,9 @@ func TestRolloutDeploysSmtpEdgeOnceBehindItsBurn(t *testing.T) {
 	if !slices.Contains(burning.events, deployEvent("mxedge-platform", 75, true)) {
 		t.Errorf("the 75%% wave before the burn did not deploy: %q", burning.events)
 	}
-	for _, event := range burning.events {
+	// searchsigner is whole in its one pass too, at the head of the first wave
+	wave := max(0, slices.Index(burning.events, deployEvent("searchsigner", 100, false))+1)
+	for _, event := range burning.events[wave:] {
 		if strings.Contains(event, "--percent=100") && !strings.Contains(event, "\tconfig-updater\t") && !strings.Contains(event, "\tgrafana\t") {
 			t.Errorf("the stopped wave deployed: %s", event)
 		}
