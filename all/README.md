@@ -317,6 +317,33 @@ sdk commit, as sdk `AUTHZ-CLIENT.md` says. To see the report by hand, run
 `go run ./tools/serverroutepin check origin/main` in the sdk repository, with
 the server repository beside it.
 
+## The sdk's generated files and mobile API
+
+Every nightly checks the sdk checkout before it builds anything, whether
+`BUILD_TEST` is set or not. Without these checks a declaration that gobind
+mishandles stops a release hours later, at the Android library. Files older than
+their source stop it at a desktop app that uses a new C function, or cost the
+release its Python, Java, C#, Rust and Ruby packages: `make package` refuses
+stale bindings, and for the stable packages that is only a warning.
+
+| Check | Repair in the sdk |
+|---|---|
+| The C interface is what its generator writes (`TestGeneratedArtifactsMatchCurrentSDKSurface`) | `make -C cgo generate`, then `go -C packaging run . generate` |
+| The Python, Java, C#, Rust and Ruby bindings are what theirs writes from the C header (`packaging check-generated`) | `go -C packaging run . generate` |
+| No constant, number field or interface method of the mobile API has an alias type (`TestMobileApiAvoidsAliasesGobindMishandles`) | declare the basic type, such as `int64` |
+
+All three report before a failure stops the release. Each message names the
+files or declarations; the full output is in the build log. A test that reports
+no pass, for example because it has a new name, counts as failed.
+
+To run them by hand, from the sdk's root:
+
+```sh
+go -C cgo test -count=1 -run '^TestGeneratedArtifactsMatchCurrentSDKSurface$' ./gen
+go -C packaging run . check-generated
+go -C build test -count=1 -run '^TestMobileApiAvoidsAliasesGobindMishandles$' ./cmd/mobileexports
+```
+
 ## Cross-platform build guards
 
 Every nightly vets connect, sdk and server for every platform target, whether

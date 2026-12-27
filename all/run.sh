@@ -1311,6 +1311,60 @@ error_trap 'Brevo generator state contracts before release preparation'
 python3 -B "$BUILD_HOME/linux/app/tests/Preflight.py"
 error_trap 'linux auth/session and UI preflight'
 
+# The sdk's generated files and mobile API, before anything expensive. A number
+# field with an alias type stops a release hours later, at the Android library.
+# Files older than their source can stop it at a desktop app, or cost the release
+# its Python, Java, C#, Rust and Ruby packages with no more than a warning. Three
+# short checks of the sdk checkout find both here:
+#   the C interface (cgo) is what its generator writes from the sdk
+#   the package bindings are what theirs writes from the C header
+#   the mobile API has no declaration that gobind turns into code that does not
+#   compile
+# All three report before a failure stops the release, and each message names the
+# files or declarations and the repair. A test that reports no pass has not run,
+# and fails too. GOFLAGS empty: a builder -mod=mod would rewrite the sdk's go.sum.
+# -count=1: the tests read files that Go's test cache does not know.
+sdk_source_failed=()
+sdk_source_passed=()
+sdk_source_check () {
+    local name="$1" pass_line="$2" reason="$3" repair="$4" output lines
+    integer code start=$SECONDS
+    shift 4
+    output=$(cd "$BUILD_HOME/sdk" && GOWORK=off GOFLAGS= go "$@" 2>&1)
+    code=$?
+    print -r -- "$output"
+    if [[ $code == 0 && "$output" == *"$pass_line"* ]]; then
+        sdk_source_passed+=("$name $(( SECONDS - start ))s")
+        return 0
+    fi
+    sdk_source_failed+=("$name")
+    lines=$(grep -m 10 -E "$reason" <<< "$output")
+    if [[ -n "$lines" ]]; then
+        builder_message "error: sdk $name: $repair\n$lines"
+    else
+        builder_message "error: sdk $name: the check failed or did not run (exit $code); see the build log"
+    fi
+}
+sdk_source_check 'C interface' '--- PASS: TestGeneratedArtifactsMatchCurrentSDKSurface' ' is stale: |omitted manual export' \
+    'older than the sdk. In the sdk run `make -C cgo generate`, then `go -C packaging run . generate`, and commit both.' \
+    -C cgo test -count=1 -timeout 10m -v -run '^TestGeneratedArtifactsMatchCurrentSDKSurface$' ./gen
+sdk_source_check 'package bindings' '' 'generated bindings stale or unreadable: ' \
+    'older than the C header. In the sdk run `go -C packaging run . generate` and commit the files.' \
+    -C packaging run . check-generated
+# The mobile API test loads the sdk without the network, so bring the modules of
+# its three views first. If one cannot be fetched, the test says so.
+for sdk_mobile_view in 'android sdk_mobile_bind' 'ios sdk_mobile_bind' 'ios sdk_mobile_bind,ios_extension'; do
+    (cd "$BUILD_HOME/sdk" &&
+        GOWORK=off GOFLAGS= GOOS=${sdk_mobile_view% *} GOARCH=arm64 CGO_ENABLED=0 \
+            go -C build list -deps -tags "${sdk_mobile_view#* }" github.com/urnetwork/sdk > /dev/null)
+done
+sdk_source_check 'mobile API' '--- PASS: TestMobileApiAvoidsAliasesGobindMishandles' ' (has|uses) alias type ' \
+    'gobind does not handle an alias type here. Declare the basic type in the sdk instead.' \
+    -C build test -count=1 -timeout 10m -v -run '^TestMobileApiAvoidsAliasesGobindMishandles$' ./cmd/mobileexports
+(( ${#sdk_source_failed} == 0 ))
+error_trap "sdk source checks: ${(j:, :)sdk_source_failed}"
+builder_message "sdk generated files and mobile API are current: ${(j:, :)sdk_source_passed}"
+
 # Gradle and deployment guard planning both need the freshly selected Warpctl.
 # Compile this before candidate sites so existing infrastructure blockers fail
 # before the expensive work. No release version is allocated by this check.
@@ -1502,7 +1556,7 @@ fi
 # every nightly, BUILD_TEST or not: a fault there otherwise shows up hours later,
 # in a package stage. They use fake registries and see no publishing credential.
 # A failure is a warning: these tests ran only on developers' machines so far,
-# and a package stage that fails does not stop the release either.
+# and a stable package that fails does not stop the release either.
 builder_message "testing the SDK package programs"
 if ! sdk_program_tests=$(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOKEN NUGET_API_KEY GEM_HOST_API_KEY \
     CARGO_REGISTRY_TOKEN MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SDK_GPG_KEY_ID \
