@@ -579,10 +579,13 @@ flaked. Uploading to the GitHub release stays in `run.sh`.
   The script is both the host launcher and the container entrypoint (its
   `container-build` phase), and the fdroiddata recipe seds the pinned go
   version out of it — keep the recipe's prebuild path in sync if it moves.
-  run.sh pushes `v<version>-fdroid` (on the `v<version>-ungoogle` commit) only
-  after the github APKs in the `v<version>`, `+2` and `+3` releases are
+  run.sh pushes `v<version>-fdroid-ready` (on the `v<version>-ungoogle` commit)
+  only after the github APKs in the `v<version>`, `+2` and `+3` releases are
   published, and only if the `libgojni.so` in both per-ABI APKs records no
   local directory outside F-Droid's build path (`fdroid_build_path_check`); a
-  version that fails the check keeps its releases and gets no `-fdroid` tag.
-  F-Droid should track `UpdateCheckMode: Tags .+-fdroid$`; the plain
-  and `-ungoogle` tags are pushed before the builds and can lack APKs.
+  version that fails the check keeps its releases and gets no such tag.
+  F-Droid tracks `UpdateCheckMode: Tags .+-fdroid$` and builds every version
+  with a tag that ends in `-fdroid`. A nightly has none. The release program
+  pushes `v<version>-fdroid` when a version is released, and only where
+  `-fdroid-ready` is; the plain and `-ungoogle` tags are pushed before the
+  builds and can lack APKs.
