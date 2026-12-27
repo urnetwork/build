@@ -103,7 +103,7 @@ func writeTestScript(t *testing.T, path string, content string) {
 	}
 }
 
-// make: build writes the six targets' ur, engine the four targets' ur-engine (UR_STUB_ENGINE_TARGETS in place of
+// make: build writes the six targets' ur, engine their ur-engine (UR_STUB_ENGINE_TARGETS in place of
 // them where set), each a script printing its name and target; go-apps the toolchain, without which
 // build stops. ur go says $UR_STUB_GO_SAYS.
 const urStubMake = `#!/bin/sh
@@ -122,7 +122,7 @@ base=ur
 targets="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
 if [ "$goal" = engine ]; then
     base=ur-engine
-    targets="${UR_STUB_ENGINE_TARGETS:-darwin/arm64 linux/amd64 linux/arm64 windows/amd64}"
+    targets="${UR_STUB_ENGINE_TARGETS:-$targets}"
 fi
 if [ "$goal" = go-apps ]; then
     mkdir -p "$out/go-apps"
@@ -296,7 +296,7 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 		!strings.HasPrefix(steps[3], "go test ") || steps[4] != "macos" || steps[5] != "linux" || steps[6] != "windows" {
 		t.Errorf("build-ur.sh ran %q", steps)
 	}
-	// six ur and four ur-engine (DESIGN-COMPUTE §6.5's desktop row: macOS on Intel and Windows on arm64 get none)
+	// a ur and a ur-engine for each of the six targets (DESIGN-COMPUTE §6.5's desktop row)
 	binaries := strings.Fields(strings.TrimPrefix(steps[3], "go test "))
 	engines := []string{}
 	for _, binary := range binaries {
@@ -304,18 +304,17 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 			engines = append(engines, filepath.Base(filepath.Dir(filepath.Dir(binary)))+"/"+filepath.Base(filepath.Dir(binary)))
 		}
 	}
-	if len(binaries) != 10 || !slices.Equal(engines, []string{"darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64"}) {
-		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur and the four ur-engine", binaries)
+	if len(binaries) != 12 || !slices.Equal(engines, []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}) {
+		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur and the six ur-engine", binaries)
 	}
 }
 
-// A ur-engine for a target that gets remote models only, or none for one of the four, stops the build before any
-// package is made.
-func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
+// No ur-engine for one of the six targets stops the build before any package is made.
+func TestBuildUrShipsTheEngineForEachTarget(t *testing.T) {
 	for _, targets := range []string{
 		"darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64",
 		"darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64",
-		"darwin/arm64 linux/amd64 linux/arm64",
+		"darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/arm64",
 	} {
 		home := newUrBuildHome(t)
 		code, output := home.run("UR_STUB_ENGINE_TARGETS=" + targets)

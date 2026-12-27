@@ -120,17 +120,16 @@ printf 'signed product\n' > "$(last "$@")"
 
 // The healthy chain: the identities and the ur profile once, then per architecture the bundle signed with
 // its profile, verified, notarized, stapled and assessed, packed, and the .pkg built, signed with the
-// Installer identity, notarized, stapled and assessed; on arm64 alone the local engine's helper first,
-// signed with its own entitlements and verified before the bundle around it is signed (INFER-M11-05).
+// Installer identity, notarized, stapled and assessed; the local engine's helper first, signed with its own
+// entitlements and verified before the bundle around it is signed (INFER-M11-05).
 var urMacosArchSteps = []string{
-	"sign-app", "verify-app", "notarize-app", "staple-app", "assess-app",
+	"sign-engine", "verify-engine", "sign-app", "verify-app", "notarize-app", "staple-app", "assess-app",
 	"pkgbuild", "productbuild", "productsign", "notarize-pkg", "staple-pkg", "assess-pkg",
 }
 
 func urMacosSteps() []string {
 	steps := []string{"identity:application", "identity:installer", "profile:other", "profile:ur"}
 	steps = append(steps, urMacosArchSteps...)
-	steps = append(steps, "sign-engine", "verify-engine")
 	return append(steps, urMacosArchSteps...)
 }
 
@@ -153,9 +152,8 @@ func newUrMacosHarness(t *testing.T) *urMacosHarness {
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur"), "#!/bin/sh\necho ur darwin/"+arch+"\n")
+		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur-engine"), "#!/bin/sh\necho ur-engine darwin/"+arch+"\n")
 	}
-	// the helper for darwin/arm64 alone: macOS on Intel gets remote models only
-	writeTestScript(t, filepath.Join(directory, "bin", "darwin", "arm64", "ur-engine"), "#!/bin/sh\necho ur-engine darwin/arm64\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "LICENSE"), "license\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
 	copyTestContent(t, filepath.Join(directory, "AuthKey_synthetic.p8"), "synthetic p8\n")
@@ -286,7 +284,7 @@ func TestUrBundleHoldsItsProfile(t *testing.T) {
 	if contents["LICENSE"] != "license\n" || contents["NOTICE"] != "notice\n" {
 		t.Errorf("the archive lacks LICENSE or NOTICE")
 	}
-	// the local engine's helper, its own bundle inside ur.app, on arm64
+	// the local engine's helper, its own bundle inside ur.app
 	if contents["ur.app/Contents/Helpers/ur-engine.app/Contents/MacOS/ur-engine"] != "#!/bin/sh\necho ur-engine darwin/arm64\n" {
 		t.Errorf("the arm64 bundle holds no helper: %v", slices.Sorted(maps.Keys(contents)))
 	}
@@ -327,30 +325,29 @@ func urMacosArchiveNames(t *testing.T, path string) []string {
 	return names
 }
 
-// macOS on Intel has no engine build and gets remote models only (DESIGN-COMPUTE §6.5): its bundle holds no helper,
-// and a darwin/amd64 ur-engine handed to the step, or none for arm64, stops it before anything is signed.
-func TestUrMacosShipsTheEngineOnArm64Alone(t *testing.T) {
+// Both bundles hold the local engine's helper (DESIGN-COMPUTE §6.5), each its own architecture's, and a step without
+// one stops before that bundle is signed.
+func TestUrMacosShipsTheEngineOnBothArchitectures(t *testing.T) {
 	harness := newUrMacosHarness(t)
 	if result := harness.run(); result.exitCode != 0 {
 		t.Fatalf("build-ur-macos.sh failed: %+v", result)
 	}
-	for _, name := range urMacosArchiveNames(t, filepath.Join(harness.out, "ur-"+urTestVersion+"-darwin-amd64.tar.gz")) {
-		if strings.Contains(name, "ur-engine") || strings.Contains(name, "Helpers/") {
-			t.Errorf("the amd64 bundle holds %s", name)
+	for _, arch := range []string{"amd64", "arm64"} {
+		names := urMacosArchiveNames(t, filepath.Join(harness.out, "ur-"+urTestVersion+"-darwin-"+arch+".tar.gz"))
+		if !slices.Contains(names, "ur.app/Contents/Helpers/ur-engine.app/Contents/MacOS/ur-engine") {
+			t.Errorf("the %s bundle holds no helper: %v", arch, names)
 		}
 	}
-	stray := newUrMacosHarness(t)
-	writeTestScript(t, filepath.Join(stray.directory, "bin", "darwin", "amd64", "ur-engine"), "#!/bin/sh\n")
-	if result := stray.run(); result.exitCode == 0 || strings.Contains(result.events, "sign-") || !strings.Contains(result.output, "never ships") {
-		t.Errorf("a darwin/amd64 helper was taken: %+v", result)
-	}
-	missing := newUrMacosHarness(t)
-	if err := os.Remove(filepath.Join(missing.directory, "bin", "darwin", "arm64", "ur-engine")); err != nil {
-		t.Fatal(err)
-	}
-	result := missing.run()
-	if result.exitCode == 0 || strings.Contains(result.events, "sign-engine") || len(missing.written()) != 2 {
-		t.Errorf("an arm64 bundle went on with no helper: %+v %v", result, missing.written())
+	// amd64 is built first, so nothing is signed without its helper, and amd64's two files alone without arm64's
+	for arch, writtenCount := range map[string]int{"amd64": 0, "arm64": 2} {
+		missing := newUrMacosHarness(t)
+		if err := os.Remove(filepath.Join(missing.directory, "bin", "darwin", arch, "ur-engine")); err != nil {
+			t.Fatal(err)
+		}
+		result := missing.run()
+		if result.exitCode == 0 || strings.Count(result.events, "sign-engine") != writtenCount/2 || len(missing.written()) != writtenCount {
+			t.Errorf("the %s bundle went on with no helper: %+v %v", arch, result, missing.written())
+		}
 	}
 }
 

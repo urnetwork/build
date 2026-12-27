@@ -23,8 +23,8 @@
 #   WINDOWS_BUILD_ARCHITECTURES
 #                          amd64, arm64, or amd64,arm64 (default). Acceptance may
 #                          select arm64 without changing the release default.
-#   UR_HELPER_DIR          what the app has beside itself, ur-engine.exe (x64
-#                          alone) and go-apps/, at <dir>/windows/<arch>/, as
+#   UR_HELPER_DIR          what the app has beside itself, ur-engine.exe and
+#                          go-apps/, at <dir>/windows/<arch>/, as
 #                          app-helpers.sh makes them. Default: made here
 #   WINDOWS_BUILD_SKIP_CONTRACT_TESTS
 #                          1 skips build-boundary unit tests for a caller whose

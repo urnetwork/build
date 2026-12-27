@@ -155,8 +155,7 @@ func TestFlatpakRefusesWhatItMustNotHold(t *testing.T) {
 	}
 }
 
-// app-helpers.sh lays out ur-engine for the three targets that have one and go-apps for all four, without the native
-// compilers, and stops when sidecar/cli made less.
+// app-helpers.sh lays out each target's ur-engine and go-apps, without the native compilers, and stops when sidecar/cli made less.
 func TestAppHelpersLaysOutEachTarget(t *testing.T) {
 	run := func(broken string, targets ...string) (string, string, error) {
 		home := t.TempDir()
@@ -213,12 +212,11 @@ esac
 		for _, name := range []string{"LICENSE", "go-tool.wasm", "lib/fmt.a", "lib/net/http.a", "manifest.json"} {
 			want = append(want, target+"/go-apps/"+name)
 		}
-		switch target {
-		case "windows/amd64":
-			want = append(want, target+"/ur-engine.exe")
-		case "linux/amd64", "linux/arm64":
-			want = append(want, target+"/ur-engine")
+		name := "ur-engine"
+		if strings.HasPrefix(target, "windows/") {
+			name = "ur-engine.exe"
 		}
+		want = append(want, target+"/"+name)
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the helpers are %q, want %q", got, want)

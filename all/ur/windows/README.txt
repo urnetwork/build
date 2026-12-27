@@ -8,8 +8,7 @@ This zip holds:
   git-credential-ur.exe  a copy of ur.exe, which git asks for the password of a
                          repository that ur serves on this computer
   ur-engine.exe          the local model engine, which ur starts in an
-                         AppContainer (x64 only: Windows on Arm gets remote
-                         models only)
+                         AppContainer
   LICENSE                the Mozilla Public License 2.0, which ur is under
   NOTICE                 the notices of the code ur includes
 

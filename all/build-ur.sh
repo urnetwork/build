@@ -5,13 +5,11 @@
 #   1. The compiler and the library of Go apps, by `make go-apps`, then ur for the six targets with both inside, by
 #      sidecar/cli's `make build` (DESIGN-COMPUTE §58.3): CGO_ENABLED=0 -trimpath,
 #      GOEXPERIMENT=greenteagc, -ldflags "-w -s" (plan-REPO-small-readings #13); and ur-engine, the local
-#      engine's helper, by `make engine` with the same flags and the ur_engine tag, for the four targets
-#      with an engine build, darwin/arm64, linux/amd64, linux/arm64 and windows/amd64; macOS on Intel and
-#      Windows on arm64 get remote models only, so none for them (DESIGN-COMPUTE §6.5, Appendix D's §4.10
-#      row; INFER-M11-05).
+#      engine's helper, by `make engine` with the same flags and the ur_engine tag, for the same six
+#      targets (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row; INFER-M11-05).
 #   2. Each binary must keep cli's gVisor fork and connect's sctp fork, read by go version -m: the
 #      release fixture strips every replace and cannot see this (reading 3).
-#   3. sidecar's TestHygieneReleaseBinary over all ten, the row that refuses a release leg built with
+#   3. sidecar's TestHygieneReleaseBinary over all twelve, the row that refuses a release leg built with
 #      sidecar_testhooks.
 #   4. This host's ur runs --version, and on a release tree prints the release's version, and it has the compiler.
 #   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine,
@@ -81,7 +79,7 @@ if [ -z "${UR_GO_APPS_DIR:-}" ]; then
   "$MAKE" -C "$BUILD_HOME/sidecar/cli" go-apps OUT="$go_apps" GO="$GO"
 fi
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO" GO_APPS="$go_apps"
-echo ">>> ur-engine for the four targets with an engine build"
+echo ">>> ur-engine for the six targets"
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO"
 
 binaries=()
@@ -90,16 +88,8 @@ for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 wi
   engine="$work/bin/$target/ur-engine"
   case "$target" in windows/*) binary="$binary.exe" engine="$engine.exe" ;; esac
   [ -s "$binary" ] || ur_die "make build wrote no ur for $target at $binary"
-  binaries+=("$binary")
-  case "$target" in
-    darwin/amd64 | windows/arm64)
-      [ ! -e "$engine" ] || ur_die "make engine wrote a ur-engine for $target, which gets remote models only"
-      ;;
-    *)
-      [ -s "$engine" ] || ur_die "make engine wrote no ur-engine for $target at $engine"
-      binaries+=("$engine")
-      ;;
-  esac
+  [ -s "$engine" ] || ur_die "make engine wrote no ur-engine for $target at $engine"
+  binaries+=("$binary" "$engine")
 done
 
 # go version -m prints each replaced module's => line after its dep line. cli's gVisor is the urnetwork
