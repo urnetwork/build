@@ -266,6 +266,9 @@ type fakeRelease struct {
 	uploads []uploadBehavior
 	hold    chan struct{}
 
+	// the answer to GET /rate_limit; a release without one isn't asked
+	limits string
+
 	mu     sync.Mutex
 	log    []string
 	posts  int
@@ -302,6 +305,8 @@ func (release *fakeRelease) ServeHTTP(writer http.ResponseWriter, request *http.
 		}
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write(listing)
+	case request.Method == http.MethodGet && request.URL.Path == "/rate_limit" && release.limits != "":
+		_, _ = io.WriteString(writer, release.limits)
 	case request.Method == http.MethodDelete && strings.HasPrefix(request.URL.Path, stallReleaseAsset):
 		id, err := strconv.Atoi(strings.TrimPrefix(request.URL.Path, stallReleaseAsset))
 		if err != nil {
@@ -603,6 +608,49 @@ func TestGitHubReleaseUploadStallRetriesAreBounded(t *testing.T) {
 	requireRequests(t, requests, "POST "+stallReleaseAssets, "GET "+stallReleaseAssets, "POST "+stallReleaseAssets)
 	if result.exitCode != 28 || !strings.Contains(result.stderr, "retry limit reached (2/2)") {
 		t.Fatalf("bounded stall retries = %+v", result)
+	}
+}
+
+// GitHub's upload server refuses a key that has used up its hour without the
+// headers that say when the hour ends. The script used to wait its short
+// backoffs, far less than an hour, and give the release up.
+func TestGitHubReleaseUploadWaitsForTheEndOfTheHourTheAPINames(t *testing.T) {
+	t.Parallel()
+	hourUsedUp := func(_ *fakeRelease, writer http.ResponseWriter, request *http.Request) {
+		_, _ = io.Copy(io.Discard, request.Body)
+		writer.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(writer, `{"message":"API rate limit exceeded for user ID 1."}`)
+	}
+	// Within the test's budget of 10 seconds, and not one of the backoffs, which are 0 here.
+	reset := time.Now().Add(8 * time.Second).Unix()
+	limits := func(remaining int, reset string) string {
+		return fmt.Sprintf(`{"resources":{"core":{"limit":60,"remaining":%d,"reset":%s}}}`, remaining, reset)
+	}
+	for _, testCase := range []struct {
+		name, limits string
+		waits        bool
+	}{
+		{"the hour is used up", limits(0, fmt.Sprint(reset)), true},
+		{"the hour isn't used up", limits(3, fmt.Sprint(reset)), false},
+		{"no usable time", limits(0, `"soon"`), false},
+		{"not JSON", "<html>", false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			release := &fakeRelease{asset: []byte("asset payload"), uploads: []uploadBehavior{hourUsedUp, accepts}, limits: testCase.limits}
+			result, requests := runUploadAgainst(t, release, 2)
+			requireRequests(t, requests, "POST "+stallReleaseAssets, "GET /rate_limit", "POST "+stallReleaseAssets)
+			if result.exitCode != 0 || !strings.Contains(result.stdout, `"state":"uploaded"`) {
+				t.Fatalf("upload after the hour ended = %+v", result)
+			}
+			slept, err := strconv.Atoi(strings.TrimSpace(result.sleeps))
+			if err != nil || (0 < slept) != testCase.waits || 9 < slept {
+				t.Fatalf("waited %q; the hour ends within 9 seconds, and only its end may set a wait", result.sleeps)
+			}
+			named := strings.Contains(result.stderr, "hourly limit, wait set by the API's rate_limit answer; GitHub allows this key only 60 requests an hour (usual: 5000)")
+			if named != testCase.waits || strings.Contains(result.stderr, "test-token") {
+				t.Fatalf("diagnostic: %s", result.stderr)
+			}
+		})
 	}
 }
 

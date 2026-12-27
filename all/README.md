@@ -68,13 +68,34 @@ before both fresh preparation and the first resume validation. Reapplying this
 setup preserves caller settings and does not append duplicate canonical rules.
 Effective Go input drift still fails validation; setup never changes a seal.
 
+The Go versions of connect and the sdk are settled before they are tagged,
+because a published version can't be taken away again. `gomodulecheck` builds and
+starts a program with the version in a project outside our repositories, where
+go ignores the replace lines of our go.mod. A version that fails the check, or
+whose check can't run, gets a `retract` line for itself. The release goes on,
+and `go get <module>@latest` keeps the last good version. `go-retracted.txt`
+names the broken versions from before this check; each release repeats them and
+the lines of the release before it.
+
 Exact GitHub reconciliation GETs wait on positively identified primary or
 secondary rate limits, honoring reset/Retry-After with at most four attempts
-and a 3700-second total retry budget per request. No extra metadata calls or
-weaker asset checks are used. Authentication failures, ordinary 403s, invalid
-JSON and transport failures stop immediately. This read-only retry does not
-replay draft POSTs or finalization PATCHes, change the account's API allowance,
-or replace the separate upload helper's explicit-rejection policy.
+and a 3700-second total retry budget per request. The log names the limit, what
+set the wait, and the key's hourly allowance when GitHub gives less than the
+usual 5,000 requests. Authentication failures, ordinary 403s, invalid JSON and
+transport failures stop immediately. This read-only retry does not replay draft
+POSTs or finalization PATCHes, change the account's API allowance, or replace
+the separate upload helper's explicit-rejection policy. GitHub's upload server
+doesn't say when the hour ends; the helper asks `GET /rate_limit`, which GitHub
+doesn't count, and waits until then within its own budget. Before the draft's
+POST and the publishing PATCH, which are never sent twice, the script waits for
+the next hour if GitHub's last answer said that no request is left.
+
+GitHub counts each request, so a release's files are listed when a run opens the
+release and once more before it goes public, not for each upload. A file counts
+only when GitHub's own answer to its upload has its name, size, sha256 and the
+state `uploaded`. If the answer can't be read or has no sha256, a new list
+decides. The last list must hold every file that counted, unchanged, or the
+release stays a draft. A restarted run reads a new list.
 
 Before generators, candidate builds or version allocation, component Node
 readiness reads exact `NODE_VERSION` pins from tracked Makefiles and version

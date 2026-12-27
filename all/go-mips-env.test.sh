@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Proves every MIPS release target is built soft float, including mips64.
-set -euo pipefail
+# no pipefail: grep -q stops reading at its first match, and the command before it
+# can then fail although the text is there
+set -eu
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=all/go-mips-env.sh

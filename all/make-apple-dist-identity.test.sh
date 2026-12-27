@@ -4,7 +4,9 @@
 # name "Developer ID Application", from the box's own private key. Runs the
 # real script against a throwaway HOME with a self-signed stand-in for the
 # portal certificate; the WWDR chain download is stubbed out (no network).
-set -euo pipefail
+# no pipefail: grep -q stops reading at its first match, and the command before it
+# can then fail although the text is there
+set -eu
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/make-apple-dist-identity.sh"
