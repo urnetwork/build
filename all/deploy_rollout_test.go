@@ -896,9 +896,13 @@ var rolloutStagedServices = []string{"mmm", "lb", "taskworker", "api", "connect"
 var rolloutBurnGatedServices = []string{"dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute"}
 
 // The services each release deploys once, at 100%: gossip, whose running versions cannot be sampled, smtpedge
-// on its two sending hosts (D-OPS-11), searchsigner on its two, and each edge host's dns signer, one host at a time in name order, with no NS
+// on its two sending hosts (D-OPS-11), and each edge host's dns signer, one host at a time in name order, with no NS
 // edge named here (owner decision 809).
-var rolloutSinglePassServices = []string{"gossip", "smtpedge", "searchsigner", "dnssigner-edge-a", "dnssigner-edge-b"}
+var rolloutSinglePassServices = []string{"gossip", "smtpedge", "dnssigner-edge-a", "dnssigner-edge-b"}
+
+// The services each release deploys once, whole, at the head of the first wave: the search signer on its two hosts, so
+// that no compute block, whose broker asks it to sign each web search, runs a release before the signer does.
+var rolloutFirstPassServices = []string{"searchsigner"}
 
 // The signers' services the harness's services.yml runs by default, in the order it lists them.
 var rolloutConfigSigners = []string{"dnssigner-edge-b", "dnssigner-edge-a"}
@@ -908,7 +912,15 @@ var rolloutConfigSigners = []string{"dnssigner-edge-b", "dnssigner-edge-a"}
 const rolloutConfigServicesEvent = "warpctl\tls\tconfig-services\tmain"
 
 // The single pass's sidecar services whose SLO burn the last wave reads with the staged ones (D-OPS-9).
-var rolloutSinglePassBurnGatedServices = []string{"smtpedge", "searchsigner"}
+var rolloutSinglePassBurnGatedServices = []string{"smtpedge"}
+
+// The first pass's, whose burn the first wave reads with the staged ones.
+var rolloutFirstPassBurnGatedServices = []string{"searchsigner"}
+
+// Every sidecar service a wave gates: the names an override of the whole stop takes.
+func rolloutAllBurnGatedServices() []string {
+	return slices.Concat(rolloutBurnGatedServices, rolloutFirstPassBurnGatedServices, rolloutSinglePassBurnGatedServices)
+}
 
 // The validator-idle gate's two reads, as the fake boundaries record them.
 const (
@@ -959,6 +971,21 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 		// D-OPS-9: each wave reads the sidecar services' burn before it deploys
 		for _, service := range rolloutBurnGatedServices {
 			expected = append(expected, "check-burn\t--service="+service)
+		}
+		if percent == 25 {
+			// the first wave deploys the first pass too, so it reads that pass's sidecar services
+			for _, service := range rolloutFirstPassBurnGatedServices {
+				expected = append(expected, "check-burn\t--service="+service)
+			}
+			for _, service := range rolloutFirstPassServices {
+				expected = append(
+					expected,
+					gateRpcEvent,
+					gateGrafanaEvent,
+					deployEvent(service, 100, false),
+					deployMessage(service, 100, false),
+				)
+			}
 		}
 		if percent == 100 {
 			// the last wave deploys the single pass too, so it reads that pass's sidecar services
@@ -1738,7 +1765,7 @@ func TestRolloutHoldsEveryConnectWaveWhileTheZoneIsHeld(t *testing.T) {
 		}
 	}
 	// connect's canary unreadable stops the first wave, nothing deployed
-	unread := runRollout(t, append(slices.Clone(held), "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutBurnGatedServices, " "))...)
+	unread := runRollout(t, append(slices.Clone(held), "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutAllBurnGatedServices(), " "))...)
 	if unread.exitCode != 65 || !strings.Contains(unread.output, "connect waits: no SLO_BURN_CHECK reads its SLO burn") {
 		t.Fatalf("connect's canary unread: exit = %d; output=%s", unread.exitCode, unread.output)
 	}
@@ -1798,7 +1825,7 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 // waves before it standing.
 func TestRolloutBurnStopsTheNextWaveAndOnlyThat(t *testing.T) {
 	// the burn read of the 50% wave's third gated service, evs
-	result := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", len(rolloutBurnGatedServices)+3))
+	result := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", len(rolloutBurnGatedServices)+len(rolloutFirstPassBurnGatedServices)+3))
 	if result.exitCode != 65 {
 		t.Fatalf("rollout exit = %d, want 65; output=%s", result.exitCode, result.output)
 	}
@@ -1835,7 +1862,7 @@ func TestRolloutUnknownBurnStopsAndAnOverridePassesLogged(t *testing.T) {
 	if result.exitCode != 65 || !strings.Contains(result.output, "gkm waits: no SLO_BURN_CHECK reads its SLO burn") {
 		t.Fatalf("one override: exit = %d; output=%s", result.exitCode, result.output)
 	}
-	result = runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(append(slices.Clone(rolloutBurnGatedServices), rolloutSinglePassBurnGatedServices...), " "))
+	result = runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutAllBurnGatedServices(), " "))
 	if result.exitCode != 0 {
 		t.Fatalf("override: exit = %d; output=%s", result.exitCode, result.output)
 	}
@@ -1866,12 +1893,12 @@ func TestRolloutGatesOnlyTheSidecarServices(t *testing.T) {
 		if strings.HasPrefix(event, "check-burn") {
 			checks++
 			service := strings.TrimPrefix(event, "check-burn\t--service=")
-			if !slices.Contains(rolloutBurnGatedServices, service) && !slices.Contains(rolloutSinglePassBurnGatedServices, service) {
+			if !slices.Contains(rolloutAllBurnGatedServices(), service) {
 				t.Errorf("a burn read for %s", event)
 			}
 		}
 	}
-	if want := 4*len(rolloutBurnGatedServices) + len(rolloutSinglePassBurnGatedServices); checks != want {
+	if want := 4*len(rolloutBurnGatedServices) + len(rolloutFirstPassBurnGatedServices) + len(rolloutSinglePassBurnGatedServices); checks != want {
 		t.Errorf("%d burn reads, want %d, each gated service once a wave it is in", checks, want)
 	}
 }
@@ -1913,7 +1940,7 @@ func TestRolloutDeploysSmtpEdgeOnceBehindItsBurn(t *testing.T) {
 	}
 
 	// its burn is the last read of the last wave
-	burning := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", 4*len(rolloutBurnGatedServices)+1))
+	burning := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", 4*len(rolloutBurnGatedServices)+len(rolloutFirstPassBurnGatedServices)+1))
 	if burning.exitCode != 65 || !strings.Contains(burning.output, "the 100% wave stops: smtpedge") {
 		t.Fatalf("burning: exit = %d; output=%s", burning.exitCode, burning.output)
 	}
@@ -1926,18 +1953,59 @@ func TestRolloutDeploysSmtpEdgeOnceBehindItsBurn(t *testing.T) {
 		}
 	}
 
-	// an override of every staged service still leaves smtpedge's unread burn to stop the last wave
-	unread := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutBurnGatedServices, " "))
+	// an override of every service of the first three waves still leaves smtpedge's unread burn to stop the last wave
+	unread := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(slices.Concat(rolloutBurnGatedServices, rolloutFirstPassBurnGatedServices), " "))
 	if unread.exitCode != 65 || !strings.Contains(unread.output, "smtpedge waits: no SLO_BURN_CHECK reads its SLO burn") {
 		t.Fatalf("unread: exit = %d; output=%s", unread.exitCode, unread.output)
 	}
 	if slices.Contains(unread.events, deployEvent("smtpedge", 100, false)) || slices.Contains(unread.events, deployEvent("mmm", 100, true)) {
 		t.Errorf("the last wave deployed with smtpedge's burn unread: %q", unread.events)
 	}
-	overridden := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(append(slices.Clone(rolloutBurnGatedServices), rolloutSinglePassBurnGatedServices...), " "))
+	overridden := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutAllBurnGatedServices(), " "))
 	if overridden.exitCode != 0 || !slices.Contains(overridden.events, deployEvent("smtpedge", 100, false)) ||
 		!slices.Contains(overridden.events, "message\tmain smtpedge: the SLO burn stop is overridden by name") {
 		t.Errorf("overridden: exit = %d, events %q; output=%s", overridden.exitCode, overridden.events, overridden.output)
+	}
+}
+
+// searchsigner deploys once, whole, at the head of the first wave, ahead of any compute block, behind its own burn: a
+// burn that cannot be read stops that wave with nothing deployed. An env whose services.yml runs no signer deploys
+// compute without one.
+func TestRolloutDeploysTheSearchSignerBeforeCompute(t *testing.T) {
+	result := runRollout(t)
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d; output=%s", result.exitCode, result.output)
+	}
+	signer := []int{}
+	for index, event := range result.events {
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tsearchsigner\t") {
+			signer = append(signer, index)
+		}
+	}
+	first := slices.Index(result.events, deployEvent("mmm", 25, true))
+	compute := slices.Index(result.events, deployEvent("compute", 25, true))
+	if len(signer) != 1 || result.events[signer[0]] != deployEvent("searchsigner", 100, false) || !(signer[0] < first && first < compute) {
+		t.Errorf("the signer deploys at %v, the first wave's first service at %d, compute at %d", signer, first, compute)
+	}
+
+	unread := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutBurnGatedServices, " "))
+	if unread.exitCode != 65 || !strings.Contains(unread.output, "the 25% wave stops: searchsigner") {
+		t.Fatalf("unread: exit = %d; output=%s", unread.exitCode, unread.output)
+	}
+	for _, event := range unread.events {
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tsearchsigner") || strings.HasPrefix(event, "warpctl\tdeploy\tmain\tmmm") {
+			t.Errorf("the stopped wave deployed: %s", event)
+		}
+	}
+
+	without := runRollout(t, "CONFIG_SERVICES=api connect dnssigner-edge-a")
+	if without.exitCode != 0 || !slices.Contains(without.events, deployEvent("compute", 100, true)) {
+		t.Fatalf("no signer: exit = %d; output=%s", without.exitCode, without.output)
+	}
+	for _, event := range without.events {
+		if strings.Contains(event, "deploy\tmain\tsearchsigner") || event == "check-burn\t--service=searchsigner" {
+			t.Errorf("no signer in services.yml: %s", event)
+		}
 	}
 }
 

@@ -151,6 +151,11 @@ func TestRolloutRollsConnectOneBlockPerWaveAfterTheOtherServices(t *testing.T) {
 		deployEventAt(connectWavesVersion, "grafana", 100),
 	}
 	for _, percent := range []int{25, 50, 75, 100} {
+		if percent == 25 {
+			for _, service := range rolloutFirstPassServices {
+				expected = append(expected, deployEventAt(connectWavesVersion, service, 100))
+			}
+		}
 		for _, service := range rolloutStagedServices {
 			if service != "connect" {
 				expected = append(expected, deployEventAt(connectWavesVersion, service, percent))
