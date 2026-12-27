@@ -3,11 +3,11 @@
 # and #8). Per architecture:
 #
 #   1. ur.app, id network.ur.cli: Contents/Info.plist, Contents/MacOS/ur and the `ur Download` profile
-#      as Contents/embedded.provisionprofile; and on arm64 the local engine's helper, ur-engine.app, id
+#      as Contents/embedded.provisionprofile; and the local engine's helper, ur-engine.app, id
 #      network.ur.cli.engine, at Contents/Helpers/ur-engine.app (Contents/Info.plist from
-#      ur/macos/ur-engine-Info.plist, Contents/MacOS/ur-engine), which macOS on Intel does not get: it has
-#      no engine build and gets remote models only (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row).
-#   2. On arm64, ur-engine.app first: codesign with the same identity, the hardened runtime, a timestamp
+#      ur/macos/ur-engine-Info.plist, Contents/MacOS/ur-engine; DESIGN-COMPUTE §6.5, Appendix D's §4.10
+#      row).
+#   2. ur-engine.app first: codesign with the same identity, the hardened runtime, a timestamp
 #      and ur/macos/ur-engine.entitlements (the App Sandbox, read-only on the engine and model
 #      directories, library validation off for it alone), and codesign --verify; then ur.app around it:
 #      codesign with the Developer ID Application identity, the hardened runtime, a timestamp and
@@ -81,13 +81,7 @@ for arch in amd64 arm64; do
     binary="$UR_BIN_DIR/darwin/$arch/ur"
     [[ -s "$binary" ]] || ur_macos_die "no darwin/$arch ur at $binary"
     engine="$UR_BIN_DIR/darwin/$arch/ur-engine"
-    case "$arch" in
-        arm64) [[ -s "$engine" ]] || ur_macos_die "no darwin/$arch ur-engine at $engine" ;;
-        *)
-            [[ ! -e "$engine" ]] || ur_macos_die "a darwin/$arch ur-engine at $engine, which macOS on Intel never ships"
-            engine=''
-            ;;
-    esac
+    [[ -s "$engine" ]] || ur_macos_die "no darwin/$arch ur-engine at $engine"
     stage="$work/$arch"
     app="$stage/ur.app"
     print -r -- ">>> ur.app for darwin/$arch"

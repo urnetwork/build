@@ -16,7 +16,7 @@
 #   VERSION     release version, EXTERNAL_WARP_VERSION (passed to build.ps1)
 #   SDK_VERSION WARP_VERSION, baked into the SDK DLL (passed to build-sdk.ps1)
 #   UR_HELPER_DIR  what the MSIs have beside the app, at <dir>/windows/<arch>/:
-#               ur-engine.exe (amd64 alone) and go-apps/ (build-windows.sh makes
+#               ur-engine.exe and go-apps/ (build-windows.sh makes
 #               them). Required: build.ps1 only warns without them
 #   WINDOWS_BUILD_ARCHITECTURES
 #               amd64, arm64, or amd64,arm64 (default)
@@ -113,11 +113,12 @@ win_scp_from "$sdk_zip_vm" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 helper_arguments=""
 for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do
   helpers="${UR_HELPER_DIR:?UR_HELPER_DIR is not set}/windows/$a"
-  if [ "$a" = amd64 ]; then
-    [ -s "$helpers/ur-engine.exe" ] || { echo "ERROR: no $helpers/ur-engine.exe for the x64 MSI" >&2; exit 1; }
-    win_scp_to "$helpers/ur-engine.exe" "$WIN_DIR/ur-engine.exe"
-    helper_arguments="$helper_arguments -UrEngine $WIN_DIR/ur-engine.exe"
-  fi
+  [ -s "$helpers/ur-engine.exe" ] || { echo "ERROR: no $helpers/ur-engine.exe for the $a MSI" >&2; exit 1; }
+  win_scp_to "$helpers/ur-engine.exe" "$WIN_DIR/ur-engine-$a.exe"
+  case "$a" in
+    amd64) helper_arguments="$helper_arguments -UrEngine $WIN_DIR/ur-engine-$a.exe" ;;
+    arm64) helper_arguments="$helper_arguments -UrEngineArm64 $WIN_DIR/ur-engine-$a.exe" ;;
+  esac
   # one folder for both MSIs: the files don't depend on the processor
   case "$helper_arguments" in *" -GoApps "*) continue ;; esac
   [ -s "$helpers/go-apps/go-tool.wasm" ] || { echo "ERROR: no $helpers/go-apps for the MSIs" >&2; exit 1; }

@@ -188,7 +188,7 @@ func TestWindowsBuildScriptsThreadTheValidatedPlan(t *testing.T) {
 	}
 }
 
-// What build.sh hands build.ps1 of the helpers it was given: ur-engine.exe for the x64 MSI alone, one go-apps folder for both,
+// What build.sh hands build.ps1 of the helpers it was given: each MSI's own ur-engine.exe, one go-apps folder for both,
 // and nothing goes on without them, since build.ps1 itself only warns.
 func TestBuildHandsTheHelpersToTheGuest(t *testing.T) {
 	data, err := os.ReadFile("build.sh")
@@ -209,10 +209,11 @@ func TestBuildHandsTheHelpersToTheGuest(t *testing.T) {
 		want          string
 		says          string
 	}{
-		{"amd64,arm64", []string{"amd64/ur-engine.exe", "amd64/go-apps/go-tool.wasm", "arm64/go-apps/go-tool.wasm"}, " -UrEngine C:/w/ur-engine.exe -GoApps C:/w/go-apps", ""},
-		{"arm64", []string{"arm64/go-apps/go-tool.wasm"}, " -GoApps C:/w/go-apps", ""},
-		{"amd64", []string{"amd64/go-apps/go-tool.wasm"}, "", "ur-engine.exe for the x64 MSI"},
-		{"arm64", nil, "", "go-apps for the MSIs"},
+		{"amd64,arm64", []string{"amd64/ur-engine.exe", "amd64/go-apps/go-tool.wasm", "arm64/ur-engine.exe", "arm64/go-apps/go-tool.wasm"}, " -UrEngine C:/w/ur-engine-amd64.exe -GoApps C:/w/go-apps -UrEngineArm64 C:/w/ur-engine-arm64.exe", ""},
+		{"arm64", []string{"arm64/ur-engine.exe", "arm64/go-apps/go-tool.wasm"}, " -UrEngineArm64 C:/w/ur-engine-arm64.exe -GoApps C:/w/go-apps", ""},
+		{"amd64", []string{"amd64/go-apps/go-tool.wasm"}, "", "ur-engine.exe for the amd64 MSI"},
+		{"arm64", []string{"arm64/go-apps/go-tool.wasm"}, "", "ur-engine.exe for the arm64 MSI"},
+		{"arm64", []string{"arm64/ur-engine.exe"}, "", "go-apps for the MSIs"},
 	} {
 		directory := t.TempDir()
 		for _, name := range c.files {
