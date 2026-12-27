@@ -533,7 +533,7 @@ func TestRunRequiresTheUrProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `MACOS_DIRECT_PROFILE_NAMES=("URnetwork Download" "URnetwork Extension Download" "URnetwork Split Tunnel Download" "ur Download")`) {
+	if !strings.Contains(string(data), `MACOS_DIRECT_PROFILE_NAMES=("URnetwork Download" "URnetwork Extension Download" "URnetwork Split Tunnel Download" "URnetwork Fill Download" "ur Download")`) {
 		t.Errorf("run.sh's profile names do not hold ur Download")
 	}
 	for _, mode := range []string{"missing", "expired", "wrong-name", "wrong-cert"} {

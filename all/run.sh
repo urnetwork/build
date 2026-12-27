@@ -353,13 +353,14 @@ macos_developer_id_installer_identity () {
 # URnetworkDirect scheme signs MANUALLY (apple/app/ExportOptions-DeveloperID.plist
 # is signingStyle manual with a provisioningProfiles map), so its xcodebuild
 # archive/export never talk to the portal (no -allowProvisioningUpdates): the
-# three Developer ID profiles must already be installed on the build host. They
+# four Developer ID profiles must already be installed on the build host. They
 # live in ~/.provisionprofiles/ (one .provisionprofile each, chmod 600) and are
 # copied at startup (macos_install_provisioning_profiles) into Xcode's profile
 # directory under their UUID. Required profiles, by their portal Name:
 #   "URnetwork Download"              -> com.bringyour.urnetwork
 #   "URnetwork Extension Download"    -> com.bringyour.urnetwork.extension
 #   "URnetwork Split Tunnel Download" -> com.bringyour.urnetwork.splittunnel
+#   "URnetwork Fill Download"         -> com.bringyour.urnetwork.fill
 # To (re)generate one in the Apple developer portal: Certificates, Identifiers
 # & Profiles -> Profiles -> + -> Distribution: "Developer ID" -> pick the App ID
 # above -> pick the "Developer ID Application" certificate (the one assembled
@@ -369,7 +370,7 @@ macos_developer_id_installer_identity () {
 # Profiles expire (yearly). The gate below (macos_require_direct_profiles)
 # fails the build before anything is built when any profile is missing,
 # expired, or was not issued for the Developer ID Application identity.
-MACOS_DIRECT_PROFILE_NAMES=("URnetwork Download" "URnetwork Extension Download" "URnetwork Split Tunnel Download" "ur Download")
+MACOS_DIRECT_PROFILE_NAMES=("URnetwork Download" "URnetwork Extension Download" "URnetwork Split Tunnel Download" "URnetwork Fill Download" "ur Download")
 MACOS_PROFILES_SOURCE_DIR="$HOME/.provisionprofiles"
 MACOS_PROFILES_INSTALL_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 
@@ -4080,6 +4081,7 @@ fi
 go_link_check "$BUILD_HOME/sdk/build/android/URnetworkSdk.aar" \
     "$BUILD_HOME/sdk/build/apple/URnetworkSdk.xcframework" \
     "$BUILD_HOME/sdk/build/apple/URnetworkExtensionSdk.xcframework" \
+    "$BUILD_HOME/sdk/build/apple/URnetworkFillSdk.xcframework" \
     "$BUILD_HOME/sdk/js/wasm" \
     "$BUILD_HOME/sdk/cgo/build/linux"
 error_trap 'sdk Go module link check'
@@ -4340,6 +4342,7 @@ if release_build ios "$BUILD_HOME/apple/app/build/URnetwork.ipa"; then
     $BUILD_HOME/sdk/build/check_apple_size.sh \
         --sdk $BUILD_HOME/sdk/build/apple/URnetworkSdk.xcframework \
         --extension-sdk $BUILD_HOME/sdk/build/apple/URnetworkExtensionSdk.xcframework \
+        --fill-sdk $BUILD_HOME/sdk/build/apple/URnetworkFillSdk.xcframework \
         --extension build.xcarchive/Products/Applications/URnetwork.app/PlugIns/URnetworkVPN.appex &&
     xcodebuild archive -allowProvisioningUpdates $XCODEBUILD_AUTH -exportArchive -exportOptionsPlist ExportOptions.plist -archivePath build.xcarchive -exportPath build -destination generic/platform=iOS &&
     require_build_artifacts build/URnetwork.ipa &&
