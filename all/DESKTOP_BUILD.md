@@ -127,8 +127,11 @@ The `.deb`, `.rpm` and Arch package carry `ur-unlock`, the helper behind the sys
 The AppImage, the Flatpak and the MSIs carry what the app runs while a person uses it. `app-helpers.sh` makes it from
 `sidecar/cli` once for a release (`UR_HELPER_DIR`, `<os>/<arch>/`):
 
-- `ur-engine[.exe]`, the confined program for a local model. Not on Windows on arm64, which has no engine.
+- `ur-engine[.exe]`, the confined program for a local model.
 - `go-apps/`, the compiler of Go apps as one wasm file, which the app runs itself, and its library.
+
+`engine-check.sh <folder>` makes a folder that a person carries to a Mac or a Windows computer that no build host has, such as a
+Mac with an Intel processor or Windows on ARM. One script in it says whether the release's local engine runs there, and how fast.
 
 The Mac apps have neither. `ur` has its own compiler inside itself. A native one, `ur-go-tool`, is in no package, and is
 refused as `ur` is.
