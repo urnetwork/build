@@ -17,6 +17,7 @@
 //	manifest check -version <v> [-sidecar-commit <c>] [-template <ur-cloud-aws-<v>.json>
 //	    [-template-source <cloud_aws_stack.json>]] <ur-cloud-images.json>
 //	manifest rows -version <v> <ur-cloud-images.json> gcp|aws|template
+//	manifest values [-version <v> -manifest <ur-cloud-images.json>] <cloud_release_values.json>  (values.go)
 //
 // write takes the rows that gcp-publish.zsh and aws-publish.zsh print when they import an image privately.
 // It also takes the rows that measure.zsh prints. It hashes each raw disk itself and refuses a row whose
@@ -904,7 +905,7 @@ func writeAtomically(path string, data []byte) error {
 
 func (self *manifestSettings) run(arguments []string, output io.Writer) error {
 	if len(arguments) == 0 {
-		return errors.New("usage: manifest write|check|rows ...")
+		return errors.New("usage: manifest write|check|rows|values ...")
 	}
 	flags := flag.NewFlagSet("manifest "+arguments[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -1007,8 +1008,31 @@ func (self *manifestSettings) run(arguments []string, output io.Writer) error {
 		}
 		_, err = output.Write(listing.Bytes())
 		return err
+	case "values":
+		manifestPath := flags.String("manifest", "", "the release's "+manifestName)
+		if err := flags.Parse(arguments[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 1 || (*version == "") != (*manifestPath == "") {
+			return errors.New("usage: manifest values [-version <v> -manifest <" + manifestName + ">] <cloud_release_values.json>")
+		}
+		values, err := self.readValues(flags.Arg(0))
+		if err != nil {
+			return err
+		}
+		if err := values.check(); err != nil {
+			return err
+		}
+		if *manifestPath == "" {
+			return nil
+		}
+		manifest, err := self.read(*manifestPath, *version)
+		if err != nil {
+			return err
+		}
+		return values.checkRelease(manifest)
 	default:
-		return fmt.Errorf("%q is not write, check or rows", arguments[0])
+		return fmt.Errorf("%q is not write, check, rows or values", arguments[0])
 	}
 }
 
