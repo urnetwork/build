@@ -355,7 +355,10 @@ stale bindings, and for the stable packages that is only a warning.
 
 All three report before a failure stops the release. Each message names the
 files or declarations; the full output is in the build log. A test that reports
-no pass, for example because it has a new name, counts as failed.
+no pass, for example because it has a new name, counts as failed. Stale bindings
+are a warning: the release goes on without the packages of those five languages,
+which can be made later from its libraries. Only a builder that has a key of
+their registries stops at its package stage, as with any package that fails.
 
 To run them by hand, from the sdk's root:
 

@@ -66,19 +66,18 @@ func TestSDKSourceChecksPass(t *testing.T) {
 		t.Fatalf("%+v", result)
 	}
 	if strings.Count(result.output, "message: ") != 1 ||
-		!strings.Contains(result.output, "message: sdk generated files and mobile API are current: C interface ") {
+		!strings.Contains(result.output, "message: sdk source checks passed: C interface ") {
 		t.Fatalf("output:\n%s", result.output)
 	}
 }
 
-// Files older than their source, an alias type in the mobile API, a check that
+// A C interface older than the sdk, an alias type in the mobile API, a check that
 // does not compile and a test that no longer runs each stop the release, after
 // all three have reported, with the file or declaration and its repair.
 func TestSDKSourceCheckFailureStopsTheReleaseAfterAllThree(t *testing.T) {
 	const (
-		cRepair        = "message: error: sdk C interface: older than the sdk. In the sdk run `make -C cgo generate`, then `go -C packaging run . generate`, and commit both.\n    currentness_test.go:57: coverage_report.txt is stale: "
-		bindingsRepair = "message: error: sdk package bindings: older than the C header. In the sdk run `go -C packaging run . generate` and commit the files.\nSDK packaging: generated bindings stale or unreadable: python/_raw.py, rust/raw.rs\n"
-		mobileRepair   = "message: error: sdk mobile API: gobind does not handle an alias type here. Declare the basic type in the sdk instead.\ndevice_stats.go:134: field Stats.Bytes has alias type ByteCount, "
+		cRepair      = "message: error: sdk C interface: older than the sdk. In the sdk run `make -C cgo generate`, then `go -C packaging run . generate`, and commit both.\n    currentness_test.go:57: coverage_report.txt is stale: "
+		mobileRepair = "message: error: sdk mobile API: gobind does not handle an alias type here. Declare the basic type in the sdk instead.\ndevice_stats.go:134: field Stats.Bytes has alias type ByteCount, "
 	)
 	for _, test := range []struct {
 		environment string
@@ -86,12 +85,11 @@ func TestSDKSourceCheckFailureStopsTheReleaseAfterAllThree(t *testing.T) {
 		failed      string
 	}{
 		{"STALE=c", []string{cRepair}, "C interface"},
-		{"STALE=bindings", []string{bindingsRepair}, "package bindings"},
 		{"STALE=mobile", []string{mobileRepair}, "mobile API"},
-		{"STALE=c bindings mobile", []string{cRepair, bindingsRepair, mobileRepair}, "C interface, package bindings, mobile API"},
+		{"STALE=c bindings mobile", []string{cRepair, sdkBindingsWarning, mobileRepair}, "C interface, mobile API"},
 		{"SILENT=c", []string{"message: error: sdk C interface: the check failed or did not run (exit 0); see the build log\n"}, "C interface"},
 		{"SILENT=mobile", []string{"message: error: sdk mobile API: the check failed or did not run (exit 0); see the build log\n"}, "mobile API"},
-		{"BROKEN=bindings", []string{"message: error: sdk package bindings: the check failed or did not run (exit 2); see the build log\n"}, "package bindings"},
+		{"BROKEN=mobile", []string{"message: error: sdk mobile API: the check failed or did not run (exit 2); see the build log\n"}, "mobile API"},
 	} {
 		result := runComponent(t, sdkSourceChecksSource(t), sdkSourceChecksSetup, test.environment)
 		if result.exitCode != 1 || result.events != sdkSourceChecksEvents {
@@ -101,6 +99,27 @@ func TestSDKSourceCheckFailureStopsTheReleaseAfterAllThree(t *testing.T) {
 			if !strings.Contains(result.output, message) {
 				t.Errorf("%s: output does not have %q:\n%s", test.environment, message, result.output)
 			}
+		}
+	}
+}
+
+const sdkBindingsWarning = "message: warning: sdk package bindings: older than the C header. The build goes on without this release's Python, Java, C#, Rust and Ruby packages. In the sdk run `go -C packaging run . generate` and commit the files.\nSDK packaging: generated bindings stale or unreadable: python/_raw.py, rust/raw.rs\n"
+
+// Stale package bindings cost a release the packages of five languages, which can
+// be made later. They are a warning with the files and the repair, and the
+// release goes on. So does one whose bindings could not be checked.
+func TestSDKSourceCheckWarnsOfStaleBindings(t *testing.T) {
+	for environment, warning := range map[string]string{
+		"STALE=bindings":  sdkBindingsWarning,
+		"BROKEN=bindings": "message: warning: sdk package bindings: the check failed or did not run (exit 2); see the build log\n",
+	} {
+		result := runComponent(t, sdkSourceChecksSource(t), sdkSourceChecksSetup, environment)
+		if result.exitCode != 0 || result.events != sdkSourceChecksEvents+"release-continued\n" {
+			t.Errorf("%s: %+v", environment, result)
+		}
+		if strings.Count(result.output, "message: ") != 2 || !strings.Contains(result.output, warning) ||
+			!strings.Contains(result.output, "message: sdk source checks passed: C interface ") || strings.Contains(result.output, "s, package bindings ") {
+			t.Errorf("%s: output:\n%s", environment, result.output)
 		}
 	}
 }
