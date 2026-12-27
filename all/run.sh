@@ -130,6 +130,7 @@ umask 022
 # (including flatpak/flatpak-builder), do not belong in this list.
 required_build_tools=(
     bash
+    cmake
     codesign
     curl
     docker
@@ -206,7 +207,7 @@ if [ "$MAVEN_CENTRAL_USERNAME" ] && [ "$MAVEN_CENTRAL_PASSWORD" ] && [ "$SDK_GPG
 fi
 if [ "$SDK_SWIFT_GIT_TOKEN" ]; then required_build_tools+=(swift); fi
 if [ "$SDK_VCPKG_GIT_TOKEN" ] || { [ "$CONAN_LOGIN_USERNAME" ] && [ "$CONAN_PASSWORD" ]; }; then
-    required_build_tools+=(cmake zig)
+    required_build_tools+=(zig)
 fi
 
 missing_build_tools=()
@@ -4326,6 +4327,10 @@ done
 # for the iPhone's and both Macs' apps, whose project has the folder
 go_apps_pack "$BUILD_HOME/apple/app/goapp"
 error_trap 'the Apple apps: the toolchain of Go apps'
+# ONNX Runtime, which the check behind Automatic approvals runs on. The project's own package names the library, so
+# xcodebuild can't open the project without it. Built from its publisher's source, once a version: the checkout keeps it
+"$BUILD_HOME/apple/app/URnetworkSafetyCheck/build.sh"
+error_trap 'the Apple apps: ONNX Runtime'
 if release_build ios "$BUILD_HOME/apple/app/build/URnetwork.ipa"; then
 (cd $BUILD_HOME/apple/app &&
     rm -f build/URnetwork.ipa &&

@@ -303,6 +303,11 @@ DEVELOPER_DIR=$xcode build/all/stub-apple-sdk.py $fw/app/src/gobind URnetworkSdk
 DEVELOPER_DIR=$xcode build/all/stub-apple-sdk.py $fw/ext/src/gobind URnetworkExtensionSdk $fw
 ```
 
+The apps also link ONNX Runtime, for the check behind Automatic approvals, from
+`apple/app/URnetworkSafetyCheck`. On a Mac its `build.sh` makes the library from
+source and has to run before Xcode opens the project (`all/run.sh` and
+`apple/build.sh` do it). It needs cmake and python3 and keeps what it made.
+
 Released frameworks do not do: `URnetworkSdk-<version>.xcframework.zip` has the API
 of that release only, and the extension framework is not published.
 
