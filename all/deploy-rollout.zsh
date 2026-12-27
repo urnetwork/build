@@ -1297,6 +1297,7 @@ warp_rollout_connect() {
 warp_rollout() {
     local -a staged_services
     local -a single_pass_services
+    local -a first_pass_services
     local percent
     local service
     local connect_waves=""
@@ -1340,9 +1341,12 @@ warp_rollout() {
     # one host at a time, the edges holding no NS first and each NS edge's once
     # the stop rule holds (owner decision 809; dns_signer_services), so a stop
     # before an NS edge's signer leaves the others deployed.
-    # The search signer, on two hosts of its own with no lb front, does as
-    # smtpedge does, where services.yml runs it.
-    single_pass_services=(gossip smtpedge "${searchsigner[@]}")
+    single_pass_services=(gossip smtpedge)
+    # The search signer, on two hosts of its own with no lb front, deploys in
+    # one pass too, where services.yml runs it, but at the head of the first
+    # wave: compute's broker asks it to sign for each web search, so no compute
+    # block runs a release whose signer is still an older one's.
+    first_pass_services=("${searchsigner[@]}")
     local -a dns_signers
     local dns_signer_order
     # read before anything deploys, so a signer list that cannot be read or
@@ -1369,10 +1373,14 @@ warp_rollout() {
     for percent in 25 50 75 100; do
         # D-OPS-9: a sidecar service burning its budget, or whose burn cannot
         # be read, stops this wave before any of it deploys; the waves before
-        # it stand. The last wave also deploys the single pass, so it reads
-        # that pass's sidecar services with the staged ones.
+        # it stand. The first wave also deploys the first pass and the last
+        # wave the single pass, so each reads that pass's sidecar services with
+        # the staged ones.
         local -a wave_services
         wave_services=("${staged_services[@]}")
+        if (( percent == 25 )); then
+            wave_services+=("${first_pass_services[@]}")
+        fi
         if (( percent == 100 )); then
             wave_services+=("${single_pass_services[@]}")
         fi
@@ -1400,6 +1408,11 @@ warp_rollout() {
                 printf 'the %s%% wave stops: connect\n' "$percent" >&2
                 return 65
             fi
+        fi
+        if (( percent == 25 )); then
+            for service in "${first_pass_services[@]}"; do
+                warp_rollout_deploy "$service" 100 || return $?
+            done
         fi
         for service in "${staged_services[@]}"; do
             warp_rollout_deploy "$service" "$percent" || return $?
