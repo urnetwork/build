@@ -709,6 +709,15 @@ ur_release_preflight () {
         builder_message "error: sidecar/cli/Makefile has no build target, so ur cannot be built"
         return 1
     fi
+    # own cloud (build/cloud/README.md): a version whose apps can't make a computer there is a test version
+    if [[ ! -d "${UR_CLOUD_IMAGES:-}" ]]; then
+        builder_message "error: UR_CLOUD_IMAGES names no folder for the cloud images, without which this is no release"
+        return 1
+    fi
+    if ! zsh "$BUILD_HOME/cloud/release-check.zsh" source "$BUILD_HOME/sidecar"; then
+        builder_message "error: sidecar's own-cloud values or prices are not a release's"
+        return 1
+    fi
 }
 
 export BUILD_HOME=`realpath ..`
@@ -4866,37 +4875,24 @@ for ur_artifact in "${ur_browser_files[@]}"; do
     github_release_upload "$ur_artifact" "$UR_BROWSER_OUT/v1/$ur_artifact"
     ur_browser_sums+=(-also "$ur_artifact=$UR_BROWSER_OUT/v1/$ur_artifact")
 done
-# The cloud wizard's images and template (DESIGN.md §19.11, D-OPS-25; DESIGN-COMPUTE.md D-ENC-22;
+# The cloud wizard's images, templates and measurements (DESIGN.md §19.11, D-OPS-25; DESIGN-COMPUTE.md D-ENC-22;
 # STORAGE-814's T72). The image pipeline in build/cloud/README.md runs on a Linux builder with mkosi. It
-# builds the indexer and enclave images twice each from the sidecar commit this release tagged, then imports
-# them privately into GCP and AWS. It measures AWS's enclave shapes and writes ur-cloud-images.json into
-# UR_CLOUD_IMAGES, beside ur-cloud-aws-<version>.json: sidecar's cloud_aws_stack.json at that commit, the
-# template the apps embed, with its image mapping filled with the release's AMIs. This step checks that
-# manifest against this release's version and sidecar commit, and that template against the manifest and
-# against cloud_aws_stack.json at that commit filled again. It then adds both to the sums with -also, so
-# the release's signatures cover the images' digests, cloud ids, measurements and the template's hash. Nothing
-# here is public: ur-cloud-publish.zsh shares the images and uploads the template, from the signed release. Without
-# UR_CLOUD_IMAGES the release carries no cloud image, and the apps' cloud wizard refuses it.
+# builds the indexer and enclave images twice each from the sidecar commit this release tagged, imports
+# them privately into GCP and AWS, measures the enclave image for each machine offered, and writes four files
+# into UR_CLOUD_IMAGES. cloud/release-check.zsh holds them to this release's version and sidecar commit and
+# prints their names. They go into the sums with -also, so the release's signatures cover the images' digests,
+# cloud ids, measurements and the templates. Nothing here is public: ur-cloud-publish.zsh shares the images and
+# uploads the templates, from the signed release. A release without them doesn't exist: ur_release_preflight has
+# refused it.
 ur_cloud_sums=()
-if [[ -n "${UR_CLOUD_IMAGES:-}" ]]; then
-    ur_cloud_manifest="$UR_CLOUD_IMAGES/ur-cloud-images.json"
-    ur_cloud_template="$UR_CLOUD_IMAGES/ur-cloud-aws-$EXTERNAL_WARP_VERSION.json"
-    # sidecar's root module is in its version directory since its release above
-    ur_cloud_source="$BUILD_HOME/sidecar/v${GO_MOD_VERSION}/cloud_aws_stack.json"
-    ur_cloud_commit=$(git -C "$BUILD_HOME/sidecar" rev-parse --verify 'HEAD^{commit}')
-    error_trap 'ur cloud images: the sidecar release commit'
-    [[ -s "$ur_cloud_manifest" && -s "$ur_cloud_template" && -s "$ur_cloud_source" ]] || {
-        builder_message "error: UR_CLOUD_IMAGES has no ur-cloud-images.json or ur-cloud-aws-$EXTERNAL_WARP_VERSION.json, or sidecar $ur_cloud_commit has no cloud_aws_stack.json; run the image pipeline from that commit (build/cloud/README.md), then resume"
-        exit 1
-    }
-    (cd "$BUILD_HOME/cloud/manifest" &&
-        GOWORK=off GOFLAGS= go run . check -version "$EXTERNAL_WARP_VERSION" -sidecar-commit "$ur_cloud_commit" \
-            -template "$ur_cloud_template" -template-source "$ur_cloud_source" "$ur_cloud_manifest")
-    error_trap 'ur cloud images: the manifest or template does not match this release'
-    ur_cloud_sums=(-also "ur-cloud-images.json=$ur_cloud_manifest" -also "ur-cloud-aws-$EXTERNAL_WARP_VERSION.json=$ur_cloud_template")
-else
-    builder_message "warning: UR_CLOUD_IMAGES is unset, so \`${EXTERNAL_WARP_VERSION}\` carries no cloud images and the apps' cloud wizard cannot create from it"
-fi
+ur_cloud_commit=$(git -C "$BUILD_HOME/sidecar" rev-parse --verify 'HEAD^{commit}')
+error_trap 'ur cloud images: the sidecar release commit'
+# sidecar's root module is in its version directory since its release above
+ur_cloud_names=$(zsh "$BUILD_HOME/cloud/release-check.zsh" images "$EXTERNAL_WARP_VERSION" "$ur_cloud_commit" "$BUILD_HOME/sidecar/v${GO_MOD_VERSION}" "${UR_CLOUD_IMAGES:-}")
+error_trap 'ur cloud images: UR_CLOUD_IMAGES does not hold this release (build/cloud/README.md); fill it, then resume'
+for ur_artifact in "${(@f)ur_cloud_names}"; do
+    ur_cloud_sums+=(-also "$ur_artifact=$UR_CLOUD_IMAGES/$ur_artifact")
+done
 # SHA256SUMS over ur's artifacts and ur-release.json (REPO-M3-01), made once
 # every artifact is final, since notarization, stapling and Authenticode all
 # change the bytes, and uploaded after each artifact's VirusTotal scan. Nothing
@@ -4921,10 +4917,9 @@ github_release_upload "infer_manifest.json" "$ur_model_list"
 (cd "$BUILD_HOME/all" &&
     GOWORK=off GOFLAGS= go run ./ursums -dir "$UR_OUT" -version "$EXTERNAL_WARP_VERSION" -commit "$ur_commit" -table ur/artifacts.txt -o "$UR_SUMS_OUT" "${ur_browser_sums[@]}" "${ur_uninstall_sums[@]}" -also "infer_manifest.json=$ur_model_list" "${ur_cloud_sums[@]}")
 error_trap 'ur sums'
-if (( ${#ur_cloud_sums} )); then
-    github_release_upload "ur-cloud-images.json" "$ur_cloud_manifest"
-    github_release_upload "ur-cloud-aws-$EXTERNAL_WARP_VERSION.json" "$ur_cloud_template"
-fi
+for ur_artifact in "${(@f)ur_cloud_names}"; do
+    github_release_upload "$ur_artifact" "$UR_CLOUD_IMAGES/$ur_artifact"
+done
 github_release_upload "ur-release.json" "$UR_SUMS_OUT/ur-release.json"
 github_release_upload "SHA256SUMS" "$UR_SUMS_OUT/SHA256SUMS"
 builder_message "ur \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"

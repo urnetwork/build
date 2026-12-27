@@ -533,6 +533,17 @@ done
 for name in ` + strings.Join(browserTestFiles, " ") + `; do
     printf 'browser fixture\n' > "$UR_BROWSER_OUT/v1/$name"
 done
+# The four files for the own cloud, with stand-ins for the sidecar commit and their check.
+UR_CLOUD_IMAGES="$BUILD_OUT/cloud"
+mkdir -p "$UR_CLOUD_IMAGES" "$BUILD_HOME/sidecar" "$BUILD_HOME/cloud"
+for name in ` + strings.Join(cloudReleaseNames("0.0.0-123"), " ") + `; do
+    printf 'cloud fixture\n' > "$UR_CLOUD_IMAGES/$name"
+done
+printf '%s\n' '[[ "$*" == "images 0.0.0-123 synthetic-commit $BUILD_HOME/sidecar "* ]] || exit 1' 'print -rl -- ${(o)$(ls "$5")}' > "$BUILD_HOME/cloud/release-check.zsh"
+git() {
+    [[ "$1 $2 $3" == "-C $BUILD_HOME/sidecar rev-parse" ]] || { printf 'unexpected-git\n' >> "$event_log"; return 44; }
+    print synthetic-commit
+}
 # ursums, after every artifact's upload
 go() {
     [[ "$1 $2" == "run ./ursums" && "$PWD" == "$BUILD_HOME/all" ]] || { printf 'unexpected-go\n' >> "$event_log"; return 41; }
@@ -546,6 +557,7 @@ go() {
             -also)
                 name="${2%%=*}"
                 case "$name" in
+                    ur-cloud-*|enclave-measurements.json) [[ "$2" == "$name=$UR_CLOUD_IMAGES/$name" ]] || return 42 ;;
                     uninstall.sh|uninstall.ps1) [[ "$2" == "$name=$WARP_HOME/mmm/ur.io/astro/public/app/$name" ]] || return 42 ;;
                     infer_manifest.json) [[ "$2" == "$name=$BUILD_HOME/sidecar/v2026/$name" ]] || return 42 ;;
                     *) [[ "$2" == "$name=$UR_BROWSER_OUT/v1/$name" ]] || return 42 ;;
@@ -614,7 +626,13 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 			t.Errorf("expected %s in the checksum inputs: %+v", name, result)
 		}
 	}
-	if got, want := stepCount(result.events, "scan"), len(artifacts)+2; got != want {
+	cloudNames := cloudReleaseNames("0.0.0-123")
+	for _, name := range cloudNames {
+		if stepCount(after, "also:"+name) != 1 || stepCount(after, "asset:"+name) != 1 {
+			t.Errorf("expected %s in the checksum inputs and uploaded once: %+v", name, result)
+		}
+	}
+	if got, want := stepCount(result.events, "scan"), len(artifacts)+len(cloudNames)+2; got != want {
 		t.Errorf("expected one scan per upload, got %d, want %d", got, want)
 	}
 	release := strings.Index(after, "asset:ur-release.json\n")
@@ -659,7 +677,7 @@ func TestRunRejectsStaleUrArtifacts(t *testing.T) {
 // The preflight fails on a missing script or a cli without its build, before any work.
 func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 	preflight := componentFunctions(t, "ur_artifact_names", "ur_release_preflight")
-	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile"} {
+	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile", "the cloud images' folder", "the cloud's values", ""} {
 		home := t.TempDir()
 		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh"} {
 			if script != missing {
@@ -670,11 +688,25 @@ func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 		if missing != "cli Makefile" {
 			copyTestContent(t, filepath.Join(home, "sidecar", "cli", "Makefile"), "build:\n\ttrue\n")
 		}
+		check, images := "[[ \"$1\" == source ]]\n", t.TempDir()
+		switch missing {
+		case "the cloud's values":
+			check = "exit 1\n"
+		case "the cloud images' folder":
+			images = ""
+		}
+		copyTestContent(t, filepath.Join(home, "cloud", "release-check.zsh"), check)
 		command := exec.Command("zsh", "-c", `builder_message() { print -r -- "$1" }
 eval "$1"
 ur_release_preflight`, "preflight", preflight)
-		command.Env = environmentWith("BUILD_HOME=" + home)
+		command.Env = environmentWith("BUILD_HOME="+home, "UR_CLOUD_IMAGES="+images)
 		output, err := command.CombinedOutput()
+		if missing == "" {
+			if err != nil {
+				t.Errorf("the preflight refused a whole checkout: %v\n%s", err, output)
+			}
+			continue
+		}
 		if err == nil {
 			t.Errorf("the preflight passed without %s:\n%s", missing, output)
 		}
