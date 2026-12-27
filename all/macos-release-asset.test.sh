@@ -16,8 +16,12 @@ fail() {
 }
 
 # the store export is still produced and uploaded to App Store Connect
-grep -Eq 'xcrun altool .*--upload-app --file build/URnetwork\.pkg -t macos' "$run_sh" ||
+# (release_apple_upload keeps a same-version resume from uploading it twice)
+grep -Eq '^release_apple_upload macos "\$BUILD_HOME/apple/app/build/URnetwork\.pkg"$' "$run_sh" ||
   fail "macOS pkg is no longer uploaded to App Store Connect"
+sed -n '/^release_apple_upload() {/,/^}/p' "$here/release-checkpoints.zsh" |
+  grep -Eq '^    xcrun altool .*--upload-app --file "\$file" -t "\$platform" ' ||
+  fail "release_apple_upload does not upload to App Store Connect"
 
 # no GitHub release upload of anything the apple app build exported as a pkg
 if grep -En '^[[:space:]]*github_release_upload[[:space:]].*apple/app/build/[^"]*\.pkg' "$run_sh"; then

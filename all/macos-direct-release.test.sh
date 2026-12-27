@@ -24,7 +24,7 @@ fail() {
 zsh -n "$run_sh" || fail "run.sh does not parse"
 
 # one region, after the App Store macOS block, before the desktop apps
-store_line=$(grep -En 'xcrun altool .*--upload-app --file build/URnetwork\.pkg -t macos' "$run_sh" | cut -d: -f1 | head -n 1)
+store_line=$(grep -En '^release_apple_upload macos "\$BUILD_HOME/apple/app/build/URnetwork\.pkg"$' "$run_sh" | cut -d: -f1 | head -n 1 || true)
 region_line=$(grep -En '^# macOS direct download:' "$run_sh" | cut -d: -f1)
 desktop_line=$(grep -En '^# Desktop apps:' "$run_sh" | cut -d: -f1)
 [ -n "$store_line" ] || fail "the App Store macOS pkg upload is gone"
@@ -77,8 +77,15 @@ echo "$region" | grep -E '^github_release_upload ' | cut -d'"' -f2 | tr '\n' '|'
 echo "$region" | grep -E '^github_release_upload ' | grep -q '\.pkg' && fail "the region publishes a pkg"
 assess_app_line=$(echo "$region" | grep -n 'spctl --assess --type execute -vv build/direct/URnetwork\.app' | cut -d: -f1)
 first_upload_line=$(echo "$region" | grep -n '^github_release_upload ' | head -n 1 | cut -d: -f1)
-[ "$(echo "$assess_app_line" | wc -l | tr -d ' ')" = 1 ] && [ "$assess_app_line" -lt "$first_upload_line" ] ||
+# twice: the app just built, and in the other branch the one a resumed release
+# kept, which is assessed again; the kept DMG likewise
+[ "$(echo "$assess_app_line" | wc -l | tr -d ' ')" = 2 ] && [ "$(echo "$assess_app_line" | tail -n 1)" -lt "$first_upload_line" ] ||
   fail "the app must pass its Gatekeeper assessment before either asset is published"
+kept() {
+  echo "$region" | sed -n "/^if release_build $1 /,/^fi\$/p" | sed -n '/^else$/,$p' | grep -Eq "$2" || fail "a resumed release does not assess the $3 it kept"
+}
+kept macos-direct-app 'spctl --assess --type execute -vv build/direct/URnetwork\.app' app
+kept macos-direct-dmg 'spctl --assess --type open --context context:primary-signature -vv "build/\$MACOS_DIRECT_DMG"' DMG
 zip_line=$(echo "$region" | grep -n 'ditto -c -k --keepParent build/direct/URnetwork\.app "build/\$MACOS_DIRECT_ZIP"' | cut -d: -f1)
 staple_line=$(echo "$region" | grep -n 'macos_notarize_and_staple build/direct/URnetwork\.app' | cut -d: -f1)
 dmg_line=$(echo "$region" | grep -n 'hdiutil create' | cut -d: -f1)
@@ -169,9 +176,11 @@ PLIST
 write_profile "$work/src/download.provisionprofile" "URnetwork Download" 11111111-1111-1111-1111-111111111111 2099-01-01T00:00:00Z "$cert_b64"
 write_profile "$work/src/extension.provisionprofile" "URnetwork Extension Download" 22222222-2222-2222-2222-222222222222 2099-01-01T00:00:00Z "$cert_b64"
 write_profile "$work/src/splittunnel.provisionprofile" "URnetwork Split Tunnel Download" 44444444-4444-4444-4444-444444444444 2099-01-01T00:00:00Z "$cert_b64"
+write_profile "$work/src/ur.provisionprofile" "ur Download" 55555555-5555-5555-5555-555555555555 2099-01-01T00:00:00Z "$cert_b64"
 zsh "$work/harness.zsh" macos_install_provisioning_profiles >/dev/null || fail "valid profiles did not install"
 [ -s "$work/inst/11111111-1111-1111-1111-111111111111.provisionprofile" ] && [ -s "$work/inst/22222222-2222-2222-2222-222222222222.provisionprofile" ] &&
-  [ -s "$work/inst/44444444-4444-4444-4444-444444444444.provisionprofile" ] ||
+  [ -s "$work/inst/44444444-4444-4444-4444-444444444444.provisionprofile" ] &&
+  [ -s "$work/inst/55555555-5555-5555-5555-555555555555.provisionprofile" ] ||
   fail "profiles were not installed as <UUID>.provisionprofile"
 zsh "$work/harness.zsh" macos_require_direct_profiles "$cert_sha1" >/dev/null || fail "installed profiles did not pass the gate"
 if zsh "$work/harness.zsh" macos_require_direct_profiles FFFF >/dev/null; then fail "a profile for another certificate passed the gate"; fi
@@ -181,6 +190,12 @@ missing_split_tunnel=$(zsh "$work/harness.zsh" macos_require_direct_profiles "$c
 echo "$missing_split_tunnel" | grep -q 'message: error: provisioning profile "URnetwork Split Tunnel Download" is not installed' ||
   fail "the missing split tunnel profile message does not name the profile: $missing_split_tunnel"
 mv "$work/splittunnel.provisionprofile.saved" "$work/inst/44444444-4444-4444-4444-444444444444.provisionprofile"
+# nor for ur's own bundle, ur.app
+mv "$work/inst/55555555-5555-5555-5555-555555555555.provisionprofile" "$work/ur.provisionprofile.saved"
+missing_ur=$(zsh "$work/harness.zsh" macos_require_direct_profiles "$cert_sha1" 2>&1) && fail "a missing ur profile passed the gate"
+echo "$missing_ur" | grep -q 'message: error: provisioning profile "ur Download" is not installed' ||
+  fail "the missing ur profile message does not name the profile: $missing_ur"
+mv "$work/ur.provisionprofile.saved" "$work/inst/55555555-5555-5555-5555-555555555555.provisionprofile"
 write_profile "$work/src/extension.provisionprofile" "URnetwork Extension Download" 22222222-2222-2222-2222-222222222222 2020-01-01T00:00:00Z "$cert_b64"
 expired=$(zsh "$work/harness.zsh" macos_install_provisioning_profiles 2>&1) && fail "an expired profile installed"
 echo "$expired" | grep -q "message: error: provisioning profile $work/src/extension.provisionprofile (\"URnetwork Extension Download\") expired on 2020-01-01T00:00:00Z" ||
