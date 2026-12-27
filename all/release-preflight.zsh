@@ -4,7 +4,8 @@ release_early_preflight() {
     [[ -z "${WARP_SKIP_DEPLOY:-}" ]] || return 0
     local server_dir="$1" phase="$2" binary_dir
     binary_dir=$(mktemp -d "$WARP_HOME/.release-checkpoints/.preflight.XXXXXXXX") || return $?
-    (cd "$server_dir" && timeout --kill-after=10 300 go build -o "$binary_dir/bringyourctl" .) || return $?
+    # the limit is for a hang: with an empty Go cache this compiles everything
+    (cd "$server_dir" && timeout --kill-after=10 1800 go build -o "$binary_dir/bringyourctl" .) || return $?
     release_preflight "$server_dir" "$binary_dir/bringyourctl" "$phase"
     local result=$?
     rm -f "$binary_dir/bringyourctl"
