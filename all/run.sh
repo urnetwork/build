@@ -2008,7 +2008,7 @@ fi
         exit 1
     fi &&
     git add -- \
-        ur.io/api/bringyour.yml \
+        ur.io/api/{bringyour,sidecar}.yml \
         ur.io/react/src/data/blog-media-accessibility.js \
         ur.io/react/src/data/content-dates.js \
         ur.io/react/src/data/page-dates.js \
@@ -2017,7 +2017,7 @@ fi
         ur.io/react/src/data/docs-assets.js \
         ur.io/react/src/data/docs-seo.js \
         ur.io/react/src/data/docs-i18n \
-        ur.io/react/src/data/openapi.js \
+        ur.io/react/src/data/{openapi,openapi-sidecar}.js \
         ur.io/react/src/data/examples.js \
         ur.io/react/src/data/networkStats.js \
         ur.io/react/src/data/legal.js \
@@ -2030,6 +2030,9 @@ fi
         ur.io/{react,astro}/public/{llms.txt,llms-full.txt,openapi.yml} \
         ur.io/{react,astro}/public/{blog,ar/blog,de/blog,es/blog,ru/blog,zh/blog}/rss.xml \
         ur.io/{react,astro}/public/images/home-hero-{768,1024,1440,2048}.webp &&
+    # published while /docs/api's Sidecar section is open (react/src/config/sidecarApi.js)
+    { [[ -z "$(git ls-files --cached --others -- ur.io/{react,astro}/public/sidecar-openapi.yml)" ]] ||
+        git add -- ur.io/{react,astro}/public/sidecar-openapi.yml; } &&
     if ! git diff --cached --quiet; then
         git checkout --quiet --detach "$MMM_CANDIDATE_HEAD" || exit $?
         git commit -m "${EXTERNAL_WARP_VERSION} ur.io content and page dates update" || exit $?
