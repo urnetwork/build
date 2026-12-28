@@ -415,7 +415,10 @@ warp_rollout_sample() {
 #     waiting clients under CONNECT_WAVE_PGBOUNCER_WAITING on average, and
 #     the oldest pending debit under CONNECT_WAVE_DEBIT_OLDEST_SECONDS;
 #   - the block's drain would keep the database primary's CPU busy under
-#     CONNECT_WAVE_DB_CPU_PEAK (below).
+#     CONNECT_WAVE_DB_CPU_PEAK (below);
+#   - connect on this release needs less than CONNECT_WAVE_CLIENT_CPU_GROWTH
+#     times the processor time per client that it needed before (Connect's
+#     processor time, below).
 #
 # The database primary's CPU (2026-12-21). A block's drain moves its clients
 # to the other blocks, and each reconnect's admission and contracts write to
@@ -442,6 +445,21 @@ warp_rollout_sample() {
 # minutes instead, which for beta's six adds under 0.01.) The primary is the
 # host whose Postgres exporter reads pg_replication_is_replica 0, so no host
 # is named here.
+#
+# Connect's processor time (2026-12-28). A release whose connect needs much
+# more processor time for the same clients still reads healthy above while few
+# blocks run it, and fills the hosts once all do. So each reading compares the
+# processor time per connected client, over the last 5 minutes, of the
+# promoted blocks' processes on this release with that of the other blocks.
+# Blocks differ on one build too, by the clients they happen to hold, but the
+# ratio between them holds for hours. So what is expected of the promoted
+# blocks is the other blocks' present figure times the ratio between the two
+# in the hour before the release first ran. (Per transferred byte the ratio
+# holds far less well.) Mimir is asked when that hour was, so
+# finish-connect-rollout.zsh compares with the same one. A block with less than
+# CONNECT_WAVE_CLIENT_CPU_SHARE_PERCENT of connect's clients is left out: what
+# a process needs with no clients weighs too much in it. Until a promoted block
+# holds that share there is nothing to compare, and the check passes.
 #
 # Then come the validator-idle gate and the epoch freeze, as for every
 # promotion. The reads come from Mimir through Grafana with the validator
@@ -483,6 +501,8 @@ CONNECT_WAVE_DEBIT_OLDEST_SECONDS=300
 CONNECT_WAVE_DB_CPU_PEAK=0.91
 CONNECT_WAVE_DB_CPU_PER_RECONNECT=0.00027
 CONNECT_WAVE_DRAIN_SECONDS=270
+CONNECT_WAVE_CLIENT_CPU_GROWTH=1.25
+CONNECT_WAVE_CLIENT_CPU_SHARE_PERCENT=5
 # UTC: when connect's waves may begin, each window's first and last minute,
 # and the hours no wave starts in, the last minute excepted
 typeset -ga CONNECT_WAVE_WINDOWS=(07:00 08:15 20:00 21:30)
@@ -500,6 +520,10 @@ typeset -gA connect_wave_versions
 # when the connect rollout and its latest wave started
 CONNECT_WAVE_STARTED=0
 CONNECT_WAVE_LAST=0
+# the last answer's values (connect_wave_read), and each block's processor
+# time and clients in the hour before this release first ran
+typeset -gA connect_wave_values
+typeset -gA connect_wave_before
 # set by connect_wave_gate to why the remaining blocks hold, and to yes when
 # only the night holds them, so they wait for the next window
 connect_wave_night=""
@@ -574,7 +598,124 @@ connect_wave_query() {
     connect_wave_reconnects "$2"
     local reconnects="$REPLY"
     local env="env=\"${BUILD_ENV}\""
-    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(1 - avg(rate(node_cpu_seconds_total{${env},job=\"node\",mode=\"idle\"}[5m]) and on (host) (pg_replication_is_replica{${env},job=\"postgres\"} == 0)), \"check\", \"db_cpu\", \"\", \"\") or label_replace(${reconnects}, \"check\", \"reconnects\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\")"
+    local cpu="rate(process_cpu_seconds_total{${env},job=\"connect\"}[5m])"
+    local clients="avg_over_time(urnetwork_connect_connected_clients{${env},job=\"connect\"}[5m])"
+    local release="on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",version=\"${WARP_VERSION}\"}"
+    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(1 - avg(rate(node_cpu_seconds_total{${env},job=\"node\",mode=\"idle\"}[5m]) and on (host) (pg_replication_is_replica{${env},job=\"postgres\"} == 0)), \"check\", \"db_cpu\", \"\", \"\") or label_replace(${reconnects}, \"check\", \"reconnects\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\") or label_replace(sum by (block) (${cpu} and ${release}), \"check\", \"release_cpu\", \"\", \"\") or label_replace(sum by (block) (${clients} and ${release}), \"check\", \"release_clients\", \"\", \"\") or label_replace(sum by (block) (${cpu} unless ${release}), \"check\", \"other_cpu\", \"\", \"\") or label_replace(sum by (block) (${clients} unless ${release}), \"check\", \"other_clients\", \"\", \"\")"
+}
+
+# Whether $1 is a number as Prometheus prints one; NaN and infinities are not.
+connect_wave_number() {
+    [[ "$1" =~ '^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' ]]
+}
+
+# Ask Mimir $1 and set connect_wave_values to the answer: each series' value
+# under its check, or under check:block for a series of one block. Returns
+# nonzero, with connect_wave_reason set, when there is no answer.
+connect_wave_read() {
+    local answer lines line
+    local -a fields
+    local -i code
+    connect_wave_values=()
+    answer=$(validator_idle_prometheus "$1")
+    code=$?
+    if (( code == 64 )); then
+        connect_wave_reason="Main's health is unreadable: the Grafana admin credential is unreadable"
+        return 1
+    elif (( code != 0 )); then
+        connect_wave_reason="Main's health is unreadable (Grafana curl exit $code)"
+        return 1
+    fi
+    lines=$(print -r -- "$answer" | jq -r 'if .status == "success" then .data.result[] | [(.metric.check // "") + (if .metric.block then ":" + .metric.block else "" end), (.value[1] // "")] | @tsv else error("query failed") end' 2>/dev/null)
+    if (( $? != 0 )); then
+        connect_wave_reason="Main's health is unreadable (not a Prometheus answer)"
+        return 1
+    fi
+    for line in "${(@f)lines}"; do
+        [[ -n "$line" ]] || continue
+        fields=("${(@ps:\t:)line}")
+        [[ -n "${fields[1]:-}" ]] || continue
+        connect_wave_values[${fields[1]}]="${fields[2]:-}"
+    done
+}
+
+# Read each block's processor time and clients in the hour before this release
+# first ran a connect process, into connect_wave_before. The hour ends 10
+# minutes before the first sample found at 5-minute steps, so no process of
+# the release is in it. Read once: it does not change. Returns nonzero, with
+# connect_wave_reason set, when it cannot be used.
+connect_wave_before_read() {
+    (( ${#connect_wave_before} )) && return 0
+    local env="env=\"${BUILD_ENV}\""
+    local seen
+    local -i at
+    connect_wave_read "label_replace(min(min_over_time(timestamp(urnetwork_build_info{${env},service=\"connect\",version=\"${WARP_VERSION}\"})[7d:5m])), \"check\", \"release_seen\", \"\", \"\")" || return 1
+    seen="${connect_wave_values[release_seen]:-}"
+    if ! connect_wave_number "$seen"; then
+        connect_wave_reason="Main's health is unreadable (no usable release_seen)"
+        return 1
+    fi
+    at=$(( seen - 600 ))
+    connect_wave_read "label_replace(sum by (block) (rate(process_cpu_seconds_total{${env},job=\"connect\"}[1h] @ ${at})), \"check\", \"cpu\", \"\", \"\") or label_replace(sum by (block) (avg_over_time(urnetwork_connect_connected_clients{${env},job=\"connect\"}[1h] @ ${at})), \"check\", \"clients\", \"\", \"\")" || return 1
+    if (( ${#connect_wave_values} == 0 )); then
+        connect_wave_reason="Main's health is unreadable (no connect processor time from before this release)"
+        return 1
+    fi
+    connect_wave_before=("${(@kv)connect_wave_values}")
+}
+
+# Compare the processor time per client of the promoted blocks with that of
+# the others (Connect's processor time, above), from the reading in
+# connect_wave_values. On success reply=(present expected), in seconds a
+# second for each client, or () when there is nothing to compare yet. Returns
+# nonzero, with connect_wave_reason set, when a figure cannot be used.
+connect_wave_client_cpu() {
+    local block side kind name least expected
+    local -a compared
+    local -A now sides sums
+    now=("${(@kv)connect_wave_values}")
+    least=$(( now[connect_clients] * CONNECT_WAVE_CLIENT_CPU_SHARE_PERCENT / 100.0 ))
+    reply=()
+    for block in "${connect_wave_blocks[@]}"; do
+        side=other
+        [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] && side=release
+        name="${side}_clients:${block}"
+        if ! connect_wave_number "${now[$name]:-}"; then
+            # a promoted block reports by now; another one may hold no clients
+            [[ "$side" = other ]] && continue
+            connect_wave_reason="Main's health is unreadable (no usable ${name})"
+            return 1
+        fi
+        (( now[$name] >= least )) || continue
+        name="${side}_cpu:${block}"
+        if ! connect_wave_number "${now[$name]:-}"; then
+            connect_wave_reason="Main's health is unreadable (no usable ${name})"
+            return 1
+        fi
+        compared+=("${side}:${block}")
+        sides[$side]=yes
+    done
+    (( ${#sides} == 2 )) || return 0
+    connect_wave_before_read || return 1
+    for name in "${compared[@]}"; do
+        side="${name%%:*}"
+        block="${name#*:}"
+        # a block that had no clients then, a new one, has no ratio to keep
+        connect_wave_number "${connect_wave_before[cpu:${block}]:-}" &&
+            connect_wave_number "${connect_wave_before[clients:${block}]:-}" &&
+            (( connect_wave_before[clients:${block}] > 0 && connect_wave_before[cpu:${block}] > 0 )) || continue
+        for kind in cpu clients; do
+            sums[${side}_${kind}]=$(( ${sums[${side}_${kind}]:-0.0} + now[${side}_${kind}:${block}] ))
+            sums[${side}_${kind}_before]=$(( ${sums[${side}_${kind}_before]:-0.0} + connect_wave_before[${kind}:${block}] ))
+        done
+    done
+    [[ -n "${sums[release_clients]:-}" && -n "${sums[other_clients]:-}" ]] || return 0
+    expected=$(( (sums[other_cpu] / sums[other_clients]) * (sums[release_cpu_before] / sums[release_clients_before]) / (sums[other_cpu_before] / sums[other_clients_before]) ))
+    if (( expected <= 0 )); then
+        connect_wave_reason="Main's health is unreadable (no processor time of the blocks on other builds)"
+        return 1
+    fi
+    reply=($(( sums[release_cpu] / sums[release_clients] )) "$expected")
 }
 
 # One reading before block $2's wave at unix time $1. Sets connect_wave_state
@@ -584,11 +725,10 @@ connect_wave_check() {
     local -i now="$1"
     local block="$2"
     local -i since=$(( now - CONNECT_WAVE_LAST ))
-    local answer lines line name value
-    local -a fields waits
+    local name
+    local -a waits reply
     local -A values
-    local -i code
-    local api pgbouncer debit dbcpu reconnects dbcpu_peak clients old reading
+    local api pgbouncer debit dbcpu reconnects dbcpu_peak clients old growth=0 reading
     connect_wave_state=wait
     connect_wave_signal=window
     if (( since < CONNECT_WAVE_MIN_SECONDS )); then
@@ -597,29 +737,10 @@ connect_wave_check() {
     fi
     connect_wave_signal=health
     connect_wave_promoted
-    answer=$(validator_idle_prometheus "$(connect_wave_query "$REPLY" "$block")")
-    code=$?
-    if (( code == 64 )); then
-        connect_wave_reason="Main's health is unreadable: the Grafana admin credential is unreadable"
-        return 0
-    elif (( code != 0 )); then
-        connect_wave_reason="Main's health is unreadable (Grafana curl exit $code)"
-        return 0
-    fi
-    lines=$(print -r -- "$answer" | jq -r 'if .status == "success" then .data.result[] | [(.metric.check // ""), (.value[1] // "")] | @tsv else error("query failed") end' 2>/dev/null)
-    if (( $? != 0 )); then
-        connect_wave_reason="Main's health is unreadable (not a Prometheus answer)"
-        return 0
-    fi
-    for line in "${(@f)lines}"; do
-        [[ -n "$line" ]] || continue
-        fields=("${(@ps:\t:)line}")
-        [[ -n "${fields[1]:-}" ]] || continue
-        values[${fields[1]}]="${fields[2]:-}"
-    done
+    connect_wave_read "$(connect_wave_query "$REPLY" "$block")" || return 0
+    values=("${(@kv)connect_wave_values}")
     for name in api_slow_percent pgbouncer_waiting debit_oldest_seconds db_cpu reconnects connect_clients old_clients; do
-        value="${values[$name]:-}"
-        if [[ ! "$value" =~ '^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' ]]; then
+        if ! connect_wave_number "${values[$name]:-}"; then
             connect_wave_reason="Main's health is unreadable (no usable ${name})"
             return 0
         fi
@@ -636,12 +757,19 @@ connect_wave_check() {
         connect_wave_reason="Main's health is unreadable (no connect clients reported)"
         return 0
     fi
+    connect_wave_client_cpu || return 0
     reading="api over 5 s $(printf '%.2f' "$api")%, PgBouncer waiting $(printf '%.0f' "$pgbouncer"), oldest debit $(printf '%.0f' "$debit") s, database primary CPU $(printf '%.2f' "$dbcpu") and $(printf '%.2f' "$dbcpu_peak") with this block's $(printf '%.0f' "$reconnects") reconnects a second, $(printf '%.0f' "$old") of $(printf '%.0f' "$clients") connect clients ($(printf '%.1f' $(( old * 100.0 / clients )))%) still on older processes of the promoted blocks"
+    if (( ${#reply} )); then
+        growth=$(( reply[1] / reply[2] ))
+        reading+=", connect's processor time per client $(printf '%.3f' $(( reply[1] * 1000 ))) ms a second on this release, $(printf '%.3f' $(( reply[2] * 1000 ))) expected from the other blocks ($(printf '%.2f' "$growth") times)"
+    fi
     (( old * 100.0 <= CONNECT_WAVE_DRAINED_PERCENT * clients )) || waits+=("the previous wave has not drained")
     (( api < CONNECT_WAVE_API_SLOW_PERCENT )) || waits+=("api requests over 5 s at or above ${CONNECT_WAVE_API_SLOW_PERCENT}%")
     (( pgbouncer < CONNECT_WAVE_PGBOUNCER_WAITING )) || waits+=("PgBouncer waiting at or above ${CONNECT_WAVE_PGBOUNCER_WAITING}")
     (( debit < CONNECT_WAVE_DEBIT_OLDEST_SECONDS )) || waits+=("oldest debit at or above ${CONNECT_WAVE_DEBIT_OLDEST_SECONDS} s")
     (( dbcpu_peak < CONNECT_WAVE_DB_CPU_PEAK )) || waits+=("database primary CPU at or above ${CONNECT_WAVE_DB_CPU_PEAK} once this block drains")
+    # while a wave drains, its clients' reconnects are in the figure
+    (( growth < CONNECT_WAVE_CLIENT_CPU_GROWTH || old * 100.0 > CONNECT_WAVE_DRAINED_PERCENT * clients )) || waits+=("connect's processor time per client at or above ${CONNECT_WAVE_CLIENT_CPU_GROWTH} times what the other blocks lead to expect")
     if (( ${#waits} )); then
         connect_wave_reason="${(j:; :)waits} (${reading})"
         return 0

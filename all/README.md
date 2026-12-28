@@ -269,6 +269,10 @@ That skips the window only. Each block still waits for the database, the
 validator and the epoch freeze, and no wave starts from 23:30Z to 04:50Z, when
 the day's data grant and the night's exports use the primary.
 
+A wave also waits while connect on the new release needs clearly more processor
+time per client than the blocks not yet on it lead to expect. The log names both
+figures. The first such comparison comes after the first full block.
+
 A wave that cannot start within an hour, or once the waves have run 3 hours,
 holds the remaining blocks on their old build with a warning. The next release
 promotes them. To finish them sooner, run the command the warning prints, on
