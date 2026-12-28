@@ -62,7 +62,10 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 		"build_sidecar_tuning_wasm:\n\ttest ! -e wasm/sidecar-tuning.wasm\n\tprintf 'candidate tuning wasm' > wasm/sidecar-tuning.wasm\n"+
 		"\tprintf unpacked > wasm/sidecar-tuning.unpacked.wasm\n"+
 		"build_sidecar_cloud_wasm:\n\ttest ! -e wasm/sidecar-cloud.wasm\n\tprintf 'candidate cloud wasm' > wasm/sidecar-cloud.wasm\n"+
-		"\tprintf unpacked > wasm/sidecar-cloud.unpacked.wasm\n")
+		"\tprintf unpacked > wasm/sidecar-cloud.unpacked.wasm\n"+
+		"build_sidecar_whole_wasm:\n\ttest ! -e wasm/sidecar-whole.wasm\n"+
+		"\tprintf 'candidate whole wasm\\nbuild\\t-tags=sidecar_page_whole\\n' > wasm/sidecar-whole.wasm\n"+
+		"\tprintf unpacked > wasm/sidecar-whole.unpacked.wasm\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
 	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
@@ -139,10 +142,12 @@ builder_message() { :; }
 	makeTarget("fetch-promoted-sidecar", true, "fetched ur "+urTestVersion)
 	makeTarget("stage-sidecar-image", true, "")
 	served := channelFiles(t, origin)
+	// ur.io's release has the program for a browser's moving storage too (allowed-origins.json's whole_program)
+	browserFiles := append(slices.Clone(browserTestFiles), "sidecar-whole.wasm")
 	// what is served beside the release's files is a compressed copy of one of them, for nginx (precompress.mjs)
 	for path, data := range served {
 		name := strings.TrimPrefix(path, "v1/")
-		if slices.Contains(browserTestFiles, name) {
+		if slices.Contains(browserFiles, name) {
 			continue
 		}
 		plain, isGzip := strings.CutSuffix(path, ".gz")
@@ -163,13 +168,14 @@ builder_message() { :; }
 			t.Fatalf("%s isn't %s: %v", path, plain, err)
 		}
 	}
-	for _, name := range browserTestFiles {
+	for _, name := range browserFiles {
 		staged, err := os.ReadFile(filepath.Join(candidate, "v1", name))
 		if err != nil || !bytes.Equal(staged, []byte(served["v1/"+name])) {
 			t.Fatalf("%s differs from the release's: %v", name, err)
 		}
 	}
-	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm", "v1/sidecar-proof.wasm", "v1/sidecar-tuning.wasm", "v1/sidecar-cloud.wasm"} {
+	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm", "v1/sidecar-proof.wasm", "v1/sidecar-tuning.wasm", "v1/sidecar-cloud.wasm",
+		"v1/sidecar-whole.wasm"} {
 		if !strings.Contains(served["v1/loader.js"], fmt.Sprintf("%x", sha256.Sum256([]byte(served[name])))) {
 			t.Fatalf("the served loader doesn't pin the candidate's %s", name)
 		}
@@ -194,7 +200,7 @@ builder_message() { :; }
 		}
 	}
 	kept := filepath.Join(releases, "ur-site", "release")
-	for _, name := range append([]string{"ur-release.json"}, browserTestFiles...) {
+	for _, name := range append([]string{"ur-release.json"}, browserFiles...) {
 		path := filepath.Join(kept, name)
 		good, err := os.ReadFile(path)
 		if err != nil {
