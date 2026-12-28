@@ -2542,17 +2542,21 @@ git_tag () {
     release_git_tag "$tag" "$commit"
 }
 
-# Create and push the F-Droid tag, v<version>-fdroid, on the degoogled commit
-# that v<version>-ungoogle records.
+# Create and push v<version>-fdroid-ready on the degoogled commit that
+# v<version>-ungoogle records: F-Droid can rebuild this version.
 #
-# F-Droid picks up tags from this repo and verifies its build against the
-# github-flavor APKs in the v<version>, v<version+2> and v<version+3> releases.
-# Those tags and the -ungoogle tag are all pushed BEFORE the builds, so a run
-# that fails part way leaves tags whose releases have no APK. This tag is the
-# stable marker: it is pushed only after every one of those APKs is published,
-# so fdroiddata can track `UpdateCheckMode: Tags .+-fdroid$` and skip the rest.
-git_tag_fdroid () {
-    local tag="v${EXTERNAL_WARP_VERSION}-fdroid"
+# F-Droid verifies its build against the github-flavor APKs in the v<version>,
+# v<version+2> and v<version+3> releases. Those tags and the -ungoogle tag are
+# all pushed BEFORE the builds, so a run that fails part way leaves tags whose
+# releases have no APK. This tag is pushed only after every one of those APKs is
+# published.
+#
+# It does not start F-Droid's build. fdroiddata has
+# `UpdateCheckMode: Tags .+-fdroid$`, so F-Droid builds every version with a tag
+# that ends in -fdroid, and its users get each of them. The release program
+# pushes that tag when a version is released, and only where this one is.
+git_tag_fdroid_ready () {
+    local tag="v${EXTERNAL_WARP_VERSION}-fdroid-ready"
     local source_tag="v${EXTERNAL_WARP_VERSION}-ungoogle"
     local commit
     commit=$(git rev-parse "${source_tag}^{commit}") || return $?
@@ -2571,8 +2575,8 @@ FDROID_BUILD_PATH=/home/vagrant/build/com.bringyour.network
 # gomobile writes its generated go.mod with absolute replace paths and
 # -trimpath leaves them alone, so the build tree's path is part of libgojni.so.
 # An APK built anywhere else differs from F-Droid's rebuild and can never
-# verify, so its version must not get the -fdroid tag that asks F-Droid to
-# build it. This catches, for example, a resumed run whose F-Droid APKs were
+# verify, so its version must not get the -fdroid-ready tag, without which it is
+# never released on F-Droid. This catches, for example, a resumed run whose F-Droid APKs were
 # built before all/build-fdroid.sh moved to F-Droid's path.
 fdroid_build_path_check () {
     local apk library module_info replacement extracted
@@ -4287,8 +4291,8 @@ builder_message "android \`${EXTERNAL_WARP_VERSION}\` available - https://github
 
 
 # Github / Ungoogle
-# note for F-Droid, the -ungoogle tag is aliased to -fdroid to trigger their build,
-# but only after the APKs are published (see git_tag_fdroid below)
+# note for F-Droid, the commit of the -ungoogle tag also gets the -fdroid-ready tag,
+# but only after the APKs are published (see git_tag_fdroid_ready below)
 #
 # REMEMBER WHERE THE RELEASE COMMIT IS, because everything below moves the
 # android submodule off it and onto a degoogled branch, and the build repo has
@@ -4379,7 +4383,7 @@ fi
 # `builder build ungoogle` commit is what leaves it there.
 #
 # The -ungoogle TAG still points at the degoogled tree, which is the point of
-# it: F-Droid builds from that tag. This restores only main, to the same commit
+# it: F-Droid builds that commit. This restores only main, to the same commit
 # v${EXTERNAL_WARP_VERSION} already records.
 #
 # THE WORKING TREE IS RESTORED TOO, not just the index. The next run opens with
@@ -4447,7 +4451,7 @@ fi
         "com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-armeabi-v7a-release.apk" \
         "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${BASE_EXTERNAL_WARP_VERSION}-github-armeabi-v7a-release.apk" &&
     github_create_release true &&
-    echo "[1/2]Monitor the F-Droid build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
+    echo "[1/2]Once this version is released on F-Droid, monitor its build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
 )
 error_trap 'android github armeabi-v7a reproducible pre-release'
 
@@ -4459,23 +4463,23 @@ error_trap 'android github armeabi-v7a reproducible pre-release'
         "com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-arm64-v8a-release.apk" \
         "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${BASE_EXTERNAL_WARP_VERSION}-github-arm64-v8a-release.apk" &&
     github_create_release true &&
-    echo "[2/2]Monitor the F-Droid build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
+    echo "[2/2]Once this version is released on F-Droid, monitor its build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
 )
 error_trap 'android github arm64-v8a reproducible pre-release'
 
 # Every APK F-Droid verifies against is now published (each upload and release
 # above exits the run on failure), so mark this version as ready for F-Droid,
 # if F-Droid can reproduce those APKs (see fdroid_build_path_check). A version
-# it cannot reproduce keeps its releases and gets no -fdroid tag.
+# it cannot reproduce keeps its releases and gets no -fdroid-ready tag.
 if fdroid_build_path_check \
     "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-armeabi-v7a-release.apk" \
     "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-arm64-v8a-release.apk"; then
 (cd $BUILD_HOME &&
-    git_tag_fdroid)
-error_trap 'push fdroid tag'
-builder_message "android fdroid tag \`v${EXTERNAL_WARP_VERSION}-fdroid\` pushed"
+    git_tag_fdroid_ready)
+error_trap 'push fdroid ready tag'
+builder_message "android: F-Droid can rebuild \`${EXTERNAL_WARP_VERSION}\` (tag \`v${EXTERNAL_WARP_VERSION}-fdroid-ready\` pushed); F-Droid builds it once the version is released"
 else
-builder_message "warning: no \`v${EXTERNAL_WARP_VERSION}-fdroid\` tag: F-Droid could not reproduce these APKs, which were not built at \`${FDROID_BUILD_PATH}\` (errors above). The releases stay published."
+builder_message "warning: no \`v${EXTERNAL_WARP_VERSION}-fdroid-ready\` tag, so this version can't be released on F-Droid: it could not reproduce these APKs, which were not built at \`${FDROID_BUILD_PATH}\` (errors above). The releases stay published."
 fi
 
 
@@ -4485,7 +4489,7 @@ fi
 # warpctl names the image after that directory and checks the binaries with
 # govulncheck before it publishes, as it does for the service images; they are
 # checked here first, so a refusal records no publication intent. The release
-# is GitHub's latest by now (published above, before the F-Droid tag), so
+# is GitHub's latest by now (published above, before the F-Droid ready tag), so
 # promote.sh then moves the tags operators follow (latest, beta-latest and
 # g1-latest to g4-latest) to it, in step with the providers that update
 # themselves. A refused or failed image leaves the tags on the last image and
