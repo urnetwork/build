@@ -339,6 +339,7 @@ func TestRunChecksGoLinksBeforePublishing(t *testing.T) {
 			check: "go_link_check \"$BUILD_HOME/sdk/build/android/URnetworkSdk.aar\" \\\n" +
 				"    \"$BUILD_HOME/sdk/build/apple/URnetworkSdk.xcframework\" \\\n" +
 				"    \"$BUILD_HOME/sdk/build/apple/URnetworkExtensionSdk.xcframework\" \\\n" +
+				"    \"$BUILD_HOME/sdk/build/apple/URnetworkFillSdk.xcframework\" \\\n" +
 				"    \"$BUILD_HOME/sdk/js/wasm\" \\\n" +
 				"    \"$BUILD_HOME/sdk/cgo/build/linux\"\nerror_trap 'sdk Go module link check'\n",
 			before: []string{"sdk_package_stage mobile", "github_release_upload \"URnetworkSdk-${EXTERNAL_WARP_VERSION}.aar\"", "github_release_upload \"URnetworkSdk-${EXTERNAL_WARP_VERSION}.xcframework.zip\"", "release_build extension", "release_build ios "},

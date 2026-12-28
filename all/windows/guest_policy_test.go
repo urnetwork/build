@@ -419,8 +419,8 @@ func TestSdkGoVersionAcceptsPatchedCompilerForSelectedModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version read failed: %v: %s", err, output)
 	}
-	if string(output) != "1.27.4\n" {
-		t.Fatalf("version = %q, want 1.27.4", output)
+	if string(output) != "1.27.5\n" {
+		t.Fatalf("version = %q, want 1.27.5", output)
 	}
 }
 
@@ -429,13 +429,14 @@ func TestGuestGoVersionGuardRejectsDrift(t *testing.T) {
 source "$1"
 WIN_HERE=/synthetic/windows
 win_ssh() { printf '%s\n' "$FAKE_GUEST_GO_VERSION"; }
-win_assert_guest_go_version 1.27.4
+win_assert_guest_go_version 1.27.5
 `
 	for _, test := range []struct {
 		version string
 		wantOK  bool
 	}{
-		{version: "go version go1.27.4 windows/arm64", wantOK: true},
+		{version: "go version go1.27.5 windows/arm64", wantOK: true},
+		{version: "go version go1.27.4 windows/arm64", wantOK: false},
 		{version: "go version go1.27.3 windows/arm64", wantOK: false},
 		{version: "go version go1.26.10 windows/arm64", wantOK: false},
 		{version: "go version go1.26.5 windows/arm64", wantOK: false},
