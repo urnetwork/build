@@ -15,6 +15,9 @@
 #   OUT_DIR     where to copy the resulting .msi files
 #   VERSION     release version, EXTERNAL_WARP_VERSION (passed to build.ps1)
 #   SDK_VERSION WARP_VERSION, baked into the SDK DLL (passed to build-sdk.ps1)
+#   UR_HELPER_DIR  what the MSIs have beside the app, at <dir>/windows/<arch>/:
+#               ur-engine.exe and go-apps/ (build-windows.sh makes
+#               them). Required: build.ps1 only warns without them
 #   WINDOWS_BUILD_ARCHITECTURES
 #               amd64, arm64, or amd64,arm64 (default)
 #   WINDOWS_BUILD_SKIP_CONTRACT_TESTS
@@ -56,7 +59,7 @@ mkdir -p "$OUT_DIR"
 
 trap win_shutdown_vm EXIT
 
-echo ">>> booting Windows ARM VM (headless, HVF) on ssh port $SSH_PORT — watch: open vnc://127.0.0.1:5901 (pw 'windows')"
+echo ">>> booting the Windows VM (headless) on ssh port $SSH_PORT — watch: open vnc://127.0.0.1:$WIN_VNC_PORT (pw 'windows')"
 win_boot_vm
 echo ">>> waiting for the VM ssh service"
 if ! win_wait_ssh; then
@@ -107,11 +110,28 @@ echo ">>> retrieving the SDK zip -> sdk/cgo/build/"
 mkdir -p "$BUILD_HOME/sdk/cgo/build"
 win_scp_from "$sdk_zip_vm" "$BUILD_HOME/sdk/cgo/build/URnetworkSdkWindows.zip"
 
+helper_arguments=""
+for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do
+  helpers="${UR_HELPER_DIR:?UR_HELPER_DIR is not set}/windows/$a"
+  [ -s "$helpers/ur-engine.exe" ] || { echo "ERROR: no $helpers/ur-engine.exe for the $a MSI" >&2; exit 1; }
+  win_scp_to "$helpers/ur-engine.exe" "$WIN_DIR/ur-engine-$a.exe"
+  case "$a" in
+    amd64) helper_arguments="$helper_arguments -UrEngine $WIN_DIR/ur-engine-$a.exe" ;;
+    arm64) helper_arguments="$helper_arguments -UrEngineArm64 $WIN_DIR/ur-engine-$a.exe" ;;
+  esac
+  # one folder for both MSIs: the files don't depend on the processor
+  case "$helper_arguments" in *" -GoApps "*) continue ;; esac
+  [ -s "$helpers/go-apps/go-tool.wasm" ] || { echo "ERROR: no $helpers/go-apps for the MSIs" >&2; exit 1; }
+  win_ssh "powershell -NoProfile -Command \"if (Test-Path '$WIN_DIR/go-apps') { Remove-Item -Recurse -Force '$WIN_DIR/go-apps' }\""
+  win_scp_folder_to "$helpers/go-apps" "$WIN_DIR/go-apps"
+  helper_arguments="$helper_arguments -GoApps $WIN_DIR/go-apps"
+done
+
 echo ">>> building the MSI (build.ps1, with split-tunnel driver)"
 # -IncludeDriver builds driver/SplitTunnel.vcxproj (SplitTunnel.sys) and harvests it
 # into the MSI. build.ps1 installs the WDK MSBuild toolset (from the WDK.vsix) on
 # demand and copies the .sys into $bin for WiX. See windows/app/build.ps1.
-win_ssh "powershell -ExecutionPolicy Bypass -File $WIN_DIR/windows/app/build.ps1 -Version $VERSION -SdkZip $sdk_zip_vm -IncludeDriver $WIN_BUILD_APP_POWERSHELL_ARGUMENTS"
+win_ssh "powershell -ExecutionPolicy Bypass -File $WIN_DIR/windows/app/build.ps1 -Version $VERSION -SdkZip $sdk_zip_vm -IncludeDriver $helper_arguments $WIN_BUILD_APP_POWERSHELL_ARGUMENTS"
 
 echo ">>> retrieving MSIs"
 win_scp_from "$WIN_DIR/windows/app/build/out/*.msi" "$OUT_DIR/"

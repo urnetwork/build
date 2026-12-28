@@ -171,11 +171,11 @@ func TestBuildUrOnThisHost(t *testing.T) {
 	t.Logf("build-ur.sh on this host:\n%s", output)
 }
 
-// This host's ur, built as the release builds it.
+// This host's ur, built as the release builds it, but without the compiler of Go apps, which takes minutes to make.
 func buildHostUr(t *testing.T) string {
 	t.Helper()
 	out := t.TempDir()
-	command := exec.Command("make", "-C", filepath.Join(urHostSidecar(t), "cli"), "build", "OUT="+out, "TARGETS="+runtime.GOOS+"/"+runtime.GOARCH)
+	command := exec.Command("make", "-C", filepath.Join(urHostSidecar(t), "cli"), "build", "GO_APPS=none", "OUT="+out, "TARGETS="+runtime.GOOS+"/"+runtime.GOARCH)
 	command.Env = environmentWith("GOFLAGS=")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("make build: %v\n%s", err, output)

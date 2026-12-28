@@ -23,6 +23,9 @@
 #   WINDOWS_BUILD_ARCHITECTURES
 #                          amd64, arm64, or amd64,arm64 (default). Acceptance may
 #                          select arm64 without changing the release default.
+#   UR_HELPER_DIR          what the app has beside itself, ur-engine.exe and
+#                          go-apps/, at <dir>/windows/<arch>/, as
+#                          app-helpers.sh makes them. Default: made here
 #   WINDOWS_BUILD_SKIP_CONTRACT_TESTS
 #                          1 skips build-boundary unit tests for a caller whose
 #                          separate unit harness already owns them (default 0).
@@ -42,10 +45,10 @@ win_windows_build_plan
 # LOCAL (possibly uncommitted) changes. No-op unless SRC_HOME / SRC_<REPO> is set
 # (release builds via run.sh stage BUILD_HOME themselves and pass no SRC_*).
 # shellcheck source=stage-local-repos.sh
-# sdk/cgo/go.mod replaces sdk, connect, gvisor, glog, quic-go, goidenticons and
-# sidecar with local paths. Stage the complete dependency closure together.
+# sdk/cgo/go.mod replaces sdk, connect, gvisor, glog, quic-go, goidenticons, operator-core, sidecar,
+# proxy and userwireguard with local paths. Stage the complete dependency closure together.
 source "$here/stage-local-repos.sh"
-stage_local_repos sdk connect gvisor glog quic-go goidenticons sidecar windows
+stage_local_repos sdk connect gvisor glog quic-go goidenticons operator-core sidecar proxy userwireguard windows
 
 # Say plainly WHICH tree is about to be built. This script builds
 # $BUILD_HOME/windows — a release-staged checkout — and stage_local_repos is a
@@ -116,8 +119,19 @@ fi
 # home in, builds the cgo SDK DLLs natively (windows/build-sdk.ps1, Go +
 # llvm-mingw) and pulls the SDK zip back to sdk/cgo/build/ (so run.sh uploads
 # it), then builds the app MSIs (windows/app/build.ps1). See all/windows/README.md.
+# The app runs the sidecar in its own process, so the MSIs carry no ur, and build.ps1 refuses one that does
+# (sidecar/DESIGN.md 18.4). What the app has beside itself is pure Go, so it is built here and not in the VM.
+if [ -z "${UR_HELPER_DIR:-}" ]; then
+  helper_work="$(mktemp -d)"
+  trap 'rm -rf "$helper_work"' EXIT
+  helper_targets=()
+  for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do helper_targets+=("windows/$a"); done
+  "$here/app-helpers.sh" "$helper_work" "${helper_targets[@]}"
+  UR_HELPER_DIR="$helper_work"
+fi
 echo ">>> building the windows cgo SDK + app MSIs in the VM ($EXTERNAL_WARP_VERSION)"
 OUT_DIR="$OUT_DIR" \
+UR_HELPER_DIR="$UR_HELPER_DIR" \
 VERSION="$EXTERNAL_WARP_VERSION" \
 SDK_VERSION="$WARP_VERSION" \
     "$here/windows/build.sh"

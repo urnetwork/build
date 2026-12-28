@@ -12,13 +12,12 @@ import (
 // A release cannot silently select an older compiler for Windows or for the
 // controller's nested modules while the host and F-Droid require Go 1.27.5.
 //
-// The Windows image pin is the one held back, on purpose and by name: the
-// image's provisioning receipt covers provision.ps1, so the pin moves to 1.27.5
-// together with windows/setup.sh --reprovision on the builder, never ahead of
-// it (a stale receipt stops the release at its Windows preflight).
+// The Windows image's pin, held at 1.27.4 until the sdk needed 1.27.5 too, is
+// the host's again: the image's provisioning receipt covers provision.ps1, so
+// an image made with the old pin needs windows/setup.sh --ensure on the builder
+// first, and a stale receipt stops the release at its Windows preflight.
 func TestReleaseGoPolicyConsistentAcrossPlatforms(t *testing.T) {
 	const hostGo = "1.27.5"
-	const windowsImageGo = "1.27.4"
 	root := rolloutRoot(t)
 	for _, contract := range []struct {
 		path    string
@@ -26,7 +25,7 @@ func TestReleaseGoPolicyConsistentAcrossPlatforms(t *testing.T) {
 		version string
 	}{
 		{"run.sh", `"\$\(go version\)" != "go version go([0-9.]+) "\*`, hostGo},
-		{"windows/packer/scripts/provision.ps1", `(?m)^\$goVersion = "([0-9.]+)"$`, windowsImageGo},
+		{"windows/packer/scripts/provision.ps1", `(?m)^\$goVersion = "([0-9.]+)"$`, hostGo},
 		{"go.mod", `(?m)^go ([0-9.]+)$`, hostGo},
 		{"windows/go.mod", `(?m)^go ([0-9.]+)$`, hostGo},
 		{"acceptance/go.mod", `(?m)^go ([0-9.]+)$`, hostGo},

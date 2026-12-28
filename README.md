@@ -1,5 +1,7 @@
 # build
 
+Build code and releases for URnetwork (https://ur.io). Releases: https://github.com/urnetwork/build/releases
+
 This repo contains the build code used for production releases. The goal is to publish reproducible builds so that anyone can build and verify the code in production.
 
 The `main` branch of all repos is the latest production-ready code.
@@ -46,6 +48,9 @@ The same text is written under the base version code and under each offset in
 redundancy: fdroiddata's recipe declares `VercodeOperation: ['%c + 2', '%c + 3']`
 for the ABI-split APKs and fdroidserver matches changelog files by exact
 filename, so a base-code-only file means F-Droid shows no changelog at all.
+
+Set `UR_PHONE_GO_APPS=NO` to build the iPhone and iPad app without Go apps, in case
+App Review refuses them. `YES` is the default, and no other value is taken.
 
 Set `BUILD_URIO_CHANGELOG=0` to turn the generated changelog off: the store
 notes and the release body are then the static changelog alone, in the same

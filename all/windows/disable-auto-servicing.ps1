@@ -23,9 +23,17 @@ function Set-RequiredServiceStartDisabled([string]$Name) {
 function Stop-RequiredService([string]$Name) {
     $service = Get-Service -Name $Name -ErrorAction Stop
     if ($service.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
-        $stopOutput = & sc.exe stop $Name 2>&1
-        $stopExitCode = $LASTEXITCODE
-        $service.Refresh()
+        # A service that is still starting accepts no stop yet: 1052 or 1061. Seen
+        # with BITS in a VM that had just booted, so ask again for a minute.
+        $deadline = (Get-Date).AddSeconds([Math]::Min($StopTimeoutSeconds, 60))
+        do {
+            $stopOutput = & sc.exe stop $Name 2>&1
+            $stopExitCode = $LASTEXITCODE
+            $service.Refresh()
+            $notYet = $stopExitCode -in 1052, 1061 -and
+                $service.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped
+            if ($notYet) { Start-Sleep -Seconds 2 }
+        } while ($notYet -and (Get-Date) -lt $deadline)
         if ($stopExitCode -ne 0 -and $service.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
             throw "could not stop $Name (sc.exe exit $stopExitCode): $($stopOutput -join ' ')"
         }

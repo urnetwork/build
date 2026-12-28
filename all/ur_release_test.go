@@ -14,12 +14,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
 const urTestVersion = "2026.11.6-1234567"
+
+// The sidecar commit the tests' releases say ur was built from.
+const urTestCommit = "0123456789abcdef0123456789abcdef01234567"
 
 // Reading 9's names (plan-REPO-small-readings #9), written out apart from all/ur/artifacts.txt.
 func urReadingNineNames(version string) []string {
@@ -99,29 +103,41 @@ func writeTestScript(t *testing.T, path string, content string) {
 	}
 }
 
-// make: build writes the six targets' ur, engine the four targets' ur-engine (UR_STUB_ENGINE_TARGETS in place of
-// them where set), each a script printing its name and target.
+// make: build writes the six targets' ur, engine their ur-engine (UR_STUB_ENGINE_TARGETS in place of
+// them where set), each a script printing its name and target; go-apps the toolchain, without which
+// build stops. ur go says $UR_STUB_GO_SAYS.
 const urStubMake = `#!/bin/sh
 printf 'make %s\n' "$*" >> "$UR_STUB_LOG"
 out=""
 goal=build
+go_apps=""
 for argument in "$@"; do
     case "$argument" in
         OUT=*) out="${argument#OUT=}" ;;
-        build | engine) goal="$argument" ;;
+        GO_APPS=*) go_apps="${argument#GO_APPS=}" ;;
+        build | engine | go-apps) goal="$argument" ;;
     esac
 done
 base=ur
 targets="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64"
 if [ "$goal" = engine ]; then
     base=ur-engine
-    targets="${UR_STUB_ENGINE_TARGETS:-darwin/arm64 linux/amd64 linux/arm64 windows/amd64}"
+    targets="${UR_STUB_ENGINE_TARGETS:-$targets}"
+fi
+if [ "$goal" = go-apps ]; then
+    mkdir -p "$out/go-apps"
+    echo list > "$out/go-apps/manifest.json"
+    exit 0
+fi
+if [ "$goal" = build ] && [ ! -s "$go_apps/go-apps/manifest.json" ]; then
+    echo "make build: no toolchain at $go_apps" >&2
+    exit 2
 fi
 for target in $targets; do
     name=$base
     case "$target" in windows/*) name=$base.exe ;; esac
     mkdir -p "$out/$target"
-    printf '#!/bin/sh\necho "%s %s"\n' "$base" "$target" > "$out/$target/$name"
+    printf '#!/bin/sh\n[ "$1" != go ] || { echo "${UR_STUB_GO_SAYS:-no such folder}" >&2; exit 1; }\necho "%s %s"\n' "$base" "$target" > "$out/$target/$name"
     chmod 0755 "$out/$target/$name"
 done
 `
@@ -130,7 +146,7 @@ done
 const urStubGo = `#!/bin/sh
 case "$1" in
     version)
-        printf '%s: go1.27.3\n\tpath\tgithub.com/urnetwork/sidecar/cli\n' "$3"
+        printf '%s: go1.27.3\n\tpath\tgithub.com/urnetwork/sidecar/cli/ur\n' "$3"
         printf '\tdep\tgithub.com/pion/sctp\tv1.11.1\n'
         if [ -z "${UR_STUB_NO_SCTP_FORK:-}" ]; then printf '\t=>\t../../connect/sctp\t(devel)\t\n'; fi
         printf '\tdep\tgvisor.dev/gvisor\tv0.0.0-20260909230408-9b1144b679cb\n'
@@ -183,7 +199,7 @@ func newUrBuildHome(t *testing.T) *urBuildHome {
 	writeTestScript(t, filepath.Join(self.bin, "go"), urStubGo)
 
 	sidecar := filepath.Join(directory, "sidecar")
-	for name, content := range map[string]string{"LICENSE": "license\n", "NOTICE": "notice\n", "check/doc.go": "package check\n", "cli/main.go": "package main\n"} {
+	for name, content := range map[string]string{"LICENSE": "license\n", "NOTICE": "notice\n", "check/doc.go": "package check\n", "cli/ur/main.go": "package main\n"} {
 		copyTestContent(t, filepath.Join(sidecar, filepath.FromSlash(name)), content)
 	}
 	git := func(arguments ...string) {
@@ -275,31 +291,30 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(steps) != 6 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli build OUT=") ||
-		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli engine OUT=") || !strings.HasPrefix(steps[2], "go test ") ||
-		steps[3] != "macos" || steps[4] != "linux" || steps[5] != "windows" {
+	if len(steps) != 7 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli go-apps OUT=") ||
+		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli build OUT=") || !strings.HasPrefix(steps[2], "make -C "+home.directory+"/sidecar/cli engine OUT=") ||
+		!strings.HasPrefix(steps[3], "go test ") || steps[4] != "macos" || steps[5] != "linux" || steps[6] != "windows" {
 		t.Errorf("build-ur.sh ran %q", steps)
 	}
-	// six ur and four ur-engine (DESIGN-COMPUTE §6.5's desktop row: macOS on Intel and Windows on arm64 get none)
-	binaries := strings.Fields(strings.TrimPrefix(steps[2], "go test "))
+	// a ur and a ur-engine for each of the six targets (DESIGN-COMPUTE §6.5's desktop row)
+	binaries := strings.Fields(strings.TrimPrefix(steps[3], "go test "))
 	engines := []string{}
 	for _, binary := range binaries {
 		if name := filepath.Base(binary); strings.HasPrefix(name, "ur-engine") {
 			engines = append(engines, filepath.Base(filepath.Dir(filepath.Dir(binary)))+"/"+filepath.Base(filepath.Dir(binary)))
 		}
 	}
-	if len(binaries) != 10 || !slices.Equal(engines, []string{"darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64"}) {
-		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur and the four ur-engine", binaries)
+	if len(binaries) != 12 || !slices.Equal(engines, []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}) {
+		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur and the six ur-engine", binaries)
 	}
 }
 
-// A ur-engine for a target that gets remote models only, or none for one of the four, stops the build before any
-// package is made.
-func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
+// No ur-engine for one of the six targets stops the build before any package is made.
+func TestBuildUrShipsTheEngineForEachTarget(t *testing.T) {
 	for _, targets := range []string{
 		"darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64",
 		"darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64",
-		"darwin/arm64 linux/amd64 linux/arm64",
+		"darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/arm64",
 	} {
 		home := newUrBuildHome(t)
 		code, output := home.run("UR_STUB_ENGINE_TARGETS=" + targets)
@@ -312,9 +327,47 @@ func TestBuildUrShipsTheEngineForItsFourTargetsAlone(t *testing.T) {
 	}
 }
 
-// Each Linux .tar.gz holds ur, git-remote-ur and git-credential-ur as links to it, LICENSE and NOTICE, stamped with the
+// Every ur has the compiler and the library of Go apps inside (DESIGN-COMPUTE §58.3): build gets what go-apps made, by this
+// script or by the release before it, and a ur that says it came without them is no release.
+func TestBuildUrPutsTheGoCompilerInside(t *testing.T) {
+	home := newUrBuildHome(t)
+	if code, output := home.run(); code != 0 {
+		t.Fatalf("build-ur.sh failed: %d\n%s", code, output)
+	}
+	log, err := os.ReadFile(home.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := regexp.MustCompile(`(?m)^make -C \S+ go-apps OUT=(\S+) `).FindStringSubmatch(string(log))
+	if made == nil || !strings.Contains(string(log), " GO_APPS="+made[1]+"\n") {
+		t.Errorf("make build doesn't get what make go-apps made:\n%s", log)
+	}
+
+	// a release that made it already hands it over, and make isn't asked again
+	home = newUrBuildHome(t)
+	folder := filepath.Join(home.directory, "out", "go-apps")
+	copyTestContent(t, filepath.Join(folder, "go-apps", "manifest.json"), "list\n")
+	if code, output := home.run("UR_GO_APPS_DIR=" + folder); code != 0 {
+		t.Fatalf("build-ur.sh failed with the release's toolchain: %d\n%s", code, output)
+	}
+	if log, err := os.ReadFile(home.log); err != nil || strings.Contains(string(log), " go-apps ") || !strings.Contains(string(log), " GO_APPS="+folder+"\n") {
+		t.Errorf("make go-apps ran again, or build got another folder: %v\n%s", err, log)
+	}
+
+	for _, broken := range []string{"UR_GO_APPS_DIR=" + t.TempDir(), "UR_STUB_GO_SAYS=ur: this ur came without the Go compiler: install ur again from a release"} {
+		home := newUrBuildHome(t)
+		if code, output := home.run(broken); code == 0 {
+			t.Fatalf("%s went on:\n%s", broken, output)
+		}
+		if written := home.written(); len(written) != 0 {
+			t.Errorf("a refused build wrote %v", written)
+		}
+	}
+}
+
+// Each Linux .tar.gz holds ur, git's two helpers as links to it, LICENSE and NOTICE, stamped with the
 // sidecar commit's time and not the caller's SOURCE_DATE_EPOCH.
-func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
+func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 	home := newUrBuildHome(t)
 	if code, output := home.run(); code != 0 {
 		t.Fatalf("build-ur.sh failed: %d\n%s", code, output)
@@ -344,6 +397,9 @@ func TestBuildUrLinuxArchiveLinksGitRemoteUr(t *testing.T) {
 		}
 		if strings.HasPrefix(header.Name, "git-") && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
 			t.Errorf("%s is %c to %q, not a link to ur", header.Name, header.Typeflag, header.Linkname)
+		}
+		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine"}, header.Name) {
+			t.Errorf("%s has the mode %o", header.Name, header.Mode)
 		}
 		if header.Name == "ur" || header.Name == "ur-engine" {
 			content, err := io.ReadAll(reader)
@@ -455,12 +511,15 @@ esac
 		}
 		stub += "printf 'new\\n' > \"$OUT_DIR/" + name + "\"\n"
 	}
-	setup = componentFunctions(t, "ur_artifact_names", "require_ur_artifacts") + `
+	setup = componentFunctions(t, "ur_artifact_names", "require_ur_artifacts", "ur_release_commit") + `
+# the harness records only that there was a message; these tests read its words
+builder_message() { printf 'message\n' >> "$event_log"; print -r -- "$1"; }
 mkdir -p "$BUILD_HOME/all/ur"
 command cp "` + filepath.Join(rolloutRoot(t), "ur", "artifacts.txt") + `" "$BUILD_HOME/all/ur/artifacts.txt"
 cat > "$BUILD_HOME/all/build-ur.sh" <<'UR_STUB'
 ` + stub + `UR_STUB
 chmod 0700 "$BUILD_HOME/all/build-ur.sh"
+GO_MOD_VERSION=2026
 MACOS_DIRECT_IDENTITY=SYNTHETIC
 UR_INSTALLER_IDENTITY=SYNTHETIC
 APPLE_API_KEY_P8=
@@ -473,6 +532,13 @@ done
 for name in ` + strings.Join(browserTestFiles, " ") + `; do
     printf 'browser fixture\n' > "$UR_BROWSER_OUT/v1/$name"
 done
+# The four files for the own cloud, with a stand-in for their check.
+UR_CLOUD_IMAGES="$BUILD_OUT/cloud"
+mkdir -p "$UR_CLOUD_IMAGES" "$BUILD_HOME/cloud"
+for name in ` + strings.Join(cloudReleaseNames("0.0.0-123"), " ") + `; do
+    printf 'cloud fixture\n' > "$UR_CLOUD_IMAGES/$name"
+done
+printf '%s\n' '[[ "$*" == "images 0.0.0-123 $(command git -C "$BUILD_HOME/sidecar" rev-parse HEAD) $BUILD_HOME/sidecar/v2026 "* ]] || exit 1' 'print -rl -- ${(o)$(ls "$5")}' > "$BUILD_HOME/cloud/release-check.zsh"
 # ursums, after every artifact's upload
 go() {
     [[ "$1 $2" == "run ./ursums" && "$PWD" == "$BUILD_HOME/all" ]] || { printf 'unexpected-go\n' >> "$event_log"; return 41; }
@@ -482,10 +548,13 @@ go() {
     while (( $# >= 2 )); do
         case "$1" in
             -o) output="$2" ;;
+            -commit) record_component_step "commit:$2" || return $? ;;
             -also)
                 name="${2%%=*}"
                 case "$name" in
+                    ur-cloud-*|enclave-measurements.json) [[ "$2" == "$name=$UR_CLOUD_IMAGES/$name" ]] || return 42 ;;
                     uninstall.sh|uninstall.ps1) [[ "$2" == "$name=$WARP_HOME/mmm/ur.io/astro/public/app/$name" ]] || return 42 ;;
+                    infer_manifest.json) [[ "$2" == "$name=$BUILD_HOME/sidecar/v2026/$name" ]] || return 42 ;;
                     *) [[ "$2" == "$name=$UR_BROWSER_OUT/v1/$name" ]] || return 42 ;;
                 esac
                 record_component_step "also:$name" || return $?
@@ -496,8 +565,39 @@ go() {
     [[ -n "$output" && $# == 0 ]] || return 43
     mkdir -p "$output" && printf 'release\n' > "$output/ur-release.json" && printf 'sums\n' > "$output/SHA256SUMS"
 }
-` + setup
+` + setup + `
+# the release's sidecar checkout, one commit, where the test brings none
+if [[ ! -e "$BUILD_HOME/sidecar" ]]; then
+    mkdir -p "$BUILD_HOME/sidecar/v2026"
+    print -r -- "package main" > "$BUILD_HOME/sidecar/main.go"
+    print -r -- "{}" > "$BUILD_HOME/sidecar/v2026/infer_manifest.json"
+    for arguments in "init -q -b sidecar" "add -A" "commit -q -m Release"; do
+        git -C "$BUILD_HOME/sidecar" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null ${=arguments} || return 44
+    done
+fi
+eval "${UR_TEST_SIDECAR_CHANGE:-}"
+`
 	return runComponent(t, region, setup, overrides...)
+}
+
+// The statement names the commit ur was built from, and a sidecar checkout with a changed file stops the
+// release before ur is built: nobody could build that ur again.
+func TestRunNamesTheCommitUrIsBuiltFrom(t *testing.T) {
+	result := runUrRegion(t, "")
+	commit := regexp.MustCompile(`(?m)^commit:[0-9a-f]{40}$`)
+	if result.exitCode != 0 || !commit.MatchString(result.events) {
+		t.Fatalf("the sums name no commit: %+v", result)
+	}
+	changed := runUrRegion(t, "", `UR_TEST_SIDECAR_CHANGE=print -r -- "// changed" >> "$BUILD_HOME/sidecar/main.go"`)
+	if changed.exitCode == 0 || stepCount(changed.events, "build-ur") != 0 || stepCount(changed.events, "sums") != 0 ||
+		!strings.Contains(changed.output, "main.go") {
+		t.Fatalf("a changed sidecar was built: %+v", changed)
+	}
+	// what git ignores or does not track is not part of the commit, and build output is always there
+	untracked := runUrRegion(t, "", `UR_TEST_SIDECAR_CHANGE=print -r -- "x" > "$BUILD_HOME/sidecar/build.log"`)
+	if untracked.exitCode != 0 {
+		t.Fatalf("an untracked file stopped the release: %+v", untracked)
+	}
 }
 
 func TestRunUploadsEveryUrArtifact(t *testing.T) {
@@ -505,7 +605,7 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 	if result.exitCode != 0 || !strings.Contains(result.events, "release-continued") {
 		t.Fatalf("the ur region failed: %+v", result)
 	}
-	extras := append([]string{"uninstall.sh", "uninstall.ps1"}, browserTestFiles...)
+	extras := append([]string{"uninstall.sh", "uninstall.ps1", "infer_manifest.json"}, browserTestFiles...)
 	artifacts := append(urTableNames(t, "0.0.0-123"), extras...)
 	before, after, found := strings.Cut(result.events, "sums\n")
 	if !found || stepCount(result.events, "sums") != 1 {
@@ -521,13 +621,27 @@ func TestRunUploadsEveryUrArtifact(t *testing.T) {
 			t.Errorf("expected %s in the checksum inputs: %+v", name, result)
 		}
 	}
-	if got, want := stepCount(result.events, "scan"), len(artifacts)+2; got != want {
+	cloudNames := cloudReleaseNames("0.0.0-123")
+	for _, name := range cloudNames {
+		if stepCount(after, "also:"+name) != 1 || stepCount(after, "asset:"+name) != 1 {
+			t.Errorf("expected %s in the checksum inputs and uploaded once: %+v", name, result)
+		}
+	}
+	if got, want := stepCount(result.events, "scan"), len(artifacts)+len(cloudNames)+2; got != want {
 		t.Errorf("expected one scan per upload, got %d, want %d", got, want)
 	}
 	release := strings.Index(after, "asset:ur-release.json\n")
 	listing := strings.Index(after, "asset:SHA256SUMS\n")
 	if release < 0 || listing < release {
 		t.Errorf("release metadata and checksums must be uploaded last, in order: %+v", result)
+	}
+}
+
+// A release whose sidecar has no list of models stops before its sums: the mirror could serve none from it.
+func TestRunRefusesASidecarWithoutItsModelList(t *testing.T) {
+	result := runUrRegion(t, "", `UR_TEST_SIDECAR_CHANGE=git -C "$BUILD_HOME/sidecar" -c user.name=test -c user.email=test@example.com -c core.hooksPath=/dev/null rm -q v2026/infer_manifest.json && git -C "$BUILD_HOME/sidecar" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m Remove`)
+	if result.exitCode == 0 || stepCount(result.events, "sums") != 0 || !strings.Contains(result.output, "infer_manifest.json") {
+		t.Fatalf("a release with no model list reached its sums: %+v", result)
 	}
 }
 
@@ -558,7 +672,7 @@ func TestRunRejectsStaleUrArtifacts(t *testing.T) {
 // The preflight fails on a missing script or a cli without its build, before any work.
 func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 	preflight := componentFunctions(t, "ur_artifact_names", "ur_release_preflight")
-	for _, missing := range []string{"build-ur-windows.sh", "cli Makefile"} {
+	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile", "the cloud images' folder", "the cloud's values", ""} {
 		home := t.TempDir()
 		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh"} {
 			if script != missing {
@@ -569,11 +683,25 @@ func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 		if missing != "cli Makefile" {
 			copyTestContent(t, filepath.Join(home, "sidecar", "cli", "Makefile"), "build:\n\ttrue\n")
 		}
+		check, images := "[[ \"$1\" == source ]]\n", t.TempDir()
+		switch missing {
+		case "the cloud's values":
+			check = "exit 1\n"
+		case "the cloud images' folder":
+			images = ""
+		}
+		copyTestContent(t, filepath.Join(home, "cloud", "release-check.zsh"), check)
 		command := exec.Command("zsh", "-c", `builder_message() { print -r -- "$1" }
 eval "$1"
 ur_release_preflight`, "preflight", preflight)
-		command.Env = environmentWith("BUILD_HOME=" + home)
+		command.Env = environmentWith("BUILD_HOME="+home, "UR_CLOUD_IMAGES="+images)
 		output, err := command.CombinedOutput()
+		if missing == "" {
+			if err != nil {
+				t.Errorf("the preflight refused a whole checkout: %v\n%s", err, output)
+			}
+			continue
+		}
 		if err == nil {
 			t.Errorf("the preflight passed without %s:\n%s", missing, output)
 		}

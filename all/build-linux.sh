@@ -32,6 +32,19 @@
 #   UR_REQUIRE_RPM         forwarded: make a missing/failed .rpm fatal
 #                          (default false — warn and carry on)
 #   UR_REQUIRE_ARCH_PKG    forwarded: the same for the Arch .pkg.tar.zst
+#   UR_UNLOCK_DIR          a built ur-unlock with its four files, for the daemon
+#                          packages, at <dir>/linux/<arch>/. Default: built here
+#                          from $BUILD_HOME/sidecar/cli/ur-unlock. With
+#                          UR_SKIP_SDK_BUILD=1, which promises no Go, nothing is
+#                          built and the packages carry none.
+#   UR_REQUIRE_UNLOCK      1 or true: a daemon package without ur-unlock is an
+#                          error (default false — warn and carry on;
+#                          run.sh sets it)
+#   UR_HELPER_DIR          what the AppImage has beside the app, ur-engine and
+#                          go-apps/, at <dir>/linux/<arch>/, as app-helpers.sh
+#                          makes them. Default: made here, or none, as above
+#   UR_REQUIRE_HELPERS     1 or true: an AppImage without them is an error
+#                          (default false; run.sh sets it)
 #   UR_SKIP_SDK_BUILD      1 = the cgo SDK output is ALREADY in
 #                          sdk/cgo/build/ (linux/<arch>/libURnetworkSdk.so +
 #                          URnetworkSdkLinux.zip); do not rebuild it. Default
@@ -54,10 +67,10 @@ export BUILD_HOME="${BUILD_HOME:-$(dirname "$here")}"
 # LOCAL (possibly uncommitted) changes. No-op unless SRC_HOME / SRC_<REPO> is set
 # (release builds via run.sh stage BUILD_HOME themselves and pass no SRC_*).
 # shellcheck source=stage-local-repos.sh
-# sdk/cgo/go.mod replaces sdk, connect, gvisor, glog, quic-go, goidenticons and
-# sidecar with local paths. Stage the complete dependency closure together.
+# sdk/cgo/go.mod replaces sdk, connect, gvisor, glog, quic-go, goidenticons, operator-core, sidecar,
+# proxy and userwireguard with local paths. Stage the complete dependency closure together.
 source "$here/stage-local-repos.sh"
-stage_local_repos sdk connect gvisor glog quic-go goidenticons sidecar linux
+stage_local_repos sdk connect gvisor glog quic-go goidenticons operator-core sidecar proxy userwireguard linux
 
 # The local branches are the source of truth: when the caller doesn't pass the
 # version (run.sh exports it), read it off the linux repo's v<version> branch.
@@ -237,6 +250,57 @@ if [ ! -s "$SDK_ZIP" ]; then
   echo "ERROR: $SDK_ZIP is missing or empty — the sdk zip step did not run" >&2
   exit 1
 fi
+
+# ur-unlock, the helper behind the system's unlock prompt, which the daemon packages put beside urnetworkd
+# (linux/packaging/lib/common.sh stage_ur_unlock), with the four files beside its source that they install. The app runs the
+# sidecar in its own process, so no package carries ur (sidecar/DESIGN.md 18.4; linux/verify.sh refuses one that does).
+# CGO_ENABLED=0, so the glibc floor does not concern it. Into a scratch directory: this script never writes a source tree.
+package_work="$(mktemp -d)"
+trap 'rm -rf "$package_work"' EXIT
+case "${UR_REQUIRE_UNLOCK:-false}" in 1|true) UR_REQUIRE_UNLOCK=true ;; *) UR_REQUIRE_UNLOCK=false ;; esac
+export UR_REQUIRE_UNLOCK
+case " ${ROLES:-daemon gui} " in
+  *" daemon "*)
+    if [ -z "${UR_UNLOCK_DIR:-}" ] && [ "${UR_SKIP_SDK_BUILD:-0}" != 1 ]; then
+      unlock_work="$package_work/unlock"
+      unlock="$BUILD_HOME/sidecar/cli/ur-unlock"
+      for a in ${ARCHES:-amd64 arm64}; do
+        echo ">>> building ur-unlock for linux/$a"
+        mkdir -p "$unlock_work/linux/$a"
+        env GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH="$a" \
+          go -C "$BUILD_HOME/sidecar/cli" build -trimpath -ldflags "-s -w" -o "$unlock_work/linux/$a/ur-unlock" ./ur-unlock
+        cp "$unlock/network.ur.unlock.policy" "$unlock/network.ur.Unlock1.conf" "$unlock/network.ur.Unlock1.service" \
+          "$unlock/ur-unlock.service" "$unlock_work/linux/$a/"
+      done
+      UR_UNLOCK_DIR="$unlock_work"
+    fi
+    if [ -z "${UR_UNLOCK_DIR:-}" ] && [ "$UR_REQUIRE_UNLOCK" = true ]; then
+      echo "ERROR: UR_REQUIRE_UNLOCK=true and no UR_UNLOCK_DIR: the daemon packages would have no ur-unlock" >&2
+      exit 1
+    fi
+    ;;
+esac
+export UR_UNLOCK_DIR="${UR_UNLOCK_DIR:-}"
+
+# What the app has beside itself in the AppImage (app-helpers.sh). The daemon packages hold no window program, so they get
+# none of it.
+case "${UR_REQUIRE_HELPERS:-false}" in 1|true) UR_REQUIRE_HELPERS=true ;; *) UR_REQUIRE_HELPERS=false ;; esac
+export UR_REQUIRE_HELPERS
+case " ${ROLES:-daemon gui} " in
+  *" gui "*)
+    if [ -z "${UR_HELPER_DIR:-}" ] && [ "${UR_SKIP_SDK_BUILD:-0}" != 1 ]; then
+      helper_targets=()
+      for a in ${ARCHES:-amd64 arm64}; do helper_targets+=("linux/$a"); done
+      "$here/app-helpers.sh" "$package_work/helpers" "${helper_targets[@]}"
+      UR_HELPER_DIR="$package_work/helpers"
+    fi
+    if [ -z "${UR_HELPER_DIR:-}" ] && [ "$UR_REQUIRE_HELPERS" = true ]; then
+      echo "ERROR: UR_REQUIRE_HELPERS=true and no UR_HELPER_DIR: the AppImage would have no ur-engine and no go-apps" >&2
+      exit 1
+    fi
+    ;;
+esac
+export UR_HELPER_DIR="${UR_HELPER_DIR:-}"
 
 # Deb + install tarball + rpm + Arch package + AppImage — built per arch in the
 # Ubuntu containers (meson build + the linux repo's packaging scripts); arm64

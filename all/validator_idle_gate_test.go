@@ -3,6 +3,7 @@
 package allbuild
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -376,7 +377,7 @@ func TestValidatorIdleGateCoversEveryRestartingService(t *testing.T) {
 			t.Errorf("%s gated %d times, want once per wave", service, gated[service])
 		}
 	}
-	for _, service := range append([]string{"grafana"}, rolloutSinglePassServices...) {
+	for _, service := range slices.Concat([]string{"grafana"}, rolloutFirstPassServices, rolloutSinglePassServices) {
 		if gated[service] != 1 {
 			t.Errorf("%s gated %d times, want 1", service, gated[service])
 		}
@@ -384,9 +385,9 @@ func TestValidatorIdleGateCoversEveryRestartingService(t *testing.T) {
 	if gated["config-updater"] != 0 {
 		t.Errorf("config-updater gated %d times", gated["config-updater"])
 	}
-	// grafana, the staged services in 4 waves and the single pass, less the
-	// first opening, which is reported
-	want := 1 + 4*len(rolloutStagedServices) + len(rolloutSinglePassServices) - 1
+	// grafana, the first pass, the staged services in 4 waves and the single
+	// pass, less the first opening, which is reported
+	want := 1 + len(rolloutFirstPassServices) + 4*len(rolloutStagedServices) + len(rolloutSinglePassServices) - 1
 	if lines := strings.Count(result.output, ": SN25 validator idle: intent 26833 finalized"); lines != want {
 		t.Errorf("logged idle lines = %d, want %d after the reported first:\n%s", lines, want, result.output)
 	}

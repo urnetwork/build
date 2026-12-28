@@ -37,7 +37,7 @@ win_ssh() {
         *sign-ur.ps1*)
             printf 'sign\n' >> "$UR_STUB_EVENTS"
             [ "${UR_STUB_SIGN:-}" = fail ] && return 1
-            for exe in amd64/ur.exe amd64/ur-engine.exe arm64/ur.exe; do
+            for exe in amd64/ur.exe amd64/ur-engine.exe arm64/ur.exe arm64/ur-engine.exe; do
                 [ -f "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe" ] || return 1
                 [ "${UR_STUB_SIGN:-}" = none ] || printf 'SIGNATURE' >> "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe"
             done
@@ -70,9 +70,8 @@ func newUrWindowsHarness(t *testing.T) *urWindowsHarness {
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
 	for _, arch := range []string{"amd64", "arm64"} {
 		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur.exe"), "MZ ur "+arch+"\n")
+		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur-engine.exe"), "MZ ur-engine "+arch+"\n")
 	}
-	// the helper for amd64 alone: Windows on arm64 gets remote models only
-	copyTestContent(t, filepath.Join(directory, "bin", "windows", "amd64", "ur-engine.exe"), "MZ ur-engine amd64\n")
 	if err := os.MkdirAll(self.out, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -157,8 +156,8 @@ func TestWindowsStepFailsWithoutAThumbprint(t *testing.T) {
 	}
 }
 
-// Each exe is the signed bytes: git's two helpers are copied from ur.exe after signing.
-func TestZipHoldsItsExesByteEqual(t *testing.T) {
+// Every exe is the signed bytes: git's two helpers are copied from ur.exe after signing.
+func TestZipHoldsTheHelpersByteEqual(t *testing.T) {
 	harness := newUrWindowsHarness(t)
 	if result := harness.run(); result.exitCode != 0 {
 		t.Fatalf("build-ur-windows.sh failed: %+v", result)
@@ -174,9 +173,11 @@ func TestZipHoldsItsExesByteEqual(t *testing.T) {
 			}
 		}
 	}
-	// the helper is the signed one, amd64's alone
-	if engine := harness.zipContents("amd64")["ur-engine.exe"]; engine != "MZ ur-engine amd64\nSIGNATURE" {
-		t.Errorf("amd64's ur-engine.exe is %q, not the signed one", engine)
+	// the helper is the signed one, each zip's its own architecture's
+	for _, arch := range []string{"amd64", "arm64"} {
+		if engine := harness.zipContents(arch)["ur-engine.exe"]; engine != "MZ ur-engine "+arch+"\nSIGNATURE" {
+			t.Errorf("%s's ur-engine.exe is %q, not the signed one", arch, engine)
+		}
 	}
 }
 
@@ -194,10 +195,7 @@ func TestZipHoldsNoWintun(t *testing.T) {
 				}
 			}
 		})
-		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur.exe"}
-		if arch == "amd64" {
-			want = []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur.exe"}
-		}
+		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur.exe"}
 		if !slices.Equal(names, want) {
 			t.Errorf("%s's zip holds %v, want %v", arch, names, want)
 		}
@@ -214,6 +212,11 @@ func TestZipHoldsNoWintun(t *testing.T) {
 	if !strings.Contains(string(readme), `%LOCALAPPDATA%\Programs\URnetwork\`) || !strings.Contains(string(readme), "PATH") {
 		t.Errorf("README.txt does not name the folder and the PATH step")
 	}
+	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "Go compiler", "https://github.com/urnetwork/sidecar/releases"} {
+		if !strings.Contains(string(readme), want) {
+			t.Errorf("README.txt does not name %s", want)
+		}
+	}
 }
 
 func TestWindowsStepRefusesAnUnsignedExe(t *testing.T) {
@@ -229,20 +232,17 @@ func TestWindowsStepRefusesAnUnsignedExe(t *testing.T) {
 	}
 }
 
-// Windows on arm64 has no engine build and gets remote models only (DESIGN-COMPUTE §6.5): an arm64 ur-engine.exe, or
-// none for amd64, stops the step before the VM boots, and the README names the helper.
-func TestWindowsStepShipsTheEngineOnAmd64Alone(t *testing.T) {
-	stray := newUrWindowsHarness(t)
-	copyTestContent(t, filepath.Join(stray.directory, "bin", "windows", "arm64", "ur-engine.exe"), "MZ ur-engine arm64\n")
-	if result := stray.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") || !strings.Contains(result.output, "never ships") {
-		t.Errorf("an arm64 helper was taken: %+v", result)
-	}
-	missing := newUrWindowsHarness(t)
-	if err := os.Remove(filepath.Join(missing.directory, "bin", "windows", "amd64", "ur-engine.exe")); err != nil {
-		t.Fatal(err)
-	}
-	if result := missing.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") {
-		t.Errorf("a zip went on with no amd64 helper: %+v", result)
+// Both zips hold the local engine's helper (DESIGN-COMPUTE §6.5): one missing binary stops the step before the VM boots,
+// and the README names the helper.
+func TestWindowsStepShipsTheEngineOnBothArchitectures(t *testing.T) {
+	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur-engine.exe", "windows/arm64/ur.exe"} {
+		missing := newUrWindowsHarness(t)
+		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
+		if result := missing.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") {
+			t.Errorf("a zip went on without %s: %+v", name, result)
+		}
 	}
 	readme, err := os.ReadFile(filepath.Join(rolloutRoot(t), "ur", "windows", "README.txt"))
 	if err != nil {
@@ -255,7 +255,9 @@ func TestWindowsStepShipsTheEngineOnAmd64Alone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(script), `"amd64\ur-engine.exe"`) {
-		t.Error("sign-ur.ps1 does not sign ur-engine.exe")
+	for _, exe := range []string{`"amd64\ur.exe"`, `"amd64\ur-engine.exe"`, `"arm64\ur.exe"`, `"arm64\ur-engine.exe"`} {
+		if !strings.Contains(string(script), exe) {
+			t.Errorf("sign-ur.ps1 does not sign %s", exe)
+		}
 	}
 }

@@ -1,0 +1,13 @@
+# The Google machine types that the enclave image is measured for: the machine type, its vCPUs, and the processor's
+# protection. These are the ones that the apps' cloud set-up offers for a sealed computer (sidecar's cloud_settings.go;
+# all/cloud_own_test.go holds the two to each other), in the order of the machine types.
+#
+# record-boot.zsh starts the private image on each line before the release is signed: once on snp, and twice on tdx,
+# where one register is of the machine's own settings and two boots must agree on it. `gcpmeasure rows` writes a row of
+# enclave-measurements.json for each line, only where the registers follow from the image itself. A line without its
+# recorded boots makes no file, so a release can't offer a machine that no device would admit.
+#
+# To offer Intel's TDX too, add `c3-standard-4 4 tdx` here and the machine type to sidecar's offer in one release.
+n2d-standard-2 2 snp
+n2d-standard-4 4 snp
+n2d-standard-8 8 snp

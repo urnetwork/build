@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # Publishes a release's AWS images (DESIGN.md §19.11's cloud images, D-OPS-25; DESIGN-COMPUTE.md D-ENC-22;
-# STORAGE-814's T72) in two acts, so nothing unpromoted is ever public:
+# STORAGE-814's T72) in two acts, so nothing is public before its release is signed:
 #
 #   aws-publish.zsh import <role> <version> <raw disk> <home region> [<region>...]
 #   aws-publish.zsh share <version> <ur-cloud-images.json>
@@ -16,11 +16,11 @@
 # region, AMI and name. An AMI of that name that already exists in a region is reused only if its ur:sha256
 # tag is the same digest. Any other is a refusal: an AMI is never replaced.
 #
-# share runs from ur-promote.zsh once both release signatures verify. It checks the whole manifest before
+# share runs from all/ur-cloud-publish.zsh once both release signatures verify. It checks the whole manifest before
 # changing anything. Each region it names must have AMI block public access off. Each AMI must carry the
 # manifest's digest in its ur:sha256 tag. Only then does it add launchPermission for group all to every AMI.
 # AWS deprecates a public AMI two years after its creation. check does share's checks and changes nothing,
-# so ur-promote.zsh can check every cloud before it changes any.
+# so ur-cloud-publish.zsh can check every cloud before it changes any.
 #
 # UR_CLOUD_AWS_STAGING_BUCKET names the import bucket in the home region, the owner's (§23.7), with the
 # vmimport service role the import needs. UR_CLOUD_AWS_TPM_SUPPORT=v2.0 registers NitroTPM support. It stays

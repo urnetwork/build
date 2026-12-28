@@ -286,9 +286,10 @@ func TestDistroSmokeRunsEachDistributionOffline(t *testing.T) {
 	}
 }
 
-// Each package carries ur-engine, the local engine's helper, beside ur, executable, from its own architecture's
-// build (DESIGN-COMPUTE §6.5); a build with no helper for an architecture stops before any package is made.
-func TestLinuxPackagesShipTheEngine(t *testing.T) {
+// Each package carries ur-engine, the local engine's helper (DESIGN-COMPUTE §6.5), and the compiler of Go apps with its library
+// (§58.3) beside ur, the two programs from its own architecture's build; one missing stops the step before any package of that
+// architecture is made.
+func TestLinuxPackagesShipTheEngineAndTheGoCompiler(t *testing.T) {
 	harness := newUrLinuxHarness(t)
 	if result := harness.run(); result.exitCode != 0 {
 		t.Fatalf("build-ur-linux.sh failed: %+v", result)
@@ -300,16 +301,22 @@ func TestLinuxPackagesShipTheEngine(t *testing.T) {
 				t.Errorf("%s package lacks stable link %s", arch, link)
 			}
 		}
-		if !strings.Contains(rendered, "  - src: \"/stage/ur-engine\"\n    dst: /usr/lib/ur/"+urTestVersion+"/ur-engine\n    file_info:\n      mode: 0755\n") {
-			t.Errorf("the %s template does not install ur-engine beside ur:\n%s", arch, rendered)
+		for name, mode := range map[string]string{"ur": "0755", "ur-engine": "0755"} {
+			if !strings.Contains(rendered, "  - src: \"/stage/"+name+"\"\n    dst: /usr/lib/ur/"+urTestVersion+"/"+name+"\n    file_info:\n      mode: "+mode+"\n") {
+				t.Errorf("the %s template does not install %s beside ur:\n%s", arch, name, rendered)
+			}
 		}
 	}
-	missing := newUrLinuxHarness(t)
-	if err := os.Remove(filepath.Join(missing.directory, "bin", "linux", "arm64", "ur-engine")); err != nil {
-		t.Fatal(err)
-	}
-	result := missing.run()
-	if result.exitCode == 0 || !strings.Contains(result.output, "no linux/arm64 ur-engine") {
-		t.Fatalf("a package went on with no helper: %+v", result)
+	for name, says := range map[string]string{
+		"linux/amd64/ur": "no linux/amd64 ur", "linux/arm64/ur-engine": "no linux/arm64 ur-engine",
+	} {
+		missing := newUrLinuxHarness(t)
+		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
+		result := missing.run()
+		if result.exitCode == 0 || !strings.Contains(result.output, says) {
+			t.Fatalf("a package went on without %s: %+v", name, result)
+		}
 	}
 }

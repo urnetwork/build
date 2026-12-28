@@ -14,11 +14,17 @@ import (
 func TestRunBootstrapsWarpctlBeforeLicenseGate(t *testing.T) {
 	// Keep the actual bootstrap and license blocks; intervening site checks
 	// have their own fatal-gate tests and now follow the early deploy preflight.
-	source := componentRegion(t, "# Gradle and deployment guard planning", "# Build both sites") + componentRegion(t, "# license list gate:", "# Dependency vulnerability gate.")
+	source := componentRegion(t, "# Gradle and deployment guard planning", "# Build both sites") + componentRegion(t, "# license list gate:", "# android binding state gate:")
 	setup := `
 WARP_HOME="$BUILD_HOME/workspace"
 mkdir -p "$BUILD_HOME/warp/warpctl"
 release_early_preflight() { return 0; }
+# The toolchain of Go apps is its own step in this region, before the licenses (go_apps_release_test.go).
+go_apps_build() { return 0; }
+mkdir -p "$WARP_HOME/mmm/ur.io/react"
+node() {
+    [[ "$PWD" == "$WARP_HOME/mmm/ur.io/react" && "$1" == scripts/stage-go-toolchain.mjs && "$#" == 2 ]] || return 57
+}
 timeout() {
     [[ "$1 $2" == '--kill-after=10 300' ]] || return 55
     shift 2
@@ -90,6 +96,8 @@ func TestRunAllocatesReleaseVersionAfterLicenseAndTestGates(t *testing.T) {
 	for _, stage := range []string{
 		"error_trap 'build bootstrap warpctl'",
 		"error_trap 'license list check'",
+		"error_trap 'android binding state scan'",
+		`error_trap "local routes copy check: ${(j:, :)local_routes_copy_failed}"`,
 		`builder_message "Build all test candidate passed. A version number can now be assigned."`,
 		`warpctl stage version next release --message="$HOST build all"`,
 		"error_trap 'build warpctl'",

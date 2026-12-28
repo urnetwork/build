@@ -1,7 +1,6 @@
 #!/bin/sh
-# ur's .pkg postinstall (DESIGN.md §4.10, D-CORE-12; plan-REPO-small-readings #7): /usr/local/bin/ur,
-# git-remote-ur and git-credential-ur beside it as links to the bundle's executable at
-# /usr/local/lib/ur/ur.app, the three install.sh makes and ur doctor looks for (DESIGN-COMPUTE §38.16).
+# ur's .pkg postinstall (DESIGN.md §4.10, D-CORE-12; plan-REPO-small-readings #7): ur, git-remote-ur
+# and git-credential-ur in /usr/local/bin as links to the bundle's executable at /usr/local/lib/ur/ur.app.
 # Links, never copies: a copied binary finds no embedded profile beside it, and its restricted
 # entitlements kill it at launch. git runs both helpers from PATH, and ur dispatches on argv[0].
 # Installer passes the target volume as $3; a link names the path as that volume sees itself.

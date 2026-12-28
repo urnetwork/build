@@ -28,6 +28,9 @@
 # epoch's boundary (four for the taskworker) until the ended epoch's root is
 # committed. Each gated promotion checks it after the validator-idle gate.
 source "${${(%):-%x}:A:h}/epoch-freeze.zsh" || return $?
+# The release hold (release-hold.zsh, beside this file), read right before each
+# promotion, after the gates, which can wait for hours.
+source "${${(%):-%x}:A:h}/release-hold.zsh" || return $?
 
 VALIDATOR_IDLE_RPC_URL='https://lite.chain.opentensor.ai'
 VALIDATOR_IDLE_ORIGIN_BLOCK=9423802
@@ -233,12 +236,13 @@ validator_idle_check() {
     fi
 }
 
-# Wait until the validator reads idle before deploying $1 at $2 percent.
+# Wait until the validator reads idle before deploying $1 at $2 percent ($3,
+# when given, names the step instead, as a connect wave names its block).
 # Returns nonzero only when a wait is interrupted.
 validator_idle_gate() {
     local service="$1"
     local percent="$2"
-    local label="${BUILD_ENV}[${percent}%] ${service}"
+    local label="${3:-${BUILD_ENV}[${percent}%] ${service}}"
     local -i started now waited announced=0
     started=$(validator_idle_now)
     while true; do
@@ -292,12 +296,13 @@ validator_idle_gate() {
 warp_rollout_gates() {
     local service="$1"
     local percent="$2"
+    local label="${3:-${BUILD_ENV}[${percent}%] ${service}}"
     local scope=""
     # the taskworker runs the settlement close
     [[ "$service" = taskworker ]] && scope=close
     while true; do
-        validator_idle_gate "$service" "$percent" || return $?
-        epoch_freeze_gate "${BUILD_ENV}[${percent}%] ${service}" "$scope" || return $?
+        validator_idle_gate "$service" "$percent" "$label" || return $?
+        epoch_freeze_gate "$label" "$scope" || return $?
         (( epoch_freeze_waited )) || return 0
     done
 }
@@ -339,7 +344,12 @@ dns_rollout_stop_check() {
         printf '%s waits: no DNS_ROLLOUT_CHECK reads the canary signature and NS serials\n' "$service" >&2
         return 1
     fi
-    local evidence line
+    dns_rollout_tries dns_rollout_clean "$service"
+}
+
+# One reading of the stop rule.
+dns_rollout_clean() {
+    local service="$1" evidence line
     evidence="$(${(z)DNS_ROLLOUT_CHECK} --service=connect --expected-version="$WARP_VERSION")" || return 1
     printf '%s\n' "$evidence"
     for line in "${(@f)evidence}"; do
@@ -347,6 +357,42 @@ dns_rollout_stop_check() {
     done
     printf '%s waits: no ready connect block at %s and clear canary\n' "$service" "$WARP_VERSION" >&2
     return 1
+}
+
+# The first reading, while no block is on the release: connect's whole check.
+dns_rollout_canary_check() {
+    if [[ -z "${SLO_BURN_CHECK:-}" ]]; then
+        warp_rollout_gate connect
+        return $?
+    fi
+    dns_rollout_tries warp_rollout_gate connect
+}
+
+# Read "$@" until it succeeds. One reading asks dozens of questions over UDP, and
+# one lost packet must not end a release.
+DNS_ROLLOUT_TRIES=3
+DNS_ROLLOUT_RETRY_SECONDS=60
+dns_rollout_tries() {
+    local -i try
+    for (( try = 1; ; try++ )); do
+        "$@" && return 0
+        (( try < DNS_ROLLOUT_TRIES )) || return 1
+        print -r -- "the DNS stop rule does not read clean (${try} of ${DNS_ROLLOUT_TRIES}); again in ${DNS_ROLLOUT_RETRY_SECONDS} s"
+        sleep "$DNS_ROLLOUT_RETRY_SECONDS" || return 1
+    done
+}
+
+# A deploy returns before its block restarts, so the stop rule read right after
+# it reads the process of before. Wait until the last connect block or signer
+# has run as long as connect's own waves leave between two blocks.
+DNS_ROLLOUT_LAST=0
+dns_rollout_settle() {
+    local -i wait
+    (( DNS_ROLLOUT_LAST > 0 )) || return 0
+    (( wait = DNS_ROLLOUT_LAST + CONNECT_WAVE_MIN_SECONDS - $(validator_idle_now) )) || true
+    (( wait > 0 )) || return 0
+    print -r -- "$1 waits ${wait} s, until the stop rule reads what was deployed last"
+    sleep "$wait"
 }
 
 # Whether this release holds connect's waves and the NS edges' signers on the
@@ -371,7 +417,9 @@ dns_ns_signer() {
 # signers, in its order. A name DNS_NS_SIGNERS gives that services.yml does not
 # run, or gives twice, fails closed (64), and so does a release holding the zone
 # with signers and no DNS_NS_SIGNERS (65), since an NS edge's signer would deploy
-# unheld.
+# unheld. With signers DNSEDGE_ROLLOUT has to be 0 or 1 (65): a release that is
+# run again, or a rollout finished by hand, would otherwise forget the hold. The
+# early preflight reads this list too, before anything is built.
 dns_signer_services() {
     local listed service
     local -a signers ns_signers ordered seen
@@ -391,6 +439,10 @@ dns_signer_services() {
         fi
         seen+=("$service")
     done
+    if (( ${#signers} )) && [[ "${DNSEDGE_ROLLOUT:-}" != [01] ]]; then
+        printf 'the dns signers wait: set DNSEDGE_ROLLOUT=1 if connect serves the zone (sidecar.yml turns dnsedge on), so that the DNS stop rule is read, or DNSEDGE_ROLLOUT=0 if it does not yet\n' >&2
+        return 65
+    fi
     if dns_rollout_holds && (( ${#signers} && ! ${#ns_signers} )); then
         printf 'the dns signers wait: DNS_NS_SIGNERS names no NS edge signer while DNSEDGE_ROLLOUT=1\n' >&2
         return 65
@@ -402,9 +454,36 @@ dns_signer_services() {
     (( ${#ordered} == 0 )) || printf '%s\n' "${ordered[@]}"
 }
 
+# Deploy the signers, in dns_signer_services' order.
+warp_rollout_dns_signers() {
+    local service
+    for service in "$@"; do
+        warp_rollout_deploy "$service" 100 || return $?
+    done
+}
+
+# The signers of a held zone, after connect's own waves. They go only once every
+# connect block is on the release: a block and its host's signer are of one
+# build, and connect may have held blocks back or left one on a newer build.
+warp_rollout_dns_signers_after_connect() {
+    local block
+    local -a behind
+    (( $# )) || return 0
+    connect_wave_list || return $?
+    for block in "${connect_wave_blocks[@]}"; do
+        [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || behind+=("$block")
+    done
+    if (( ${#behind} )); then
+        builder_message "warning: ${BUILD_ENV} dns signers stay on their current build, since connect ${(j:, :)behind} is not on ${WARP_VERSION}. They follow connect: in the next release, or with finish-connect-rollout.zsh"
+        return 0
+    fi
+    warp_rollout_dns_signers "$@"
+}
+
 # The sidecar's services, whose SLO burn gates every rollout wave they are in
-# (D-OPS-9, §19.8; OPS-M3-02).
-sidecar_burn_gated_services=(evs gkm sockets dns tlsedge mxedge mxedge-platform smtpedge)
+# (D-OPS-9, §19.8; OPS-M3-02). feedback is none of them: §19.8 gives it no SLO,
+# so the monitor has nothing to read for it.
+sidecar_burn_gated_services=(evs gkm sockets dns tlsedge mxedge mxedge-platform smtpedge compute searchsigner)
 
 # D-OPS-9's stop before a wave: SLO_BURN_CHECK names a command that takes
 # --service=<svc> and exits 0 only while the service's SLOs read clear, which is
@@ -428,6 +507,24 @@ warp_rollout_gate() {
     ${(z)SLO_BURN_CHECK} --service="$service"
 }
 
+# The services that an env need not run. searchsigner needs two hosts and a
+# database of its own, feedback the support host's name. run.sh builds their
+# images with every release, and a release deploys the ones that the env's
+# services.yml runs, since warpctl deploy stops on a service with no blocks.
+rollout_optional_services=(feedback searchsigner)
+
+# The optional services that services.yml runs, one a line, as `warpctl ls
+# config-services` lists them. A list that cannot be read fails closed.
+warp_rollout_optional_services() {
+    local listed service
+    local -a running
+    listed="$(warpctl ls config-services "$BUILD_ENV")" || return $?
+    running=(${(f)listed})
+    for service in "${rollout_optional_services[@]}"; do
+        (( ! ${running[(Ie)$service]} )) || printf '%s\n' "$service"
+    done
+}
+
 # Every promotion except config-updater's waits for the validator-idle gate
 # and the epoch freeze (warp_rollout_gates); preflight never does.
 warp_rollout_deploy() {
@@ -436,7 +533,8 @@ warp_rollout_deploy() {
     local -a deploy_args
     local success_suffix=""
     local gated=yes
-    local code
+    local stop_rule=""
+    local code output
 
     deploy_args=(
         deploy
@@ -454,16 +552,16 @@ warp_rollout_deploy() {
             ;;
         lb|proxy|gossip)
             ;;
-        smtpedge|dnssigner-?*)
-            # a preflight checks the class alone; an NS edge's signer reads the
-            # stop rule at deploy time while the release holds the zone
-            if [[ "$service" == dnssigner-?* && "${3:-}" != preflight ]] && dns_rollout_holds && dns_ns_signer "$service" && ! dns_rollout_stop_check "$service"; then
-                return 65
+        smtpedge|searchsigner|dnssigner-?*)
+            # an NS edge's signer reads the stop rule right before its deploy while
+            # the release holds the zone; a preflight checks the class alone
+            if [[ "$service" == dnssigner-?* ]] && dns_rollout_holds && dns_ns_signer "$service"; then
+                stop_rule=yes
             fi
             deploy_args+=(--initialize-unset)
             success_suffix=" (initialize unset)"
             ;;
-        mmm|evs|gkm|sockets|dns|tlsedge|mxedge|mxedge-platform)
+        mmm|evs|gkm|sockets|dns|tlsedge|mxedge|mxedge-platform|compute|feedback)
             # Newly added blocks have no selector or old-LB status route. The
             # opt-in initializes only absent records, then recognizes this
             # release's completed initialization in later cumulative waves.
@@ -486,18 +584,152 @@ warp_rollout_deploy() {
         deploy_args+=(--preflight)
         if [[ "${4:-}" = future ]]; then deploy_args+=(--allow-missing-image); fi
     elif [[ "$gated" = yes ]]; then
+        if [[ -n "$stop_rule" ]]; then
+            dns_rollout_settle "$service" || return $?
+        fi
         warp_rollout_gates "$service" "$percent" || return $?
+        # after the gates, which can wait for hours
+        if [[ -n "$stop_rule" ]] && ! dns_rollout_stop_check "$service"; then
+            builder_message "warning: ${BUILD_ENV} ${service} stays on its current build: the DNS stop rule does not read clean (the build log says why). Nothing is rolled back. $(connect_wave_finish_text)"
+            return 65
+        fi
     fi
 
-    warpctl "${deploy_args[@]}"
-    code=$?
+    if [[ "${3:-}" != preflight ]]; then
+        release_hold_check "${BUILD_ENV}[${percent}%] ${service}" || return $?
+    fi
+    if [[ "$service" = config-updater && "${3:-}" != preflight ]]; then
+        # its output names the hosts that warp_rollout_config_wait waits for
+        output=$(warpctl "${deploy_args[@]}" 2>&1)
+        code=$?
+        print -r -- "$output"
+        warp_rollout_config_blocks "$output"
+    else
+        warpctl "${deploy_args[@]}"
+        code=$?
+    fi
     if (( code != 0 )); then
         return "$code"
     fi
 
     if [[ "${3:-}" = preflight ]]; then return 0; fi
+    case "$service" in
+        connect|dnssigner-?*) DNS_ROLLOUT_LAST=$(validator_idle_now) ;;
+    esac
 
     builder_message "${BUILD_ENV}[${percent}%] ${service} \`${EXTERNAL_WARP_VERSION}\` deployed${success_suffix}"
+}
+
+# The release's config on every host before the first wave. A config with the
+# models in it takes a host minutes, and a block that starts before it restarts
+# once more when it arrives (warp's holdConfigVersion), past the validator-idle
+# gate and the epoch freeze.
+#
+# config-updater has one block a host and no status route, so each host's own
+# log says how it went, in one closing line for each version (warp's
+# config-updater/main.go):
+#   Config version <version> is complete.
+#   Config version <version> failed: <reason>
+# The line stays true, so one from an earlier run of the same release counts: a
+# host that has the version starts no updater for it again.
+ROLLOUT_CONFIG_POLL_SECONDS=20
+ROLLOUT_CONFIG_CAP_SECONDS=1800
+ROLLOUT_CONFIG_LOOKBACK=72h
+# the blocks that config-updater's promotion named, one a host
+ROLLOUT_CONFIG_BLOCKS=()
+
+# Read the blocks from the output of config-updater's `warpctl deploy`, which
+# names each as "Deployed <image> -> <image>:<block>-latest".
+warp_rollout_config_blocks() {
+    local line
+    local -a match mbegin mend
+    ROLLOUT_CONFIG_BLOCKS=()
+    for line in "${(@f)1}"; do
+        if [[ "$line" =~ 'Deployed [^ ]+ -> [^ ]+:([A-Za-z0-9._-]+)-latest$' ]]; then
+            ROLLOUT_CONFIG_BLOCKS+=("$match[1]")
+        fi
+    done
+    ROLLOUT_CONFIG_BLOCKS=("${(@u)ROLLOUT_CONFIG_BLOCKS}")
+}
+
+# Set reply to the last line that starts with $1 for each block of
+# config-updater, as block and line in turn. Nonzero when the log is unreadable.
+warp_rollout_config_lines() {
+    local answer line
+    local -A found
+    local -a match mbegin mend
+    reply=()
+    answer=$(warpctl logs "$BUILD_ENV" config-updater "--query=$1" "--since=$ROLLOUT_CONFIG_LOOKBACK" 2>/dev/null) || return 1
+    for line in "${(@f)answer}"; do
+        if [[ "$line" =~ '\[config-updater\]\[([^]]+)\]' ]]; then
+            found[$match[1]]="$1${line#*"$1"}"
+        fi
+    done
+    reply=("${(@kv)found}")
+}
+
+# Wait until each host has the release's config, for at most
+# ROLLOUT_CONFIG_CAP_SECONDS. A host that is down, or a log that cannot be
+# read, holds a release no longer than that: then the rollout goes on with a
+# warning that names the hosts. Returns nonzero only when a wait is interrupted.
+warp_rollout_config_wait() {
+    local label="${BUILD_ENV}: config \`${EXTERNAL_WARP_VERSION}\`"
+    local block unread
+    local -A complete failed
+    local -a missing waiting reply
+    local -i started now waited announced=0
+    if (( ! ${#ROLLOUT_CONFIG_BLOCKS} )); then
+        builder_message "warning: ${label}: warpctl named no host for it, so the rollout goes on without knowing whether the hosts have it"
+        return 0
+    fi
+    started=$(validator_idle_now)
+    while true; do
+        unread=""
+        if warp_rollout_config_lines "Config version ${WARP_VERSION} is complete."; then
+            complete=("${(@)reply}")
+        else
+            unread=yes
+        fi
+        missing=()
+        for block in "${ROLLOUT_CONFIG_BLOCKS[@]}"; do
+            (( ${+complete[$block]} )) || missing+=("$block")
+        done
+        now=$(validator_idle_now)
+        waited=$(( now - started ))
+        if (( ! ${#missing} )); then
+            if (( announced )); then
+                builder_message "${label} is on all ${#ROLLOUT_CONFIG_BLOCKS} hosts after $(( (waited + 59) / 60 )) min"
+            else
+                builder_message "${label} is on all ${#ROLLOUT_CONFIG_BLOCKS} hosts"
+            fi
+            return 0
+        fi
+        # an updater that failed ends and is not started again for this version
+        waiting=("${missing[@]}")
+        if [[ -z "$unread" ]] && warp_rollout_config_lines "Config version ${WARP_VERSION} failed: "; then
+            local -A lines=("${(@)reply}")
+            waiting=()
+            for block in "${missing[@]}"; do
+                if (( ! ${+lines[$block]} )); then
+                    waiting+=("$block")
+                elif (( ! ${+failed[$block]} )); then
+                    failed[$block]=yes
+                    builder_message "warning: ${label} is not on ${block}: ${lines[$block]}"
+                fi
+            done
+        fi
+        if (( ! ${#waiting} || waited >= ROLLOUT_CONFIG_CAP_SECONDS )); then
+            builder_message "warning: ${label} is missing on ${(j:, :)missing} after $(( waited / 60 )) min${unread:+ (the hosts' log is unreadable)}. The rollout goes on: a service there starts with the config before it, and restarts once if this one still arrives."
+            return 0
+        fi
+        if (( ! announced )); then
+            announced=1
+            builder_message "${label}: waiting for ${#waiting} of ${#ROLLOUT_CONFIG_BLOCKS} hosts before the first wave"
+        else
+            print -r -- "${label}: still waiting ($(( waited / 60 )) min) for ${(j:, :)waiting}"
+        fi
+        sleep "$ROLLOUT_CONFIG_POLL_SECONDS" || return $?
+    done
 }
 
 # Sample the rollout boundary and do not report it or advance after a failure.
@@ -515,13 +747,560 @@ warp_rollout_sample() {
     builder_message "${BUILD_ENV}[${percent}%] services: \`\`\`${sampled_versions}\`\`\`"
 }
 
+# Connect waves (2026-12-17).
+#
+# Every nightly rollout made Main's database queue. A connect block runs one
+# connect on every edge and holds about a quarter of the clients (beta about
+# 1%), and when it restarts its clients reconnect, which opens sessions and
+# contracts. The cumulative waves restarted connect's blocks about three
+# minutes apart, so their reconnects overlapped: on 2026-12-17 all of
+# connect restarted within 15 minutes, its clients fell from 270k to 199k,
+# and up to 15% of api requests took over 5 s for 16 minutes, until the last
+# old processes drained (on 2026-12-13, 16 minutes at up to 18%). One block
+# on its own (2026-12-15) cost about 4 minutes at up to 9%
+# (factury postmortem/2026-12-17-rollout-reconnect-waves.md).
+#
+# So connect leaves the cumulative waves and rolls after them, one block per
+# wave, in warpctl's block order (the order --percent takes). Before each
+# wave, the first one included:
+#   - at least CONNECT_WAVE_MIN_SECONDS since the previous wave (the first
+#     wave counts from the other services' last one);
+#   - the earlier waves have drained: clients still on an older connect in the
+#     blocks already on this release are at most CONNECT_WAVE_DRAINED_PERCENT
+#     of all connect clients (connect moves its clients off in about 5
+#     minutes, or at its drain's pace, about 11 for a full block; the emptied
+#     old process can linger for a while);
+#   - Main is healthy over the last 5 minutes: under
+#     CONNECT_WAVE_API_SLOW_PERCENT of api requests over 5 s, PgBouncer's
+#     waiting clients under CONNECT_WAVE_PGBOUNCER_WAITING on average, and
+#     the oldest pending debit under CONNECT_WAVE_DEBIT_OLDEST_SECONDS;
+#   - the block's drain would keep the database primary's CPU busy under
+#     CONNECT_WAVE_DB_CPU_PEAK (below).
+#
+# The database primary's CPU (2026-12-21). A block's drain moves its clients
+# to the other blocks, and each reconnect's admission and contracts write to
+# the database. Past about 0.91 busy over 5 minutes the pools queue: of the 15
+# blocks restarted from 2026-12-19 to 2026-12-21, the four whose drains took
+# the primary to 0.91-0.94 held the api's p95 at 1.7-5 s, for up to six
+# minutes, though api latency, PgBouncer and the debits had read healthy just
+# before; the other eleven kept it under 1 s. What a drain adds follows how
+# fast it moves its clients: about CONNECT_WAVE_DB_CPU_PER_RECONNECT for each
+# one a second, so 0.10-0.17 for a full block of about 150k residents moved
+# within 4 min 30 s. One of the four started from 0.78, so no limit on the
+# primary's present CPU alone both holds such a block and lets a gentler one
+# start on a busy night.
+#
+# So a wave starts only while the primary's CPU over the last 5 minutes plus
+# what this block's drain will add is under CONNECT_WAVE_DB_CPU_PEAK. The
+# drain runs the code of the build the block runs now, not the release's, so
+# its rate is read from the block's running processes: each moves its clients
+# within CONNECT_WAVE_DRAIN_SECONDS, however many it holds, but one that
+# publishes its drain's pace (urnetwork_connect_drain_migrations_per_second)
+# moves no more than that many a second. A full block then starts under about
+# 0.76 on a build without a pace and under about 0.84 on one of six processes
+# at 40 a second. (A process of a few thousand clients moves them in two
+# minutes instead, which for beta's six adds under 0.01.) The primary is the
+# host whose Postgres exporter reads pg_replication_is_replica 0, so no host
+# is named here.
+#
+# Then come the validator-idle gate and the epoch freeze, as for every
+# promotion. The reads come from Mimir through Grafana with the validator
+# gate's credential, and a reading that cannot be used waits like a bad one.
+# A wave that cannot open within CONNECT_WAVE_CAP_SECONDS, or any wave once the
+# connect rollout has run CONNECT_WAVE_BUDGET_SECONDS, holds the remaining
+# blocks on their current build and says so. The rollout then ends without
+# them: nothing is rolled back, and the next release's rollout promotes them
+# (--only-older), unless finish-connect-rollout.zsh does by hand first, one
+# block per wave through these checks. (One warpctl deploy naming several
+# blocks restarts them all at once.)
+#
+# The windows (2026-12-22). The primary has room for a full block's drain at
+# some hours only. Replayed on 2026-12-15 and 2026-12-19 to 2026-12-21, this
+# gate restarted every block on each day when the waves began from 07:00Z to
+# 08:15Z or from 20:00Z to 21:30Z, and as few as one of five from 10:00Z to
+# 19:00Z. So a nightly starts at any hour, for its other services, and
+# connect's waves begin only inside CONNECT_WAVE_WINDOWS. A rollout that comes
+# to connect outside them waits for the next one, 11 h 45 min at most, and
+# says every 15 minutes what it waits for and until when. Creating the file
+# $WARP_HOME/connect-waves-now while it waits begins the waves at once; every
+# check above still holds each block. After a wait nothing read before it is
+# used.
+#
+# No wave starts in CONNECT_WAVE_NIGHT, whoever began the waves. At 00:00Z the
+# day's data grant writes about 5 million rows in one transaction, 21-22
+# minutes long, and must commit before 01:00Z or the networks on the free plan
+# have no data; the api is slowest then too. From 01:00Z the night's exports
+# read the primary. The clock is read at every check and again right before
+# each deploy. The blocks left when the night comes wait for the next window.
+CONNECT_WAVE_MIN_SECONDS=600
+CONNECT_WAVE_POLL_SECONDS=60
+CONNECT_WAVE_CAP_SECONDS=3600
+CONNECT_WAVE_BUDGET_SECONDS=10800
+CONNECT_WAVE_DRAINED_PERCENT=1
+CONNECT_WAVE_API_SLOW_PERCENT=0.5
+CONNECT_WAVE_PGBOUNCER_WAITING=200
+CONNECT_WAVE_DEBIT_OLDEST_SECONDS=300
+CONNECT_WAVE_DB_CPU_PEAK=0.91
+CONNECT_WAVE_DB_CPU_PER_RECONNECT=0.00027
+CONNECT_WAVE_DRAIN_SECONDS=270
+# UTC: when connect's waves may begin, each window's first and last minute,
+# and the hours no wave starts in, the last minute excepted
+typeset -ga CONNECT_WAVE_WINDOWS=(07:00 08:15 20:00 21:30)
+typeset -ga CONNECT_WAVE_NIGHT=(23:30 04:50)
+CONNECT_WAVE_NIGHT_WHY="no wave starts from 23:30Z to 04:50Z, while the day's data grant and the night's exports use the database primary"
+CONNECT_WAVE_REPORT_SECONDS=900
+CONNECT_WAVE_WAIT_POLL_SECONDS=60
+# Releases before 2026.12.18 keep connect in the cumulative waves: the
+# 2026.12.17 release rolls on 2026-12-18, the morning of SN25 epoch 10's
+# close, with the rollout it was built with. Remove this after that rollout.
+CONNECT_WAVES_FROM=20261218
+# connect's blocks in warpctl's order, and the version each is promoted to
+typeset -ga connect_wave_blocks
+typeset -gA connect_wave_versions
+# when the connect rollout and its latest wave started
+CONNECT_WAVE_STARTED=0
+CONNECT_WAVE_LAST=0
+# set by connect_wave_gate to why the remaining blocks hold, and to yes when
+# only the night holds them, so they wait for the next window
+connect_wave_night=""
+connect_wave_held=""
+
+# Whether this release rolls connect in waves (see CONNECT_WAVES_FROM). A
+# version whose date cannot be read does.
+connect_waves_apply() {
+    local base="${WARP_VERSION%%+*}"
+    local -a parts
+    parts=("${(@s:.:)base}")
+    if (( ${#parts} != 3 )) || [[ ! "${parts[1]}${parts[2]}${parts[3]}" =~ '^[0-9]+$' ]]; then
+        return 0
+    fi
+    (( parts[1] * 10000 + parts[2] * 100 + parts[3] >= CONNECT_WAVES_FROM ))
+}
+
+# Read connect's blocks, in warpctl's order, and the version each block's
+# deployment selector holds, into connect_wave_blocks and
+# connect_wave_versions.
+connect_wave_list() {
+    local listing line
+    local code
+    listing="$(warpctl ls versions "$BUILD_ENV" connect)"
+    code=$?
+    if (( code != 0 )); then
+        return "$code"
+    fi
+    connect_wave_blocks=()
+    connect_wave_versions=()
+    for line in "${(@f)listing}"; do
+        if [[ "$line" =~ '^\[connect\]\[([A-Za-z0-9_-]+)\] ([^ ]+)$' ]]; then
+            connect_wave_blocks+=("${match[1]}")
+            connect_wave_versions[${match[1]}]="${match[2]}"
+        fi
+    done
+    if (( ${#connect_wave_blocks} == 0 )); then
+        builder_message "error: ${BUILD_ENV} connect: warpctl lists no connect blocks"
+        return 65
+    fi
+}
+
+# REPLY: the blocks already on this release, as a Prometheus alternation.
+connect_wave_promoted() {
+    local block
+    local -a promoted
+    for block in "${connect_wave_blocks[@]}"; do
+        [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] && promoted+=("$block")
+    done
+    REPLY="${(j:|:)promoted}"
+}
+
+# REPLY: the clients a second that restarting block $1 moves to the other
+# blocks, as a Prometheus expression: the sum over the block's running
+# processes of what each one's drain moves (see The database primary's CPU). A
+# process's clients are its residents, the ones its drain moves. A block that
+# reports no residents has no value, and the reading waits.
+connect_wave_reconnects() {
+    local series="{env=\"${BUILD_ENV}\",job=\"connect\",block=\"$1\"}"
+    local residents="sum by (host, block, instance) (urnetwork_connect_resident_clients${series})"
+    local pace="(max by (host, block, instance) (urnetwork_connect_drain_migrations_per_second${series}) > 0)"
+    local rate="${residents} / ${CONNECT_WAVE_DRAIN_SECONDS}"
+    # the lesser of the two for a process with a pace, then the rate alone for
+    # the others
+    REPLY="sum((${rate} < ${pace}) or (${pace} and ${residents}) or (${rate}))"
+}
+
+# The one query a reading makes before block $2's wave, with the blocks in the
+# alternation $1 promoted: each check is a series labeled by its name.
+connect_wave_query() {
+    local promoted="$1"
+    connect_wave_reconnects "$2"
+    local reconnects="$REPLY"
+    local env="env=\"${BUILD_ENV}\""
+    print -r -- "label_replace(100 * (1 - sum(rate(urnetwork_http_request_duration_seconds_bucket{${env},job=\"api\",le=\"5\"}[5m])) / sum(rate(urnetwork_http_request_duration_seconds_count{${env},job=\"api\"}[5m]))), \"check\", \"api_slow_percent\", \"\", \"\") or label_replace(avg_over_time(sum(pgbouncer_pool_clients_waiting{${env}})[5m:15s]), \"check\", \"pgbouncer_waiting\", \"\", \"\") or label_replace(max(urnetwork_transfer_debit_oldest_seconds{${env},state=\"pending\"}), \"check\", \"debit_oldest_seconds\", \"\", \"\") or label_replace(1 - avg(rate(node_cpu_seconds_total{${env},job=\"node\",mode=\"idle\"}[5m]) and on (host) (pg_replication_is_replica{${env},job=\"postgres\"} == 0)), \"check\", \"db_cpu\", \"\", \"\") or label_replace(${reconnects}, \"check\", \"reconnects\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"}), \"check\", \"connect_clients\", \"\", \"\") or label_replace(sum(urnetwork_connect_connected_clients{${env},job=\"connect\"} and on (host, block, instance) urnetwork_build_info{${env},service=\"connect\",block=~\"${promoted}\",version!=\"${WARP_VERSION}\"}) or vector(0), \"check\", \"old_clients\", \"\", \"\")"
+}
+
+# One reading before block $2's wave at unix time $1. Sets connect_wave_state
+# (open, wait), connect_wave_reason, and connect_wave_signal: window while
+# the previous wave's minimum time runs, health once Main was read.
+connect_wave_check() {
+    local -i now="$1"
+    local block="$2"
+    local -i since=$(( now - CONNECT_WAVE_LAST ))
+    local answer lines line name value
+    local -a fields waits
+    local -A values
+    local -i code
+    local api pgbouncer debit dbcpu reconnects dbcpu_peak clients old reading
+    connect_wave_state=wait
+    connect_wave_signal=window
+    if (( since < CONNECT_WAVE_MIN_SECONDS )); then
+        connect_wave_reason="$(( since / 60 )) min since the previous wave; each wave gets $(( CONNECT_WAVE_MIN_SECONDS / 60 )) min"
+        return 0
+    fi
+    connect_wave_signal=health
+    connect_wave_promoted
+    answer=$(validator_idle_prometheus "$(connect_wave_query "$REPLY" "$block")")
+    code=$?
+    if (( code == 64 )); then
+        connect_wave_reason="Main's health is unreadable: the Grafana admin credential is unreadable"
+        return 0
+    elif (( code != 0 )); then
+        connect_wave_reason="Main's health is unreadable (Grafana curl exit $code)"
+        return 0
+    fi
+    lines=$(print -r -- "$answer" | jq -r 'if .status == "success" then .data.result[] | [(.metric.check // ""), (.value[1] // "")] | @tsv else error("query failed") end' 2>/dev/null)
+    if (( $? != 0 )); then
+        connect_wave_reason="Main's health is unreadable (not a Prometheus answer)"
+        return 0
+    fi
+    for line in "${(@f)lines}"; do
+        [[ -n "$line" ]] || continue
+        fields=("${(@ps:\t:)line}")
+        [[ -n "${fields[1]:-}" ]] || continue
+        values[${fields[1]}]="${fields[2]:-}"
+    done
+    for name in api_slow_percent pgbouncer_waiting debit_oldest_seconds db_cpu reconnects connect_clients old_clients; do
+        value="${values[$name]:-}"
+        if [[ ! "$value" =~ '^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' ]]; then
+            connect_wave_reason="Main's health is unreadable (no usable ${name})"
+            return 0
+        fi
+    done
+    api="${values[api_slow_percent]}"
+    pgbouncer="${values[pgbouncer_waiting]}"
+    debit="${values[debit_oldest_seconds]}"
+    dbcpu="${values[db_cpu]}"
+    reconnects="${values[reconnects]}"
+    dbcpu_peak=$(( dbcpu + reconnects * CONNECT_WAVE_DB_CPU_PER_RECONNECT ))
+    clients="${values[connect_clients]}"
+    old="${values[old_clients]}"
+    if (( clients <= 0 )); then
+        connect_wave_reason="Main's health is unreadable (no connect clients reported)"
+        return 0
+    fi
+    reading="api over 5 s $(printf '%.2f' "$api")%, PgBouncer waiting $(printf '%.0f' "$pgbouncer"), oldest debit $(printf '%.0f' "$debit") s, database primary CPU $(printf '%.2f' "$dbcpu") and $(printf '%.2f' "$dbcpu_peak") with this block's $(printf '%.0f' "$reconnects") reconnects a second, $(printf '%.0f' "$old") of $(printf '%.0f' "$clients") connect clients ($(printf '%.1f' $(( old * 100.0 / clients )))%) still on older processes of the promoted blocks"
+    (( old * 100.0 <= CONNECT_WAVE_DRAINED_PERCENT * clients )) || waits+=("the previous wave has not drained")
+    (( api < CONNECT_WAVE_API_SLOW_PERCENT )) || waits+=("api requests over 5 s at or above ${CONNECT_WAVE_API_SLOW_PERCENT}%")
+    (( pgbouncer < CONNECT_WAVE_PGBOUNCER_WAITING )) || waits+=("PgBouncer waiting at or above ${CONNECT_WAVE_PGBOUNCER_WAITING}")
+    (( debit < CONNECT_WAVE_DEBIT_OLDEST_SECONDS )) || waits+=("oldest debit at or above ${CONNECT_WAVE_DEBIT_OLDEST_SECONDS} s")
+    (( dbcpu_peak < CONNECT_WAVE_DB_CPU_PEAK )) || waits+=("database primary CPU at or above ${CONNECT_WAVE_DB_CPU_PEAK} once this block drains")
+    if (( ${#waits} )); then
+        connect_wave_reason="${(j:; :)waits} (${reading})"
+        return 0
+    fi
+    connect_wave_state=open
+    connect_wave_reason="$reading"
+}
+
+# Wait for block $2's connect wave, labeled $1; $3 set when this reads again
+# after a validator or freeze wait. Sets connect_wave_held to why the
+# remaining blocks hold, or empty to go on. Returns nonzero only when a wait is
+# interrupted.
+connect_wave_gate() {
+    local label="$1"
+    local block="$2"
+    local again="${3:-}"
+    local -i started now waited announced=0 remaining
+    connect_wave_held=""
+    connect_wave_night=""
+    started=$(validator_idle_now)
+    while true; do
+        now=$(validator_idle_now)
+        waited=$(( now - started ))
+        if connect_wave_night_ends "$now"; then
+            connect_wave_night=yes
+            connect_wave_held="$CONNECT_WAVE_NIGHT_WHY"
+            return 0
+        fi
+        if (( now - CONNECT_WAVE_STARTED >= CONNECT_WAVE_BUDGET_SECONDS )); then
+            connect_wave_held="the connect rollout has run $(( (now - CONNECT_WAVE_STARTED) / 60 )) min, past its $(( CONNECT_WAVE_BUDGET_SECONDS / 60 )) min budget"
+            return 0
+        fi
+        connect_wave_check "$now" "$block"
+        if [[ "$connect_wave_state" = open ]]; then
+            if [[ -n "$again" ]]; then
+                print -r -- "${label}: Main still healthy: ${connect_wave_reason}"
+            else
+                builder_message "${label}: wave opens after $(( (waited + 59) / 60 )) min: ${connect_wave_reason}"
+            fi
+            return 0
+        fi
+        if (( waited >= CONNECT_WAVE_CAP_SECONDS )); then
+            connect_wave_held="the wave waited $(( waited / 60 )) min: ${connect_wave_reason}"
+            return 0
+        fi
+        if [[ "$connect_wave_signal" = window ]]; then
+            # nothing to read until the wave's minimum time has run
+            remaining=$(( CONNECT_WAVE_LAST + CONNECT_WAVE_MIN_SECONDS - now ))
+            print -r -- "${label}: waiting: ${connect_wave_reason}"
+            sleep "$remaining" || return $?
+            continue
+        fi
+        if (( ! announced )); then
+            announced=1
+            builder_message "${label}: waiting: ${connect_wave_reason}"
+        else
+            print -r -- "${label}: still waiting ($(( waited / 60 )) min): ${connect_wave_reason}"
+        fi
+        sleep "$CONNECT_WAVE_POLL_SECONDS" || return $?
+    done
+}
+
+# REPLY: the first time at or after unix time $1 that the UTC clock reads $2
+# (HH:MM).
+connect_wave_next() {
+    local -i at=$(( $1 - $1 % 86400 + 10#${2%:*} * 3600 + 10#${2#*:} * 60 ))
+    (( at >= $1 )) || at+=86400
+    REPLY=$at
+}
+
+# reply: the first and last minute of the window unix time $1 is in, or of the
+# next one, and the unix time it opens, no later than $1 when inside.
+connect_wave_next_window() {
+    local -i now="$1" index opens latest best=0
+    reply=()
+    for (( index = 1; index < ${#CONNECT_WAVE_WINDOWS}; index += 2 )); do
+        connect_wave_next "$now" "${CONNECT_WAVE_WINDOWS[index+1]}"
+        latest=$REPLY
+        # the opening before that last minute
+        connect_wave_next $(( latest - 86399 )) "${CONNECT_WAVE_WINDOWS[index]}"
+        opens=$REPLY
+        if (( best == 0 || opens < best )); then
+            best=$opens
+            reply=("${CONNECT_WAVE_WINDOWS[index]}Z" "${CONNECT_WAVE_WINDOWS[index+1]}Z" "$opens")
+        fi
+    done
+}
+
+# Wait until unix time $1, $2 on the clock, for $3: said at the start and
+# every CONNECT_WAVE_REPORT_SECONDS, so a wait never looks like a stuck build.
+# A file $4 created meanwhile ends the wait; $4 empty, nothing does.
+connect_wave_wait() {
+    local -i opens="$1" now left printed
+    local clock="$2" what="$3" skip="$4"
+    local label="${BUILD_ENV} connect"
+    local how="Nothing ends this wait early."
+    [[ -n "$skip" ]] && how="To start them now, with every other check kept, run on the builder: touch ${(q)skip}"
+    now=$(validator_idle_now)
+    left=$(( opens - now ))
+    builder_message "${label}: waiting until ${clock}, $(( left / 3600 )) h $(( left % 3600 / 60 )) min from now: ${what}. Every other service is deployed. ${how}"
+    printed=$now
+    while (( now < opens )); do
+        if [[ -n "$skip" && -e "$skip" ]]; then
+            rm -f -- "$skip"
+            builder_message "${label}: the wait until ${clock} ends now: ${skip} was created"
+            return 0
+        fi
+        left=$(( opens - now ))
+        if (( now - printed >= CONNECT_WAVE_REPORT_SECONDS )); then
+            printed=$now
+            print -r -- "${label}: not stuck, still waiting until ${clock}, $(( left / 3600 )) h $(( left % 3600 / 60 )) min from now: ${what}. ${how}"
+        fi
+        sleep $(( left < CONNECT_WAVE_WAIT_POLL_SECONDS ? left : CONNECT_WAVE_WAIT_POLL_SECONDS )) || return $?
+        now=$(validator_idle_now)
+    done
+    builder_message "${label}: it is ${clock}; the waves begin"
+}
+
+# Wait for the hours connect's waves may begin in (The windows).
+connect_wave_window() {
+    local skip="${WARP_HOME}/connect-waves-now"
+    local -i now
+    now=$(validator_idle_now)
+    connect_wave_next_window "$now"
+    if (( now >= reply[3] )); then
+        print -r -- "${BUILD_ENV} connect: inside the waves' window, ${reply[1]} to ${reply[2]}"
+        return 0
+    fi
+    # only a request made while this rollout waits counts
+    if [[ -e "$skip" ]]; then
+        rm -f -- "$skip"
+        builder_message "${BUILD_ENV} connect: ignored and removed ${skip}, which was there before the wait"
+    fi
+    connect_wave_wait "${reply[3]}" "${reply[1]}" "connect's waves begin only from ${reply[1]} to ${reply[2]}, when the database primary has room for them" "$skip"
+}
+
+# True while unix time $1 is in the night (CONNECT_WAVE_NIGHT). REPLY: the
+# unix time that night ends.
+connect_wave_night_ends() {
+    local -i now="$1" ends
+    connect_wave_next "$(( now + 1 ))" "${CONNECT_WAVE_NIGHT[2]}"
+    ends=$REPLY
+    # in the night when it ends before it next begins
+    connect_wave_next "$(( now + 1 ))" "${CONNECT_WAVE_NIGHT[1]}"
+    local -i begins=$REPLY
+    REPLY=$ends
+    (( ends < begins ))
+}
+
+# Wait until connect's waves may begin: for a window, unless $1 is now, and,
+# as a request to begin at once can come at night, for the night's end. The
+# budget starts after it, with nothing read before the wait.
+connect_wave_begin() {
+    local when="$1"
+    local -i came
+    came=$(validator_idle_now)
+    if [[ "$when" != now ]]; then
+        connect_wave_window || return $?
+    fi
+    if connect_wave_night_ends "$(validator_idle_now)"; then
+        connect_wave_wait "$REPLY" "${CONNECT_WAVE_NIGHT[2]}Z" "$CONNECT_WAVE_NIGHT_WHY" "" || return $?
+    fi
+    CONNECT_WAVE_STARTED=$(validator_idle_now)
+    if (( CONNECT_WAVE_STARTED > came )); then
+        connect_wave_forget
+        connect_wave_list || return $?
+    fi
+}
+
+# Forget what the gates learned before a wait of hours: the validator-idle
+# gate that gave up, or found its gauges unusable, starts over. The epoch
+# freeze and Main's health keep nothing from one reading to the next.
+connect_wave_forget() {
+    VALIDATOR_IDLE_GAVE_UP=""
+    VALIDATOR_IDLE_UNUSABLE_SINCE=""
+    VALIDATOR_IDLE_REPORTED=""
+    VALIDATOR_IDLE_TIMING_ONLY=""
+}
+
+# Say that blocks $@ stay on their current build, why (connect_wave_held), and
+# what finishes them. The command names no block: finish-connect-rollout.zsh
+# takes the held ones itself, one per wave, where one warpctl deploy naming
+# them would restart them all at once.
+connect_wave_hold() {
+    builder_message "warning: ${BUILD_ENV} connect holds ${(j:, :)@} on their current build: ${connect_wave_held}. Nothing is rolled back. $(connect_wave_finish_text)"
+}
+
+# What finishes the rollout. While the release holds the zone it needs the
+# release's own settings, which are named here without their values.
+connect_wave_finish_text() {
+    local settings=""
+    if dns_rollout_holds; then
+        settings=", and with DNSEDGE_ROLLOUT=1 and this release's DNS_NS_SIGNERS, DNS_ROLLOUT_CHECK and SLO_BURN_CHECK set"
+    fi
+    print -r -- "The next release's rollout goes on with it, or by hand on the builder, one block per wave with the same checks${settings}: zsh -l ${(q)BUILD_HOME}/all/finish-connect-rollout.zsh ${WARP_VERSION}"
+}
+
+# Q-OPS-5's stop rule right before a block restarts, while the release holds
+# the zone (owner decision 810; QD-1458's twelfth answer): the canary alone,
+# connect's whole check, while no block is on the release, and from then on the
+# release's blocks serving clean.
+connect_wave_stop_rule() {
+    local -a versions
+    dns_rollout_holds || return 0
+    versions=("${(@v)connect_wave_versions}")
+    if (( ${versions[(Ie)$WARP_VERSION]} )); then
+        dns_rollout_stop_check connect && return 0
+    else
+        dns_rollout_canary_check && return 0
+    fi
+    printf 'connect stops before %s\n' "$1" >&2
+    return 65
+}
+
+# Roll connect one block per wave, after the other services (see above). With
+# $1 now (finish-connect-rollout.zsh) the waves do not wait for a window.
+warp_rollout_connect() {
+    local when="${1:-}"
+    local block label
+    local -a remaining
+    local -i index count waves=0 gate_started
+    CONNECT_WAVE_LAST=$(validator_idle_now)
+    connect_wave_list || return $?
+    for block in "${connect_wave_blocks[@]}"; do
+        [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || remaining+=("$block")
+    done
+    CONNECT_WAVE_STARTED=$CONNECT_WAVE_LAST
+    if (( ${#remaining} > 0 )); then
+        connect_wave_begin "$when" || return $?
+    fi
+    count=${#connect_wave_blocks}
+    for (( index = 1; index <= count; index++ )); do
+        block="${connect_wave_blocks[index]}"
+        if [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]]; then
+            print -r -- "${BUILD_ENV}[${block}] connect is already on ${WARP_VERSION}"
+            continue
+        fi
+        label="${BUILD_ENV}[${block}] connect"
+        connect_wave_gate "$label" "$block" || return $?
+        while [[ -z "$connect_wave_held" ]]; do
+            gate_started=$(validator_idle_now)
+            warp_rollout_gates connect "$block" "$label" || return $?
+            # the gates opened at once, or a validator or freeze wait may
+            # have outlasted the reading, so Main is read again; and the
+            # night may have come since that reading
+            (( $(validator_idle_now) - gate_started < 2 * CONNECT_WAVE_POLL_SECONDS )) &&
+                ! connect_wave_night_ends "$(validator_idle_now)" && break
+            connect_wave_gate "$label" "$block" again || return $?
+        done
+        if [[ -n "$connect_wave_held" ]]; then
+            remaining=()
+            for block in "${(@)connect_wave_blocks[index,-1]}"; do
+                [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || remaining+=("$block")
+            done
+            if [[ -n "$connect_wave_night" ]]; then
+                builder_message "${BUILD_ENV} connect: ${(j:, :)remaining} wait for the night to pass: ${connect_wave_held}"
+                connect_wave_begin "$when" || return $?
+                # the same block again, as the list now reads
+                (( index -= 1 ))
+                continue
+            fi
+            connect_wave_hold "${remaining[@]}"
+            return 0
+        fi
+        if ! connect_wave_stop_rule "$block"; then
+            remaining=()
+            for block in "${(@)connect_wave_blocks[index,-1]}"; do
+                [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]] || remaining+=("$block")
+            done
+            connect_wave_held="the DNS stop rule does not read clean (the build log says why)"
+            connect_wave_hold "${remaining[@]}"
+            return 65
+        fi
+        release_hold_check "$label" || return $?
+        warpctl deploy "$BUILD_ENV" connect "$WARP_VERSION" "$block" --timeout 0 --only-older || return $?
+        DNS_ROLLOUT_LAST=$(validator_idle_now)
+        builder_message "${label} \`${EXTERNAL_WARP_VERSION}\` deployed (only older)"
+        connect_wave_list || return $?
+        if [[ "${connect_wave_versions[$block]}" = "$WARP_VERSION" ]]; then
+            CONNECT_WAVE_LAST=$(validator_idle_now)
+            (( waves += 1 ))
+        else
+            # --only-older left a block on a newer build: no wave to wait for
+            print -r -- "${label} stays on ${connect_wave_versions[$block]}"
+        fi
+    done
+    builder_message "${BUILD_ENV} connect: ${waves} of ${count} blocks restarted, one per wave, in $(( ($(validator_idle_now) - CONNECT_WAVE_STARTED + 59) / 60 )) min"
+}
+
 # Roll out services in cumulative waves, stopping at the first failed mutation,
-# status boundary, success message, or stage wait.
+# status boundary, success message, or stage wait; then connect, one block per
+# wave (above).
 warp_rollout() {
     local -a staged_services
     local -a single_pass_services
+    local -a first_pass_services
     local percent
     local service
+    local connect_waves=""
 
     # mmm goes first in every wave. The load balancer routes the mmm sites'
     # hostnames to mmm (vault services.yml v26), so each wave starts mmm's
@@ -533,7 +1312,8 @@ warp_rollout() {
     # on a service with no blocks. The sidecar's take §19.11's order, mmm lb
     # taskworker api connect web app mcp dns gkm evs sockets tlsedge mxedge, each
     # joining in the milestone its block lands (plan-OPS-small-readings #12), with
-    # mxedge's platform listener staged after the router (QD-243).
+    # mxedge's platform listener staged after the router (QD-243), then compute,
+    # the broker, and feedback where services.yml runs it.
     # Proxy closes every wave (2026-12-09): restarting all of its blocks in
     # one pass made their clients reconnect at once and slowed the api, so a
     # quarter of them restarts per wave, with the wave's sample, stage wait
@@ -542,7 +1322,19 @@ warp_rollout() {
     # earlier waves promoted again: that rewrites their deployment selectors
     # to the same version and retags them, and a block's worker restarts it
     # only when its selector's version changes, so each block restarts once.
-    staged_services=(mmm lb taskworker api connect web app mcp dns gkm evs sockets tlsedge mxedge mxedge-platform proxy)
+    local optional_service_list
+    local -a optional_services feedback searchsigner
+    # read before anything deploys, as the signers are below
+    optional_service_list="$(warp_rollout_optional_services)" || return $?
+    optional_services=(${(f)optional_service_list})
+    feedback=(${(M)optional_services:#feedback})
+    searchsigner=(${(M)optional_services:#searchsigner})
+    staged_services=(mmm lb taskworker api connect web app mcp dns gkm evs sockets tlsedge mxedge mxedge-platform compute "${feedback[@]}" proxy)
+    # Connect rolls after the waves, one block per wave (Connect waves above).
+    if connect_waves_apply; then
+        connect_waves=yes
+        staged_services=("${(@)staged_services:#connect}")
+    fi
     # Gossip has no status route and stays a single pass at 100%. smtpedge,
     # host-pinned and unexposed, deploys in one pass too (D-OPS-11), and so does
     # each edge host's dns signer, host-pinned with no lb status route, after it:
@@ -550,6 +1342,11 @@ warp_rollout() {
     # the stop rule holds (owner decision 809; dns_signer_services), so a stop
     # before an NS edge's signer leaves the others deployed.
     single_pass_services=(gossip smtpedge)
+    # The search signer, on two hosts of its own with no lb front, deploys in
+    # one pass too, where services.yml runs it, but at the head of the first
+    # wave: compute's broker asks it to sign for each web search, so no compute
+    # block runs a release whose signer is still an older one's.
+    first_pass_services=("${searchsigner[@]}")
     local -a dns_signers
     local dns_signer_order
     # read before anything deploys, so a signer list that cannot be read or
@@ -558,6 +1355,10 @@ warp_rollout() {
     dns_signers=(${(f)dns_signer_order})
 
     warp_rollout_sample 0 || return $?
+    for service in "${rollout_optional_services[@]}"; do
+        (( ${optional_services[(Ie)$service]} )) ||
+            builder_message "${BUILD_ENV} ${service} is not deployed: services.yml does not run it. Its image is \`${EXTERNAL_WARP_VERSION}\`"
+    done
 
     # Request the complete config rollout before any service-image rollout.
     # run.sh builds this config-updater with --config_restart=no, so landing
@@ -565,15 +1366,21 @@ warp_rollout() {
     # below, and a block the waves skip (--only-older) takes it at its next
     # deploy (see build_config_updater in run.sh).
     warp_rollout_deploy config-updater 100 || return $?
+    # before grafana, whose own restart interrupts the hosts' log
+    warp_rollout_config_wait || return $?
     warp_rollout_deploy grafana 100 || return $?
 
     for percent in 25 50 75 100; do
         # D-OPS-9: a sidecar service burning its budget, or whose burn cannot
         # be read, stops this wave before any of it deploys; the waves before
-        # it stand. The last wave also deploys the single pass, so it reads
-        # that pass's sidecar services with the staged ones.
+        # it stand. The first wave also deploys the first pass and the last
+        # wave the single pass, so each reads that pass's sidecar services with
+        # the staged ones.
         local -a wave_services
         wave_services=("${staged_services[@]}")
+        if (( percent == 25 )); then
+            wave_services+=("${first_pass_services[@]}")
+        fi
         if (( percent == 100 )); then
             wave_services+=("${single_pass_services[@]}")
         fi
@@ -590,9 +1397,10 @@ warp_rollout() {
         # the first wave reads the canary alone, connect's whole check, since no
         # block is at the release yet, and each later one the release's blocks
         # serving clean. Either stops the wave before any of it deploys.
-        if dns_rollout_holds; then
+        # Connect's own waves read it block by block (warp_rollout_connect).
+        if [[ -z "$connect_waves" ]] && dns_rollout_holds; then
             if (( percent == 25 )); then
-                if ! warp_rollout_gate connect; then
+                if ! dns_rollout_canary_check; then
                     printf 'the %s%% wave stops: connect\n' "$percent" >&2
                     return 65
                 fi
@@ -601,14 +1409,24 @@ warp_rollout() {
                 return 65
             fi
         fi
+        if (( percent == 25 )); then
+            for service in "${first_pass_services[@]}"; do
+                warp_rollout_deploy "$service" 100 || return $?
+            done
+        fi
         for service in "${staged_services[@]}"; do
             warp_rollout_deploy "$service" "$percent" || return $?
         done
 
         if (( percent == 100 )); then
-            for service in "${single_pass_services[@]}" "${dns_signers[@]}"; do
+            for service in "${single_pass_services[@]}"; do
                 warp_rollout_deploy "$service" 100 || return $?
             done
+            # an NS edge's signer reads the stop rule on connect's blocks, so
+            # with connect's own waves the signers of a held zone follow connect
+            if [[ -z "$connect_waves" ]] || ! dns_rollout_holds; then
+                warp_rollout_dns_signers "${dns_signers[@]}" || return $?
+            fi
         fi
 
         warp_rollout_sample "$percent" || return $?
@@ -616,4 +1434,11 @@ warp_rollout() {
             sleep "$STAGE_SECONDS" || return $?
         fi
     done
+
+    if [[ -n "$connect_waves" ]]; then
+        warp_rollout_connect || return $?
+        if dns_rollout_holds; then
+            warp_rollout_dns_signers_after_connect "${dns_signers[@]}" || return $?
+        fi
+    fi
 }

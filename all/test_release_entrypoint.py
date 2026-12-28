@@ -22,12 +22,14 @@ import importlib.util
 
 HERE = Path(__file__).resolve().parent
 XOPS = HERE.parents[1] / "xops"
-CHIP_KEY_HOME = "/Users/builder/.urnetwork-build"
 VERSION = "2026.10.15-123456789"
+# run.sh's stage limit where build.sh sets none.
+RUN_STAGE_SECONDS = "60"
 # go_link_check of the SDK stage's Go artifacts, relative to the fixture root.
 SDK_LINK_CHECK = "go-link-check:" + " ".join("build/sdk/" + path for path in (
     "build/android/URnetworkSdk.aar", "build/apple/URnetworkSdk.xcframework",
-    "build/apple/URnetworkExtensionSdk.xcframework", "js/wasm", "cgo/build/linux"))
+    "build/apple/URnetworkExtensionSdk.xcframework", "build/apple/URnetworkFillSdk.xcframework",
+    "js/wasm", "cgo/build/linux"))
 
 
 FAKE_TOOL = r'''#!PYTHON
@@ -75,7 +77,7 @@ elif name=="make":
     event("make:"+str(pathlib.Path.cwd().relative_to(root)))
     if pathlib.Path.cwd()==root/"mmm/mmm" and args[0]=="stage-sidecar-candidate":
         out=pathlib.Path(next(arg.split("=",1)[1] for arg in args if arg.startswith("SIDECAR_CANDIDATE_DIR=")))
-        for asset in ("index.html","loader.js","worker.js","sidecar.wasm"):
+        for asset in ("index.html","loader.js","worker.js","sidecar.wasm","sidecar-store.wasm","sidecar-proof.wasm","sidecar-tuning.wasm","sidecar-cloud.wasm","cloud-return.html","cloud-return.js"):
             put(out/"v1"/asset, asset.encode())
         sys.exit(0)
     if pathlib.Path.cwd()!=root/"build/sdk/build": sys.exit(93)
@@ -115,6 +117,8 @@ elif name=="plutil":
     else: print(values[key])
 elif name=="jq":
     if args[:2]==["-r","--arg"]: print("false"); sys.exit(0)
+    if args[:2]==["-er",".registries | keys[]"]:
+        print("\\n".join(sorted(json.loads(pathlib.Path(args[2]).read_text())["registries"]))); sys.exit(0)
     value=json.load(sys.stdin)
     if args==["-r",".id"]: print(value["id"])
     else: print(json.dumps(value))
@@ -151,7 +155,7 @@ class CanonicalEntrypoint(unittest.TestCase):
                        BUILD_HOME=str(cls.build), BUILD_TEST="", BUILD_RESET="",
                        BUILD_URIO_CHANGELOG="0", CONNECT_IP_UPDATE="1", BUILD_APPLE_IDENTITY="1",
                        BUILD_OUT="", NPM_TOKEN="synthetic-only",
-                       SDK_PACKAGE_CHANNEL="nightly", FDROID_VERSION_CODE_OFFSETS="0 2 3", STAGE_SECONDS="60",
+                       SDK_PACKAGE_CHANNEL="nightly", FDROID_VERSION_CODE_OFFSETS="0 2 3", STAGE_SECONDS=cls.builder_setting("STAGE_SECONDS", RUN_STAGE_SECONDS),
                        ANDROID_NDK_HOME=str(cls.root/"android-sdk/ndk/29.0.14206865"))
         # This fixture intentionally seals deployment disabled. Apply that
         # synthetic host policy after the production wrapper's enabled default.
@@ -166,10 +170,10 @@ class CanonicalEntrypoint(unittest.TestCase):
         for name in (".apple-api-key", ".apple-api-issuer", ".slack-webhook", ".github-api-key", ".virustotal-api-key", ".npm-token"):
             cls.write(cls.root/name, "synthetic-only")
             (cls.root/name).chmod(0o600)
-        for index, name in enumerate(("URnetwork Download", "URnetwork Extension Download", "URnetwork Split Tunnel Download", "ur Download")):
+        for index, name in enumerate(("URnetwork Download", "URnetwork Extension Download", "URnetwork Split Tunnel Download", "URnetwork Fill Download", "ur Download")):
             cls.write(cls.home/f".provisionprofiles/{index}.provisionprofile", plistlib.dumps({"Name":name,"UUID":str(index),"ExpirationDate":"2999-01-01T00:00:00Z","DeveloperCertificates":[b"fixture-certificate"]}))
         # Every required command exists, but unexpected execution fails closed.
-        tools = ("python3 git go govulncheck make java node npm xcodebuild docker zig warpctl df lsof ps security plutil jq curl codesign ffprobe geoipupdate gsed hdiutil nc npx pandoc pip productbuild productsign python qemu-img qemu-system-aarch64 rsync scp sdkmanager ssh ssh-keygen timeout xcrun").split()
+        tools = ("python3 git go govulncheck make cmake java node npm xcodebuild docker zig warpctl df lsof ps security plutil jq curl codesign ffprobe geoipupdate gsed hdiutil nc npx pandoc pip productbuild productsign python qemu-img qemu-system-aarch64 rsync scp sdkmanager ssh ssh-keygen timeout xcrun").split()
         for name in tools:
             if name == "timeout":
                 # The genuine bounded subprocess wrapper is safe with fake children.
@@ -184,21 +188,23 @@ class CanonicalEntrypoint(unittest.TestCase):
         # source. Copying them makes this synthetic test consume tens of GiB.
         shutil.copytree(HERE, cls.build/"all", ignore=shutil.ignore_patterns("__pycache__", "output", ".ssh"))
         shutil.copytree(XOPS/"builder", cls.root/"xops/builder", ignore=shutil.ignore_patterns("__pycache__"))
-        # One word of them is not the canonical one: build.sh names the build
-        # machine's chip key by its absolute path and signs with it at once. A
-        # test must never sign with it, and no other machine has it.
-        entry = cls.root/"xops/builder/build.sh"
-        text = entry.read_text()
-        if CHIP_KEY_HOME not in text: raise AssertionError("xops builder/build.sh no longer names "+CHIP_KEY_HOME)
-        cls.write(entry, text.replace(CHIP_KEY_HOME, str(cls.root/"chip")))
-        cls.write(cls.root/"chip/chipsign", '#!/bin/sh\n/bin/cat >/dev/null\nprintf "%06172d\\n" 0\n', mode=0o755)
+        # Only the chip's place is the fixture's own: build.sh names the build
+        # machine's tool and key, which no test may use.
+        wrapper = cls.root/"xops/builder/build.sh"
+        script = wrapper.read_text()
+        for name in ("BUILD_CHIPSIGN", "BUILD_CHIP_KEY"):
+            line = "export "+name+"="+cls.builder_setting(name)+"\n"
+            script = script.replace(line, "export "+name+"="+str(cls.root/name)+"\n")
+        cls.write(wrapper, script)
+        cls.write(cls.root/"BUILD_CHIP_KEY", "synthetic chip key\n")
+        cls.write(cls.root/"BUILD_CHIPSIGN", '#!/bin/sh\n[ "$1 $2 $3" = "sign --key $RECOVERY_FIXTURE/BUILD_CHIP_KEY" ] || exit 2\nprintf "chip-check\\n" >> "$RECOVERY_FIXTURE/events"\nprintf "synthetic signature\\n"\n', mode=0o755)
         # A real fresh run seals AFTER canonical private-module setup. Execute
         # that exact function here; the unchanged resume entrypoint must derive
         # identical settings BEFORE its first validation, with no adoption.
         cls.env = cls.private_go_environment(cls.env)
-        modules=("glog","quic-go","connect","userwireguard","goidenticons","proxy","sidecar","sdk","sn","server","openwrt","android","apple","windows","linux","web","warp","localizations","extension")
+        modules=("glog","quic-go","connect","operator-core","userwireguard","goidenticons","proxy","sidecar","sdk","sn","server","openwrt","android","apple","windows","linux","web","warp","localizations","extension")
         cls.write(cls.build/".gitmodules", "".join(f'[submodule "{name}"]\n\tpath = {name}\n' for name in modules))
-        standalone=("config","vault","release","localizations","gvisor","sdk","mmm","goidenticons","connect","glog","quic-go","sidecar","userwireguard","examples","xops")
+        standalone=("config","vault","release","localizations","gvisor","sdk","mmm","goidenticons","connect","glog","quic-go","sidecar","operator-core","userwireguard","examples","xops")
         for name in (*standalone, *("build/"+n for n in modules)):
             repo=cls.root/name
             repo.mkdir(parents=True,exist_ok=True)
@@ -216,15 +222,16 @@ class CanonicalEntrypoint(unittest.TestCase):
             cls.commit_repo(repo)
         cls.write(cls.build/".gitignore", "".join(name+"/\n" for name in modules)+"changelogs/\nout\n")
         cls.commit_repo(cls.build)
-        # sidecar is a tagged component here (release-state.py
-        # TAGGED_COMPONENTS), with smtpproof's nested tag beside its own
+        # sidecar and operator-core are tagged components here (release-state.py
+        # TAGGED_COMPONENTS), each with its nested module's tag beside its own
         for repo in [cls.build,*(cls.build/name for name in modules)]:
             subprocess.run([cls.real_git,"-C",str(repo),"remote","add","origin",str(repo)],check=True,capture_output=True)
             for offset in (0,2,3) if repo==cls.build else (0,):
                 version=VERSION.rsplit("-",1)[0]+"-"+str(int(VERSION.rsplit("-",1)[1])+offset)
                 subprocess.run([cls.real_git,"-C",str(repo),"tag","v"+version],check=True,capture_output=True)
-                if repo==cls.build/"sidecar":
-                    subprocess.run([cls.real_git,"-C",str(repo),"tag","smtpproof/v"+version],check=True,capture_output=True)
+                nested={"sidecar":"smtpproof","operator-core":"coretest"}.get(repo.name)
+                if nested:
+                    subprocess.run([cls.real_git,"-C",str(repo),"tag",nested+"/v"+version],check=True,capture_output=True)
         for name in ("sdk/build/go.sum","sdk/cgo/go.sum","sdk/js/go.sum"):
             cls.write(cls.build/name,"pinned generated module graph\n")
         cls.write(cls.build/"sdk/cgo/go.mod", "module fixture.invalid/sdk\n\ngo 1.27.4\n")
@@ -234,9 +241,14 @@ class CanonicalEntrypoint(unittest.TestCase):
         if fingerprint.returncode: raise AssertionError("fixture Windows contract failed: "+fingerprint.stderr)
         cls.write(cls.root/"windows-base.qcow2.provision.sha256", fingerprint.stdout,mode=0o600)
         cls.write(cls.build/"sdk/js/build/URnetworkSdkJs.zip","prepared js")
+        # what the release's preparation made of the toolchain of Go apps, with
+        # its sums, which a resumed release goes on with (go_apps_build)
+        manifest = "synthetic manifest\n"
+        cls.write(cls.build/"out/go-apps/go-apps/manifest.json", manifest)
+        cls.write(cls.build/"out/go-apps/SHA256SUMS", hashlib.sha256(manifest.encode()).hexdigest()+"  ./go-apps/manifest.json\n")
         cls.write(cls.build/"sdk/js/wasm/main.wasm","prepared wasm")
         cls.write(cls.build/"sdk/js/release/plan.json","prepared npm release")
-        cls.write(cls.build/"sdk/packaging/release/plan.json",json.dumps({"version":VERSION,"registries":{name:False for name in ("npm","pypi","nuget","rubygems","crates","maven","swift","cocoapods","conan","vcpkg")}}))
+        cls.write(cls.build/"sdk/packaging/release/plan.json",json.dumps({"version":VERSION,"registries":{name:False for name in ("npm","pypi","nuget","rubygems","crates","maven","swift","conan","vcpkg")}}))
         cls.write(cls.build/"warp/warpctl/build/darwin/arm64/warpctl", FAKE_TOOL.replace("PYTHON",sys.executable).replace("REALGIT",cls.real_git).replace("REALGO",cls.real_go),mode=0o755)
         cls.write(cls.build/"server/v2026/bringyourctl/run-main-lan.sh", '#!/bin/sh\nprintf "preflight:main-lan\\n" >> "$RECOVERY_FIXTURE/events"\nexit 0\n',mode=0o755)
         directory=cls.root/".release-checkpoints"/VERSION
@@ -247,7 +259,7 @@ class CanonicalEntrypoint(unittest.TestCase):
         spec.loader.exec_module(state)
         cls.state=state
         source = {"build/sidecar": state.repository_snapshot(cls.build/"sidecar")}
-        for name,paths in {"web":[cls.build/"web/web/build/preview.ur.xyz"],"mmm":[cls.root/"mmm/mmm/build/preview.ur.io",cls.root/"mmm/mmm/build/lag.dev"]}.items():
+        for name,paths in {"web":[cls.build/"web/web/build/preview.ur.xyz"],"mmm":[cls.root/"mmm/mmm/build/preview.ur.io",cls.root/"mmm/mmm/build/lag.dev",cls.root/"mmm/mmm/build/ww.dev"]}.items():
             for path in paths: cls.write(path/"index.html","passed candidate output")
             cls.write(directory/(name+"-candidate.json"),json.dumps({"gate":name+" make check (WEB_BUILD_CHECKS=1)","outputs":state.outputs(paths),"sources":source}))
         prepared=[directory/"web-candidate.json",directory/"mmm-candidate.json",cls.build/"sdk/js/build",cls.build/"sdk/js/wasm",cls.build/"sdk/js/release",cls.build/"sdk/packaging/release/plan.json"]
@@ -274,6 +286,16 @@ class CanonicalEntrypoint(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()
+
+    @staticmethod
+    def builder_setting(name, unset=None):
+        """What xops' build.sh, the nightly's start script, sets for name; unset where it does not name it."""
+        script = (XOPS/"builder/build.sh").read_text()
+        if unset is not None and name not in script: return unset
+        values = re.findall(r"(?m)^export "+name+r"=(\S+)$", script)
+        if len(values) != 1:
+            raise AssertionError("build.sh no longer sets "+name+" in one line")
+        return values[0]
 
     @classmethod
     def write(cls,path,value,mode=None):
@@ -306,6 +328,7 @@ class CanonicalEntrypoint(unittest.TestCase):
         for stage in ("ip-databases","crypto-sanctions"):
             self.assertIn("reuse "+stage+": verified",first.stdout+first.stderr)
         first_events=(self.root/"events").read_text().splitlines()
+        self.assertEqual(first_events.count("chip-check"),1)
         self.assertEqual(first_events.count("make:build/sdk/build"),1)
         self.assertEqual(first_events.count("make:mmm/mmm"),1)
         browser=self.root/".release-checkpoints"/VERSION/"ur-browser"

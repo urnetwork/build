@@ -48,6 +48,9 @@ echo "$region" | grep -E 'xcodebuild archive' | grep -Eq 'allowProvisioningUpdat
 [ "$(grep -c 'xcodebuild archive -allowProvisioningUpdates \$XCODEBUILD_AUTH .* -scheme URnetwork -archivePath build\.xcarchive' "$run_sh")" = 2 ] ||
   fail "the App Store archives lost -allowProvisioningUpdates"
 expect 'require_build_artifacts build/direct/URnetwork\.app/Contents/MacOS/URnetwork' "app executable gate"
+expect '^    require_no_ur build/direct/URnetwork\.app &&$' "the refusal of an app that holds ur"
+grep -Eq '^    require_no_ur build\.xcarchive/Products/Applications/URnetwork\.app &&$' "$run_sh" ||
+  fail "the App Store macOS app is not checked for ur"
 expect 'macos_notarize_and_staple build/direct/URnetwork\.app' "app notarization + staple"
 expect '^    ditto -c -k --keepParent build/direct/URnetwork\.app "build/\$MACOS_DIRECT_ZIP" &&$' "updater zip of the stapled app with --keepParent"
 expect 'require_build_artifacts "build/\$MACOS_DIRECT_ZIP"' "zip artifact gate"
@@ -75,11 +78,11 @@ echo "$region" | grep -E '^github_release_upload ' | cut -d'"' -f2 | tr '\n' '|'
   grep -q '^URnetwork-${EXTERNAL_WARP_VERSION}-macos.zip|URnetwork-${EXTERNAL_WARP_VERSION}-macos.dmg|$' ||
   fail "the region does not publish the zip and then the dmg: $(echo "$region" | grep -E '^github_release_upload ')"
 echo "$region" | grep -E '^github_release_upload ' | grep -q '\.pkg' && fail "the region publishes a pkg"
-assess_app_line=$(echo "$region" | grep -n 'spctl --assess --type execute -vv build/direct/URnetwork\.app' | cut -d: -f1)
-first_upload_line=$(echo "$region" | grep -n '^github_release_upload ' | head -n 1 | cut -d: -f1)
 # twice: the app just built, and in the other branch the one a resumed release
-# kept, which is assessed again; the kept DMG likewise
-[ "$(echo "$assess_app_line" | wc -l | tr -d ' ')" = 2 ] && [ "$(echo "$assess_app_line" | tail -n 1)" -lt "$first_upload_line" ] ||
+# kept (release_build), which is assessed again; the kept DMG likewise
+assess_app_lines=$(echo "$region" | grep -n 'spctl --assess --type execute -vv build/direct/URnetwork\.app' | cut -d: -f1)
+first_upload_line=$(echo "$region" | grep -n '^github_release_upload ' | head -n 1 | cut -d: -f1)
+[ "$(echo "$assess_app_lines" | wc -l | tr -d ' ')" = 2 ] && [ "$(echo "$assess_app_lines" | tail -n 1)" -lt "$first_upload_line" ] ||
   fail "the app must pass its Gatekeeper assessment before either asset is published"
 kept() {
   echo "$region" | sed -n "/^if release_build $1 /,/^fi\$/p" | sed -n '/^else$/,$p' | grep -Eq "$2" || fail "a resumed release does not assess the $3 it kept"
@@ -114,7 +117,7 @@ first_build_line=$(grep -n '^warpctl stage version' "$run_sh" | head -n 1 | cut 
 # are installed under their UUID next to the identity import, and every name
 # is proved for the signing certificate before the release starts and again
 # in the region
-grep -q '^MACOS_DIRECT_PROFILE_NAMES=("URnetwork Download" "URnetwork Extension Download" "URnetwork Split Tunnel Download" "ur Download")$' "$run_sh" || fail "required profile names changed"
+grep -q '^MACOS_DIRECT_PROFILE_NAMES=("URnetwork Download" "URnetwork Extension Download" "URnetwork Split Tunnel Download" "URnetwork Fill Download" "ur Download")$' "$run_sh" || fail "required profile names changed"
 grep -q '^MACOS_PROFILES_SOURCE_DIR="\$HOME/.provisionprofiles"$' "$run_sh" || fail "profiles are not read from ~/.provisionprofiles"
 grep -q '^MACOS_PROFILES_INSTALL_DIR="\$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"$' "$run_sh" || fail "profiles are not installed into Xcode's profile directory"
 install_fn=$(sed -n '/^macos_install_provisioning_profiles () {/,/^}/p' "$run_sh")
@@ -176,11 +179,13 @@ PLIST
 write_profile "$work/src/download.provisionprofile" "URnetwork Download" 11111111-1111-1111-1111-111111111111 2099-01-01T00:00:00Z "$cert_b64"
 write_profile "$work/src/extension.provisionprofile" "URnetwork Extension Download" 22222222-2222-2222-2222-222222222222 2099-01-01T00:00:00Z "$cert_b64"
 write_profile "$work/src/splittunnel.provisionprofile" "URnetwork Split Tunnel Download" 44444444-4444-4444-4444-444444444444 2099-01-01T00:00:00Z "$cert_b64"
+write_profile "$work/src/fill.provisionprofile" "URnetwork Fill Download" 66666666-6666-6666-6666-666666666666 2099-01-01T00:00:00Z "$cert_b64"
 write_profile "$work/src/ur.provisionprofile" "ur Download" 55555555-5555-5555-5555-555555555555 2099-01-01T00:00:00Z "$cert_b64"
 zsh "$work/harness.zsh" macos_install_provisioning_profiles >/dev/null || fail "valid profiles did not install"
 [ -s "$work/inst/11111111-1111-1111-1111-111111111111.provisionprofile" ] && [ -s "$work/inst/22222222-2222-2222-2222-222222222222.provisionprofile" ] &&
   [ -s "$work/inst/44444444-4444-4444-4444-444444444444.provisionprofile" ] &&
-  [ -s "$work/inst/55555555-5555-5555-5555-555555555555.provisionprofile" ] ||
+  [ -s "$work/inst/55555555-5555-5555-5555-555555555555.provisionprofile" ] &&
+  [ -s "$work/inst/66666666-6666-6666-6666-666666666666.provisionprofile" ] ||
   fail "profiles were not installed as <UUID>.provisionprofile"
 zsh "$work/harness.zsh" macos_require_direct_profiles "$cert_sha1" >/dev/null || fail "installed profiles did not pass the gate"
 if zsh "$work/harness.zsh" macos_require_direct_profiles FFFF >/dev/null; then fail "a profile for another certificate passed the gate"; fi

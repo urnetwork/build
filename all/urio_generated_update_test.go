@@ -19,6 +19,7 @@ const urioTestReleaseVersion = "2026.10.13-1071358670"
 func urioGeneratedFiles() []string {
 	files := []string{
 		"ur.io/api/bringyour.yml",
+		"ur.io/api/sidecar.yml",
 		"ur.io/react/src/data/blog-media-accessibility.js",
 		"ur.io/react/src/data/content-dates.js",
 		"ur.io/react/src/data/page-dates.js",
@@ -28,11 +29,13 @@ func urioGeneratedFiles() []string {
 		"ur.io/react/src/data/docs-seo.js",
 		"ur.io/react/src/data/docs-i18n/es.js",
 		"ur.io/react/src/data/openapi.js",
+		"ur.io/react/src/data/openapi-sidecar.js",
 		"ur.io/react/src/data/examples.js",
 		"ur.io/react/src/data/networkStats.js",
 		"ur.io/react/src/data/legal.js",
 		"ur.io/react/src/data/pricing.js",
 		"ur.io/react/src/i18n/app/en.json",
+		"ur.io/react/src/app/sidecar/connection/goAppToolchain.gen.js",
 		"ur.io/react/src/styles/fonts.generated.css",
 	}
 	for _, renderer := range []string{"react", "astro"} {
@@ -200,6 +203,11 @@ func TestRunUrioGeneratedPushHandlesNoopAndMirrorAdditionsAndRemovals(t *testing
 	if head := runGit(t, repository, "rev-parse", "HEAD"); head != before {
 		t.Fatal("unchanged outputs created a commit")
 	}
+	// written by the first build after /docs/api's Sidecar section opens
+	specs := []string{"ur.io/react/public/sidecar-openapi.yml", "ur.io/astro/public/sidecar-openapi.yml"}
+	for _, spec := range specs {
+		writeUrioTestFile(t, repository, spec, "openapi: 3.1.0\n")
+	}
 	added := "ur.io/react/public/docs-md/new-guide.md"
 	deleted := "ur.io/astro/public/docs-md/guide.md"
 	writeUrioTestFile(t, repository, added, "generated guide\n")
@@ -214,6 +222,11 @@ func TestRunUrioGeneratedPushHandlesNoopAndMirrorAdditionsAndRemovals(t *testing
 	}
 	if files := runGit(t, remote, "ls-tree", "--name-only", "main", "--", deleted); files != "" {
 		t.Fatalf("removed mirror is still published: %s", files)
+	}
+	for _, spec := range specs {
+		if contents := runGit(t, remote, "show", "main:"+spec); contents != "openapi: 3.1.0" {
+			t.Fatalf("%s = %q", spec, contents)
+		}
 	}
 	if status := runGit(t, repository, "status", "--porcelain"); status != "" {
 		t.Fatalf("mirror changes were left behind: %s", status)

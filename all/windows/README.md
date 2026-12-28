@@ -96,6 +96,7 @@ explicitly, so they're unaffected.
 | `smoke-test.ps1` | run in the VM by `setup.sh`: checks MSVC (ARM64+x64), Windows SDK, WDK, CMake, Go, llvm-mingw (amd64+arm64), WiX, git, **rsync + the `cmd` ssh shell** |
 | `packer/http/Autounattend.pkrtpl.xml` | unattended install; bakes the stable ssh key, sets locale, enables OpenSSH, installs NetKVM at first logon |
 | `packer/scripts/provision.ps1` | installs VS Build Tools (ARM64+x64, including CMake) + WDK + WiX + git + a pinned cwRsync; sets the `cmd` ssh shell |
+| `linux-kvm.sh`, `linux-kvm/Dockerfile`, `packer/x64-guest.sed` | the x64 guest on a Linux host, see "Windows on a Linux host" |
 
 The `packer/` directory name is vestigial — only the autounattend template and
 `provision.ps1` are used; there is no Packer build.
@@ -131,6 +132,33 @@ controls the Windows guest topology and defaults to six; a malformed explicit
 value is rejected before QEMU starts. It is deliberately independent of
 inherited `GOMAXPROCS`, which budgets host-side Go work. Coupling the two can
 silently produce a one-vCPU guest and make the ARM64 link exceed its watchdog.
+
+### Windows on a Linux host
+
+On an x86-64 Linux machine with KVM the same scripts drive an **x64** Windows 11 guest instead of the Mac's ARM64 one: KVM runs only the
+host's own architecture. It is opt-in, `WINDOWS_VM_HOST=linux-kvm`; without it (or with `mac`) nothing changes. The guest has the compilers for x64
+and arm64 MSIs (only x64 has been built with it so far) from the same `provision.ps1`, `smoke-test.ps1` and unattended install, with a few names
+exchanged by `packer/x64-guest.sed`.
+
+Nothing is installed on the host. QEMU, the UEFI firmware and the disk tools are in a container (`linux-kvm/Dockerfile`), which gets `/dev/kvm`,
+the folders of its files, no capability, and at most `CPUS` processors and `MEM` + 2 GB of memory. ssh and VNC listen on the host's
+loopback only. The host needs docker, `/dev/kvm`, and `ssh`, `nc`, `rsync`, `go`, `shasum`; the user needs docker's access, not the `kvm` group.
+
+```bash
+export WINDOWS_VM_HOST=linux-kvm
+# only if the defaults do not suit: the disk, the ports, and the size of the VM
+export IMAGE=~/windows-vm/windows-x64.qcow2 SSH_KEY=~/windows-vm/.ssh/id_ed25519
+export SSH_PORT=2322 WIN_VNC_PORT=5931 CPUS=6 MEM=14336
+
+# once: 2 h 15 min on a busy machine with the image on a USB disk
+./setup.sh --windows-iso ~/isos/Win11_26H2_English_x64.iso --virtio-iso ~/isos/virtio-win-0.1.285.iso
+```
+
+- **The ISO** is "Windows 11 (multi-edition ISO for x64 devices)", English, from Microsoft's download page, which also prints its SHA-256. The
+  page gives 26H2 (build 26300) and no 24H2, so this path requires 26300 where the Mac requires 26100; the ARM64 hang below is not seen with it.
+- The first install of the OpenSSH server downloads it from Windows Update, 47 minutes here. The screen shows its progress bar.
+- No product key is used, and activation is the operator's call, as below.
+- The sdk's cgo module needs `operator-core`, `proxy` and `userwireguard` beside it, so this path stages and copies them as well.
 
 ### Per release (automatic)
 

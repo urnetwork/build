@@ -40,13 +40,13 @@ test "$XDG_STATE_HOME" = "$HOME/.local/state"
 test "$XDG_RUNTIME_DIR" = "$PWD/runtime"
 test "$1" = "$PWD/snapshot/inputs"
 test "$2" = "$PWD/image"
-for artifact in ur rust-toolchain.tar linux-image-ur-enclave.deb guest.packages.lock container.packages.lock; do
+for artifact in ur rust-toolchain.tar jj.tar.gz template-tools.tar linux-image-ur-enclave.deb guest.packages.lock container.packages.lock; do
     test "$(cat "$1/$artifact")" = "fixture $artifact"
 done
 test -r "$1/artifacts.sha256"
 for staged in "$1"/*; do
     case "${staged##*/}" in
-        artifacts.sha256|ur|rust-toolchain.tar|linux-image-ur-enclave.deb|guest.packages.lock|container.packages.lock) ;;
+        artifacts.sha256|ur|rust-toolchain.tar|jj.tar.gz|template-tools.tar|linux-image-ur-enclave.deb|guest.packages.lock|container.packages.lock) ;;
         *) echo "fixture recipe was staged ${staged##*/}" >&2; exit 95 ;;
     esac
 done
@@ -147,6 +147,28 @@ func TestEnclaveImageDoubleBuildCompares(t *testing.T) {
 	git("add", "--", "enclave/image/snapshot.conf")
 	git("-c", "user.name=Image Fixture", "-c", "user.email=image-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Omit the pinned epoch in this fixture")
 	noEpoch := git("rev-parse", "HEAD")
+	// what run.sh's go_mod_fork makes of a commit that it releases: the recipe is in the version folder
+	treeOf := func(folders map[string]string) string {
+		var entries strings.Builder
+		for name, tree := range folders {
+			fmt.Fprintf(&entries, "040000 tree %s\t%s\n", tree, name)
+		}
+		command := exec.CommandContext(t.Context(), "git", "mktree")
+		command.Dir, command.Env, command.Stdin = repository, setupEnv, strings.NewReader(entries.String())
+		data, err := command.Output()
+		if err != nil {
+			t.Fatalf("fixture git mktree: %v", err)
+		}
+		return strings.TrimSpace(string(data))
+	}
+	commitOf := func(folders map[string]string) string {
+		return git("-c", "user.name=Image Fixture", "-c", "user.email=image-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit-tree", "-m", "A fixture's folders", treeOf(folders))
+	}
+	recipeTree := git("rev-parse", commit+":enclave")
+	versionTree := treeOf(map[string]string{"enclave": recipeTree})
+	released := commitOf(map[string]string{"cli": recipeTree, "v2026": versionTree})
+	noRecipe := commitOf(map[string]string{"cli": versionTree})
+	twoRecipes := commitOf(map[string]string{"enclave": recipeTree, "v2026": versionTree})
 	write(fixtureRecipe, "#!/bin/sh\nexit 93\n", 0o755)
 	gitInfo := filepath.Join(repository, ".git", "info")
 	if err := os.MkdirAll(gitInfo, 0o700); err != nil {
@@ -198,7 +220,7 @@ esac
 		write(filepath.Join(poison, name), "#!/bin/sh\necho 'ambient tool was called' >&2\nexit 96\n", 0o755)
 	}
 
-	artifacts := []string{"ur", "rust-toolchain.tar", "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock"}
+	artifacts := []string{"ur", "rust-toolchain.tar", "jj.tar.gz", "template-tools.tar", "linux-image-ur-enclave.deb", "guest.packages.lock", "container.packages.lock"}
 	var manifest strings.Builder
 	for _, artifact := range artifacts {
 		data := "fixture " + artifact + "\n"
@@ -235,6 +257,9 @@ esac
 		{mode: "aws", distribution: "ubuntu", launch: "cloud:aws", legs: 2},
 		{mode: "mixed", distribution: "ubuntu", launch: "cloud:gcp", refusal: "invalid measured cloud and distribution"},
 		{mode: "invalid", distribution: "debian", launch: "env", refusal: "invalid measured cloud and distribution"},
+		{mode: "released", legs: 2},
+		{mode: "no-recipe", refusal: "the commit has the image recipe in no folder"},
+		{mode: "two-recipes", refusal: "the commit has the image recipe in enclave and v2026"},
 		{mode: "missing-epoch", refusal: "missing or ambiguous snapshot build epoch"},
 		{mode: "missing-root", refusal: "second enclave image build produced no verified payload root", legs: 2},
 		{mode: "malformed-root", refusal: "second enclave image build produced an invalid payload root", legs: 2},
@@ -290,8 +315,15 @@ esac
 			})
 		}
 		selectedCommit := commit
-		if test.mode == "missing-epoch" {
+		switch test.mode {
+		case "missing-epoch":
 			selectedCommit = noEpoch
+		case "released":
+			selectedCommit = released
+		case "no-recipe":
+			selectedCommit = noRecipe
+		case "two-recipes":
+			selectedCommit = twoRecipes
 		}
 		arguments := []string{repository, selectedCommit, input, output, "fixture-" + test.mode, toolDirectory}
 		distribution := "debian"
@@ -325,7 +357,7 @@ esac
 			}
 			wantImage = "synthetic image\n"
 			wantReport := map[string]any{
-				"format": 1, "version": "fixture-" + test.mode, "sidecar_commit": commit,
+				"format": 1, "version": "fixture-" + test.mode, "sidecar_commit": selectedCommit,
 				"distribution": distribution, "source_date_epoch": 1757203200,
 				"sha256":              fmt.Sprintf("%x", sha256.Sum256([]byte(wantImage))),
 				"payload_root_sha256": fmt.Sprintf("%064d", 1),
@@ -374,5 +406,41 @@ esac
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "pinned recipe\n" {
 		t.Errorf("the builds changed the recipe checkout %q (%v)", data, err)
+	}
+}
+
+// inputs.sh takes the recipe from a development checkout's top or from a release commit's version folder, and from no
+// other: it goes on to build ur, the first thing that it makes, only with one recipe.
+func TestEnclaveImageInputsTakeTheRecipeOfOneFolder(t *testing.T) {
+	tools := t.TempDir()
+	copyTestContent(t, filepath.Join(tools, "make"), "#!/bin/sh\necho fixture ur >&2\nexit 9\n")
+	if err := os.Chmod(filepath.Join(tools, "make"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := filepath.Abs(filepath.Join(rolloutRoot(t), "..", "enclave", "inputs.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		folders []string
+		words   string
+	}{
+		{[]string{"enclave/image"}, "fixture ur"},
+		{[]string{"v2026/enclave/image", "cli"}, "fixture ur"},
+		{[]string{"cli"}, "has the image recipe in 0 folders, not in one"},
+		{[]string{"enclave/image", "v2026/enclave/image"}, "has the image recipe in 2 folders, not in one"},
+	} {
+		sidecar, output := t.TempDir(), t.TempDir()
+		for _, folder := range test.folders {
+			if err := os.MkdirAll(filepath.Join(sidecar, folder), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		command := exec.CommandContext(t.Context(), "bash", inputs, sidecar, sidecar, filepath.Join(output, "cache"), filepath.Join(output, "inputs"))
+		command.Env = environmentWith("PATH=" + tools + ":" + os.Getenv("PATH"))
+		log, err := command.CombinedOutput()
+		if err == nil || !strings.Contains(string(log), test.words) || test.words != "fixture ur" && strings.Contains(string(log), "fixture ur") {
+			t.Errorf("with %v: %v, want %q\n%s", test.folders, err, test.words, log)
+		}
 	}
 }

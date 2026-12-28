@@ -39,7 +39,9 @@ fi
 clock_file="$fake_home/clock"
 rpc_count_file="$fake_home/rpc-count"
 grafana_count_file="$fake_home/grafana-count"
-fake_start="${FAKE_CLOCK_START:-1796800000}"
+# A release that rolls connect in waves starts at 20:00Z on 2026-12-09, so it
+# comes to connect inside a window; every other one at 07:06:40Z.
+fake_start="${FAKE_CLOCK_START:-${${FAKE_WARP_VERSION:+1796846400}:-1796800000}}"
 print -r -- "$fake_start" > "$clock_file"
 print -r -- 0 > "$rpc_count_file"
 print -r -- 0 > "$grafana_count_file"
@@ -66,10 +68,34 @@ warpctl() {
             return "$FAIL_CONFIG_SERVICES"
         fi
         local listed
-        for listed in ${(z)CONFIG_SERVICES-api connect dnssigner-edge-b dns dnssigner-edge-a}; do
+        for listed in ${(z)CONFIG_SERVICES-api connect dnssigner-edge-b dns dnssigner-edge-a searchsigner feedback}; do
             printf '%s\n' "$listed"
         done
         return 0
+    fi
+
+    # the hosts' log of config-updater's closing lines, as warpctl prints it: CONFIG_COMPLETE and CONFIG_FAILED hold
+    # <host>:<seconds after the rollout's start>, and CONFIG_LOG=fail refuses the log
+    if [[ "$1" = logs ]]; then
+        local entry line
+        if [[ "${CONFIG_LOG:-ok}" = fail ]]; then
+            return 2
+        fi
+        for entry in ${(z)CONFIG_FAILED-} ${(z)CONFIG_COMPLETE-edge-a:0 edge-b:0 edge-c:0}; do
+            (( $(fake_now) >= fake_start + ${entry#*:} )) || continue
+            line="Config version ${CONFIG_LOG_VERSION:-$WARP_VERSION} is complete."
+            if [[ " ${CONFIG_FAILED-} " = *" $entry "* ]]; then
+                line="Config version $WARP_VERSION failed: no space left on device"
+            fi
+            [[ "$line" = *"${4#--query=}"* ]] || continue
+            printf '[%s][config-updater][%s][cid:0123456789ab][2026-12-25T01:02:03.000000Z]2026/12/25 01:02:03 main.go:120: %s\n' "$entry" "${entry%%:*}" "$line"
+        done
+        return 0
+    fi
+
+    if [[ "$1" = ls && "$2" = versions && "$4" = connect && $# = 4 ]]; then
+        fake_connect_list
+        return $?
     fi
 
     if [[ "$1" = ls ]]; then
@@ -86,9 +112,242 @@ warpctl() {
         return 0
     fi
 
-    if [[ -n "${FAIL_SERVICE:-}" && "$3" = "$FAIL_SERVICE" && "$5" = "--percent=${FAIL_PERCENT}" ]]; then
+    if [[ -n "${FAIL_SERVICE:-}" && "$3" = "$FAIL_SERVICE" && "$5" = "${FAIL_BLOCK:---percent=${FAIL_PERCENT:-}}" ]]; then
         return "${FAIL_CODE:-37}"
     fi
+
+    # one block of config-updater a host
+    if [[ "$1" = deploy && "$3" = config-updater ]]; then
+        local host
+        printf 'Selected version %s\n' "$4" >&2
+        for host in ${(z)CONFIG_HOSTS-edge-a edge-b edge-c}; do
+            printf 'Deployed registry/main-config-updater:%s -> registry/main-config-updater:%s-latest\n' "${4/+/-}" "$host" >&2
+        done
+    fi
+
+    # a preflight promotes nothing
+    if [[ "$1" = deploy && "$3" = connect && "$*" != *--preflight* ]]; then
+        fake_connect_deploy "$4" "$5"
+    fi
+}
+
+# The fake connect fleet. Blocks beta and g1-g4, with FAKE_CONNECT_CLIENTS
+# clients each, start on an older build; FAKE_CONNECT_ON_RELEASE blocks start
+# on the release and FAKE_CONNECT_NEWER blocks on a newer build, which
+# --only-older leaves alone. A promoted block's old process moves its clients
+# off over FAKE_DRAIN_SECONDS (FAKE_STUCK_DRAIN blocks never do), and its
+# clients' reconnects load Main for FAKE_WAVE_SECONDS: the share of all
+# clients reconnecting (the wave's pressure) sets the api's share over 5 s,
+# PgBouncer's waiting clients and the oldest debit, calibrated on the
+# 2026-12-15 (one block: about 3.5%, 340 waiting) and 2026-12-17 (every block
+# within 10 minutes: about 13%, 900-1700 waiting) rollouts. For the first
+# FAKE_DB_BUSY_FOR seconds Main is busy whatever connect does.
+# A client counts as fake_connect_residents_percent/100 residents, which its
+# block's drain moves within 270 s. The FAKE_CONNECT_PACED blocks run builds
+# whose six processes publish and keep a pace of 40 residents a second at
+# most, so their drains take longer and load Main in proportion to the rate.
+# The database primary's CPU busy is FAKE_DB_CPU (a quiet night's 0.65 when
+# unset; with FAKE_DB_CPU_FOR, only for that many seconds from the rollout's
+# start, then 0.65), plus 0.16 for 570 residents a second moving, what a block
+# of 154k residents added on 2026-12-21. A busy Main (FAKE_DB_BUSY_FOR) is at
+# 0.90 or more.
+fake_connect_blocks=(beta g1 g2 g3 g4)
+fake_connect_residents_percent=173
+typeset -A fake_connect_clients
+for entry in ${=FAKE_CONNECT_CLIENTS:-beta:2700 g1:63000 g2:68000 g3:68500 g4:67000}; do
+    fake_connect_clients[${entry%%:*}]=${entry#*:}
+done
+connect_versions_file="$fake_home/connect-versions"
+connect_deploys_file="$fake_home/connect-deploys"
+: > "$connect_deploys_file"
+
+fake_connect_list() {
+    local block version
+    [[ -n "${FAIL_CONNECT_LIST:-}" ]] && return 47
+    print -r -- "[connect]"
+    while read block version; do
+        print -r -- "[connect][$block] $version"
+    done < "$connect_versions_file"
+}
+
+fake_connect_version_of() {
+    local block version
+    while read block version; do
+        [[ "$block" = "$1" ]] && print -r -- "$version"
+    done < "$connect_versions_file"
+}
+
+# REPLY: the blocks on the release, as the gate's Prometheus alternation.
+fake_connect_promoted() {
+    local block version
+    local -a promoted
+    while read block version; do
+        [[ "$version" = "$WARP_VERSION" ]] && promoted+=("$block")
+    done < "$connect_versions_file"
+    REPLY="${(j:|:)promoted}"
+}
+
+# reply: how fast block $1's drain moves its residents (a second), and over how
+# many seconds.
+fake_connect_drain() {
+    local residents=$(( fake_connect_clients[$1] * fake_connect_residents_percent / 100.0 )) rate
+    local -i seconds=${FAKE_DRAIN_SECONDS:-300}
+    rate=$(( residents / 270.0 ))
+    if [[ " ${FAKE_CONNECT_PACED:-} " = *" $1 "* ]] && (( rate > 240 )); then
+        rate=240.0
+        seconds=$(( residents / rate ))
+    fi
+    reply=("$rate" "$seconds")
+}
+
+# Main's health at the fake now, with the blocks in the alternation $1 as the
+# promoted ones: sets sim_api, sim_pgbouncer, sim_debit, sim_db_cpu,
+# sim_clients, sim_old and sim_pressure.
+fake_connect_model() {
+    local promoted="|$1|" block t n rate
+    local -a reply
+    local -i now age total=0 drain wave
+    local pressure=0.0 old=0.0 db_cpu=0.65
+    now=$(fake_now)
+    if [[ -n "${FAKE_DB_CPU:-}" ]] && { [[ -z "${FAKE_DB_CPU_FOR:-}" ]] || (( now < fake_start + FAKE_DB_CPU_FOR )); }; then
+        db_cpu=$FAKE_DB_CPU
+    fi
+    for block in $fake_connect_blocks; do
+        (( total += fake_connect_clients[$block] ))
+    done
+    while read block t; do
+        n=${fake_connect_clients[$block]}
+        age=$(( now - t ))
+        fake_connect_drain "$block"
+        rate=$reply[1]
+        drain=$reply[2]
+        wave=${FAKE_WAVE_SECONDS:-$(( drain + 120 ))}
+        if [[ "$promoted" = *"|$block|"* ]]; then
+            if [[ " ${FAKE_STUCK_DRAIN:-} " = *" $block "* ]]; then
+                old=$(( old + n ))
+            elif (( age < drain )); then
+                old=$(( old + n * (1.0 - age * 1.0 / drain) ))
+            fi
+        fi
+        if (( age < wave )); then
+            # the share of all clients reconnecting, less when paced
+            pressure=$(( pressure + rate * 270.0 * 100.0 / fake_connect_residents_percent / total ))
+            db_cpu=$(( db_cpu + 0.16 * rate / 570.0 ))
+        fi
+    done < "$connect_deploys_file"
+    sim_api=$(( 0.01 + 15.0 * pressure ))
+    sim_pgbouncer=$(( 10.0 + 1300.0 * pressure ))
+    sim_debit=$(( 120.0 + 500.0 * pressure ))
+    sim_db_cpu=$db_cpu
+    if (( now < fake_start + ${FAKE_DB_BUSY_FOR:-0} )); then
+        (( sim_api < 3.0 )) && sim_api=3.0
+        (( sim_pgbouncer < 600.0 )) && sim_pgbouncer=600.0
+        (( sim_debit < 400.0 )) && sim_debit=400.0
+        (( sim_db_cpu < 0.90 )) && sim_db_cpu=0.90
+    fi
+    sim_clients=$total
+    sim_old=$old
+    sim_pressure=$pressure
+}
+
+# Promote connect blocks as warpctl deploy --only-older does: a block on the
+# release or a newer build stays. Each restart prints a SIM line: the block,
+# the seconds since the rollout began, Main's health and the share of clients
+# still on older processes of the promoted blocks when it restarts, and the
+# share of all clients reconnecting and the database primary's CPU once it has.
+fake_connect_deploy() {
+    local version="$1" target="$2" block current before line
+    local -a targets
+    local -i count
+    if [[ "$target" = --percent=* ]]; then
+        count=$(( (${#fake_connect_blocks} * ${target#--percent=} + 99) / 100 ))
+        targets=("${(@)fake_connect_blocks[1,count]}")
+    else
+        targets=("$target")
+    fi
+    for block in $targets; do
+        current=$(fake_connect_version_of "$block")
+        [[ "$current" = "$version" || "$current" = 2099.* ]] && continue
+        fake_connect_promoted
+        fake_connect_model "$REPLY"
+        before=$(printf '%.3f\t%.1f\t%.1f\t%.3f\t%.3f' "$sim_api" "$sim_pgbouncer" "$sim_debit" "$sim_db_cpu" $(( sim_old * 100.0 / sim_clients )))
+        {
+            while read line; do
+                if [[ "${line%% *}" = "$block" ]]; then
+                    print -r -- "$block $version"
+                else
+                    print -r -- "$line"
+                fi
+            done < "$connect_versions_file"
+        } > "$connect_versions_file.next"
+        mv "$connect_versions_file.next" "$connect_versions_file"
+        print -r -- "$block $(fake_now)" >> "$connect_deploys_file"
+        fake_connect_promoted
+        fake_connect_model "$REPLY"
+        printf 'SIM\twave\t%s\t%d\t%s\t%.4f\t%.3f\n' "$block" $(( $(fake_now) - fake_start )) "$before" "$sim_pressure" "$sim_db_cpu"
+    done
+}
+
+# The connect waves' reading of Main's health. FAKE_HEALTH: ok, fail (every
+# read), nan (no usable api share), partial (no debit series), nodbcpu (no
+# database primary CPU series) or noresidents (the block reports none). As
+# Prometheus does, it answers only the checks the query asks for: the database
+# primary's CPU and a block's reconnects only to a query that asks for them.
+fake_health() {
+    local query="$1" promoted block residents pace rate
+    local -a reply
+    local -i now
+    if [[ ! "$query" =~ 'block=~"([^"]*)",version!="([^"]*)"' || "${match[2]}" != "$WARP_VERSION" || "$query" != *'pgbouncer_pool_clients_waiting{env="main"}'* ]]; then
+        record_event curl health bad-query
+        return 22
+    fi
+    promoted="${match[1]}"
+    record_event curl health
+    case "${FAKE_HEALTH:-ok}" in
+        fail) return 22 ;;
+    esac
+    now=$(fake_now)
+    fake_connect_model "$promoted"
+    # as Prometheus formats them
+    sim_api=$(printf '%.6g' "$sim_api")
+    sim_pgbouncer=$(printf '%.6g' "$sim_pgbouncer")
+    sim_debit=$(printf '%.6g' "$sim_debit")
+    sim_db_cpu=$(printf '%.6g' "$sim_db_cpu")
+    sim_clients=$(printf '%.6g' "$sim_clients")
+    sim_old=$(printf '%.6g' "$sim_old")
+    [[ "${FAKE_HEALTH:-ok}" = nan ]] && sim_api=NaN
+    printf '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"check":"old_clients"},"value":[%d,"%s"]},{"metric":{"check":"connect_clients"},"value":[%d,"%s"]},' \
+        "$now" "$sim_old" "$now" "$sim_clients"
+    if [[ "${FAKE_HEALTH:-ok}" != partial ]]; then
+        printf '{"metric":{"check":"debit_oldest_seconds"},"value":[%d,"%s"]},' "$now" "$sim_debit"
+    fi
+    if [[ "$query" = *'"check", "db_cpu"'* && "$query" != *'label_replace(1 - avg(rate(node_cpu_seconds_total{env="main",job="node",mode="idle"}[5m]) and on (host) (pg_replication_is_replica{env="main",job="postgres"} == 0)), "check", "db_cpu", "", "")'* ]]; then
+        # the primary's CPU busy over 5 minutes, the primary found by its
+        # exporter's replica flag rather than by a host name
+        record_event curl health bad-query
+        return 22
+    fi
+    if [[ "${FAKE_HEALTH:-ok}" != nodbcpu && "$query" = *'"check", "db_cpu"'* ]]; then
+        printf '{"metric":{"check":"db_cpu"},"value":[%d,"%s"]},' "$now" "$sim_db_cpu"
+    fi
+    if [[ "$query" = *'"check", "reconnects"'* ]]; then
+        # what each of the block's running processes moves a second: its
+        # residents within 270 s, but no more than the pace it publishes
+        [[ "$query" =~ 'urnetwork_connect_resident_clients\{env="main",job="connect",block="([^"]*)"\}' ]] && block="${match[1]}"
+        residents="sum by (host, block, instance) (urnetwork_connect_resident_clients{env=\"main\",job=\"connect\",block=\"$block\"})"
+        pace="(max by (host, block, instance) (urnetwork_connect_drain_migrations_per_second{env=\"main\",job=\"connect\",block=\"$block\"}) > 0)"
+        rate="$residents / 270"
+        if [[ -z "${fake_connect_clients[$block]:-}" || "$query" != *"label_replace(sum(($rate < $pace) or ($pace and $residents) or ($rate)), \"check\", \"reconnects\", \"\", \"\")"* ]]; then
+            record_event curl health bad-query
+            return 22
+        fi
+        if [[ "${FAKE_HEALTH:-ok}" != noresidents ]]; then
+            fake_connect_drain "$block"
+            printf '{"metric":{"check":"reconnects"},"value":[%d,"%.6g"]},' "$now" "$reply[1]"
+        fi
+    fi
+    printf '{"metric":{"check":"pgbouncer_waiting"},"value":[%d,"%s"]},{"metric":{"check":"api_slow_percent"},"value":[%d,"%s"]}]}}\n' \
+        "$now" "$sim_pgbouncer" "$now" "$sim_api"
 }
 
 builder_message() {
@@ -111,8 +370,11 @@ slo_burn_check() {
 }
 SLO_BURN_CHECK=${SLO_BURN_CHECK-slo_burn_check}
 
-# Q-OPS-5's stop rule on connect's blocks: clean unless DNS_CHECK_CODE says otherwise, or DNS_CHECK_AT names the
-# call that fails
+# with signers in services.yml a release says whether it holds the zone; most of these don't
+DNSEDGE_ROLLOUT=${DNSEDGE_ROLLOUT-0}
+
+# Q-OPS-5's stop rule on connect's blocks: clean unless DNS_CHECK_CODE says otherwise, DNS_CHECK_AT names the call from
+# which on it fails, or DNS_CHECK_LOST the one call that does
 dns_rollout_receipt() {
     printf 'connect serving %s tcp+udp dns-canary clear\n' "${DNS_REPORTED_VERSION:-$WARP_VERSION}"
 }
@@ -127,7 +389,10 @@ dns_rollout_check() {
     (( check_index += 1 ))
     printf '%d\n' "$check_index" > "$sample_count_file.dns"
     record_event dns-check "$@"
-    if [[ -n "${DNS_CHECK_AT:-}" && "$check_index" = "$DNS_CHECK_AT" ]]; then
+    if [[ -n "${DNS_CHECK_AT:-}" ]] && (( check_index >= DNS_CHECK_AT )); then
+        return 1
+    fi
+    if [[ -n "${DNS_CHECK_LOST:-}" && "$check_index" = "$DNS_CHECK_LOST" ]]; then
         return 1
     fi
     dns_rollout_receipt
@@ -142,9 +407,28 @@ fake_now() {
     print -r -- "$now"
 }
 
+# FAKE_CONNECT_NOW_AT seconds in, someone asks a waiting rollout to begin
+# connect's waves; FAKE_HOTFIX is "seconds:block", a block that goes to a newer
+# build meanwhile.
 sleep() {
     record_event sleep "$1"
-    print -r -- $(( $(fake_now) + $1 )) > "$clock_file"
+    local -i now
+    read now < "$clock_file"
+    (( now += $1 ))
+    print -r -- $now > "$clock_file"
+    if [[ -n "${FAKE_HOLD_AT:-}" ]] && (( now >= fake_start + FAKE_HOLD_AT )); then
+        print -r -- "$FAKE_HOLD" > "$WARP_HOME/.release-hold"
+    fi
+    if [[ -n "${FAKE_CONNECT_NOW_AT:-}" ]] && (( now >= fake_start + FAKE_CONNECT_NOW_AT )); then
+        : > "$WARP_HOME/connect-waves-now"
+        FAKE_CONNECT_NOW_AT=""
+        CONNECT_WAVE_WAIT_POLL_SECONDS=300
+    fi
+    if [[ -n "${FAKE_HOTFIX:-}" ]] && (( now >= fake_start + ${FAKE_HOTFIX%%:*} )); then
+        local listed="$(sed "s/^${FAKE_HOTFIX#*:} .*/${FAKE_HOTFIX#*:} 2099.1.1+1/" "$connect_versions_file")"
+        print -r -- "$listed" > "$connect_versions_file"
+        FAKE_HOTFIX=""
+    fi
 }
 
 date() {
@@ -351,6 +635,14 @@ curl() {
                 fake_report
                 return 0
             fi
+            if [[ "$*" = *'"check", "old_clients"'* ]]; then
+                for argument in "$@"; do
+                    if [[ "$argument" = query=* ]]; then
+                        fake_health "${argument#query=}"
+                        return $?
+                    fi
+                done
+            fi
             if [[ "$*" != *'query={__name__=~"urnetwork_sn_validator_(intent_status|intent_native_epoch|progress_ok|sample_timestamp_seconds)",env="main"}'* ]]; then
                 record_event curl grafana bad-query
                 return 22
@@ -381,9 +673,24 @@ curl() {
 
 BUILD_ENV=main
 BUILD_HOME="$build_home"
-WARP_VERSION=2026.9.3+1036806790
-EXTERNAL_WARP_VERSION=2026.9.3-1036806790
+WARP_VERSION=${FAKE_WARP_VERSION:-2026.9.3+1036806790}
+EXTERNAL_WARP_VERSION=${WARP_VERSION/+/-}
 STAGE_SECONDS=60
+for block in $fake_connect_blocks; do
+    if [[ " ${FAKE_CONNECT_ON_RELEASE:-} " = *" $block "* ]]; then
+        print -r -- "$block $WARP_VERSION"
+    elif [[ " ${FAKE_CONNECT_NEWER:-} " = *" $block "* ]]; then
+        print -r -- "$block 2099.1.1+1"
+    else
+        print -r -- "$block 2026.9.2+1036000000"
+    fi
+done > "$connect_versions_file"
+
+# FAKE_HOLD is the release hold's text, there from the start or, with
+# FAKE_HOLD_AT, that many seconds in (sleep).
+if [[ -n "${FAKE_HOLD:-}" && -z "${FAKE_HOLD_AT:-}" ]]; then
+    print -r -- "$FAKE_HOLD" > "$WARP_HOME/.release-hold"
+fi
 
 # Execute the exact source command used by run.sh. This catches entrypoint path
 # regressions while every external rollout boundary remains a local fake.
@@ -397,6 +704,35 @@ elif [[ -n "${FREEZE_GATE:-}" ]]; then
     # label:scope, as run.sh gates its Main migration
     epoch_freeze_gate "${FREEZE_GATE%%:*}" "${FREEZE_GATE#*:}" || exit $?
     record_event passed
+elif [[ -n "${CONNECT_ONLY:-}" ]]; then
+    # the rollout comes to connect at FAKE_CLOCK_START, with whatever the
+    # gates remember of the services before it
+    [[ -n "${FAKE_CONNECT_NOW_LEFTOVER:-}" ]] && : > "$WARP_HOME/connect-waves-now"
+    # nobody asks to skip the wait, so it may step faster than in production
+    [[ -n "${FAKE_CONNECT_NOW_AT:-}" ]] || CONNECT_WAVE_WAIT_POLL_SECONDS=300
+    VALIDATOR_IDLE_GAVE_UP="${FAKE_GAVE_UP_BEFORE:-}"
+    VALIDATOR_IDLE_UNUSABLE_SINCE="${FAKE_UNUSABLE_SINCE:-}"
+    warp_rollout_connect || exit $?
+elif [[ -n "${FINISH_CONNECT:-}" ]]; then
+    # the script the hold message names, run as it prints it
+    set -- "$WARP_VERSION"
+    source "$build_home/all/finish-connect-rollout.zsh"
+elif [[ -n "${BY_HAND:-}" ]]; then
+    # a step of a release by hand, run as the owner's steps give it
+    set -- "$WARP_VERSION" ${(s: :)BY_HAND}
+    source "$build_home/all/deploy-by-hand.zsh"
+elif [[ -n "${CONNECT_WAVE_READINGS:-}" ]]; then
+    # block:clients:paced or unpaced:database primary CPU readings, in order
+    connect_wave_list || exit $?
+    for reading in ${(s: :)CONNECT_WAVE_READINGS}; do
+        fields=("${(@s.:.)reading}")
+        fake_connect_clients[$fields[1]]=$fields[2]
+        FAKE_CONNECT_PACED=""
+        [[ "$fields[3]" = paced ]] && FAKE_CONNECT_PACED="$fields[1]"
+        FAKE_DB_CPU=$fields[4]
+        connect_wave_check "$(validator_idle_now)" "$fields[1]"
+        printf 'READING\t%s\t%s\n' "$connect_wave_state" "$connect_wave_reason"
+    done
 elif [[ -n "${SINGLE_SERVICE:-}" ]]; then
     warp_rollout_deploy "$SINGLE_SERVICE" "${SINGLE_PERCENT:-25}"
 else
@@ -625,7 +961,7 @@ func deployMessage(service string, percent int, onlyOlder bool) string {
 
 func rolloutInitializesUnset(service string) bool {
 	switch service {
-	case "mmm", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "smtpedge":
+	case "mmm", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "smtpedge", "compute", "searchsigner", "feedback":
 		return true
 	default:
 		return strings.HasPrefix(service, "dnssigner-")
@@ -633,26 +969,39 @@ func rolloutInitializesUnset(service string) bool {
 }
 
 // §19.11's staged list as each wave deploys it, mmm first, so no lb routes the mmm sites before mmm runs,
-// with the sidecar's services in its order and mxedge's platform listener after the router (QD-243), and
-// proxy closing every wave.
-var rolloutStagedServices = []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "proxy"}
+// with the sidecar's services in its order and mxedge's platform listener after the router (QD-243), then compute and
+// feedback, and proxy closing every wave.
+var rolloutStagedServices = []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback", "proxy"}
 
 // The staged sidecar services whose SLO burn each wave reads first (D-OPS-9), in the wave's order.
-var rolloutBurnGatedServices = []string{"dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"}
+var rolloutBurnGatedServices = []string{"dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute"}
 
 // The services each release deploys once, at 100%: gossip, whose running versions cannot be sampled, smtpedge
 // on its two sending hosts (D-OPS-11), and each edge host's dns signer, one host at a time in name order, with no NS
 // edge named here (owner decision 809).
 var rolloutSinglePassServices = []string{"gossip", "smtpedge", "dnssigner-edge-a", "dnssigner-edge-b"}
 
+// The services each release deploys once, whole, at the head of the first wave: the search signer on its two hosts, so
+// that no compute block, whose broker asks it to sign each web search, runs a release before the signer does.
+var rolloutFirstPassServices = []string{"searchsigner"}
+
 // The signers' services the harness's services.yml runs by default, in the order it lists them.
 var rolloutConfigSigners = []string{"dnssigner-edge-b", "dnssigner-edge-a"}
 
-// The rollout's first event: the signers read from services.yml before anything deploys.
+// The rollout's first two events: the signers, then the optional services, read from services.yml before anything
+// deploys.
 const rolloutConfigServicesEvent = "warpctl\tls\tconfig-services\tmain"
 
 // The single pass's sidecar services whose SLO burn the last wave reads with the staged ones (D-OPS-9).
 var rolloutSinglePassBurnGatedServices = []string{"smtpedge"}
+
+// The first pass's, whose burn the first wave reads with the staged ones.
+var rolloutFirstPassBurnGatedServices = []string{"searchsigner"}
+
+// Every sidecar service a wave gates: the names an override of the whole stop takes.
+func rolloutAllBurnGatedServices() []string {
+	return slices.Concat(rolloutBurnGatedServices, rolloutFirstPassBurnGatedServices, rolloutSinglePassBurnGatedServices)
+}
 
 // The validator-idle gate's two reads, as the fake boundaries record them.
 const (
@@ -687,10 +1036,13 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 	// is reported.
 	expected := []string{
 		rolloutConfigServicesEvent,
+		rolloutConfigServicesEvent,
 		"warpctl\tls\tversions\tmain\t--sample",
 		"message\tmain[0%] services: ```sample-1```",
 		deployEvent("config-updater", 100, false),
 		deployMessage("config-updater", 100, false),
+		rolloutConfigLogEvent("is complete."),
+		"message\tmain: config `2026.9.3-1036806790` is on all 3 hosts",
 		gateRpcEvent,
 		gateGrafanaEvent,
 		"message\tmain[100%] grafana: SN25 validator idle: intent 26833 finalized, 42 min to the next boundary (head 9683512)",
@@ -701,6 +1053,21 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 		// D-OPS-9: each wave reads the sidecar services' burn before it deploys
 		for _, service := range rolloutBurnGatedServices {
 			expected = append(expected, "check-burn\t--service="+service)
+		}
+		if percent == 25 {
+			// the first wave deploys the first pass too, so it reads that pass's sidecar services
+			for _, service := range rolloutFirstPassBurnGatedServices {
+				expected = append(expected, "check-burn\t--service="+service)
+			}
+			for _, service := range rolloutFirstPassServices {
+				expected = append(
+					expected,
+					gateRpcEvent,
+					gateGrafanaEvent,
+					deployEvent(service, 100, false),
+					deployMessage(service, 100, false),
+				)
+			}
 		}
 		if percent == 100 {
 			// the last wave deploys the single pass too, so it reads that pass's sidecar services
@@ -748,6 +1115,136 @@ func TestRolloutUsesOnlyOlderOnlyForSampleableServicesAcrossEveryWave(t *testing
 			strings.Join(result.events, "\n"),
 			strings.Join(expected, "\n"),
 		)
+	}
+}
+
+// The read of the hosts' log lines that say version's config is complete, or failed.
+func rolloutConfigLogEvent(outcome string) string {
+	return "warpctl\tlogs\tmain\tconfig-updater\t--query=Config version 2026.9.3+1036806790 " + outcome + "\t--since=72h"
+}
+
+// The rollout's messages about the config, without their "message" word.
+func rolloutConfigMessages(result rolloutResult) []string {
+	messages := []string{}
+	for _, event := range result.events {
+		if text, ok := strings.CutPrefix(event, "message\t"); ok && strings.Contains(text, "main: config") {
+			messages = append(messages, text)
+		}
+	}
+	return messages
+}
+
+// A rollout that ends at grafana, the first promotion after the config, whose refusal here spares the test the waves.
+// Its events up to there are all that the wait for the config makes.
+func runRolloutToGrafana(t *testing.T, environment ...string) rolloutResult {
+	t.Helper()
+	result := runRollout(t, append(environment, "FAIL_SERVICE=grafana", "FAIL_PERCENT=100", "FAIL_CODE=37")...)
+	if last := len(result.events) - 1; result.exitCode != 37 || last < 0 || result.events[last] != deployEvent("grafana", 100, true) {
+		t.Fatalf("rollout exit = %d, want 37 at grafana's promotion; events:\n%s\noutput=%s", result.exitCode, strings.Join(result.events, "\n"), result.output)
+	}
+	return result
+}
+
+// No service is promoted before every host has said that it has the release's config. A block that starts sooner
+// restarts once more when the config arrives, past the validator-idle gate and the epoch freeze (decision 1298).
+func TestRolloutWaitsForTheConfigOnEveryHost(t *testing.T) {
+	result := runRolloutToGrafana(t, "CONFIG_COMPLETE=edge-a:0 edge-b:30 edge-c:130")
+	messages := rolloutConfigMessages(result)
+	want := []string{
+		"main: config `2026.9.3-1036806790`: waiting for 2 of 3 hosts before the first wave",
+		"main: config `2026.9.3-1036806790` is on all 3 hosts after 3 min",
+	}
+	if !slices.Equal(messages, want) {
+		t.Errorf("messages:\n%s\nwant:\n%s", strings.Join(messages, "\n"), strings.Join(want, "\n"))
+	}
+	waits := 0
+	for _, event := range result.events {
+		if event == "sleep\t20" {
+			waits++
+		}
+	}
+	if waits != 7 {
+		t.Errorf("%d waits of 20 s before the first promotion, want 7 for the host that needs 130 s", waits)
+	}
+	if !strings.Contains(result.output, "still waiting (0 min) for edge-c") {
+		t.Errorf("the build's log does not name the host that is waited for:\n%s", result.output)
+	}
+}
+
+// What a host can do other than say yes: each case ends, names the host, and lets the rollout go on to grafana.
+func TestRolloutNamesTheHostsWithoutTheConfig(t *testing.T) {
+	const missing = " min. The rollout goes on: a service there starts with the config before it, and restarts once if this one still arrives."
+	waiting := func(count int) string {
+		return fmt.Sprintf("main: config `2026.9.3-1036806790`: waiting for %d of 3 hosts before the first wave", count)
+	}
+	const failed = "warning: main: config `2026.9.3-1036806790` is not on edge-b: Config version 2026.9.3+1036806790 failed: no space left on device"
+	tests := []struct {
+		name        string
+		environment []string
+		waits       int
+		messages    []string
+	}{
+		{
+			name:        "a host that says nothing, as one that can't pull the image",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-b:0"},
+			waits:       90,
+			messages:    []string{waiting(1), "warning: main: config `2026.9.3-1036806790` is missing on edge-c after 30" + missing},
+		},
+		{
+			name:        "a host that failed isn't waited for",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-c:0", "CONFIG_FAILED=edge-b:0"},
+			waits:       0,
+			messages:    []string{failed, "warning: main: config `2026.9.3-1036806790` is missing on edge-b after 0" + missing},
+		},
+		{
+			name:        "the others still are, and the failure is said once",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-c:50", "CONFIG_FAILED=edge-b:0"},
+			waits:       3,
+			messages:    []string{failed, waiting(1), "warning: main: config `2026.9.3-1036806790` is missing on edge-b after 1" + missing},
+		},
+		{
+			name:        "a host that failed and then has it",
+			environment: []string{"CONFIG_COMPLETE=edge-a:0 edge-b:40 edge-c:50", "CONFIG_FAILED=edge-b:0"},
+			waits:       3,
+			messages:    []string{failed, waiting(1), "main: config `2026.9.3-1036806790` is on all 3 hosts after 1 min"},
+		},
+		{
+			name:        "another version's line doesn't count",
+			environment: []string{"CONFIG_LOG_VERSION=2026.9.3+103680679"},
+			waits:       90,
+			messages:    []string{waiting(3), "warning: main: config `2026.9.3-1036806790` is missing on edge-a, edge-b, edge-c after 30" + missing},
+		},
+		{
+			name:        "a log that can't be read",
+			environment: []string{"CONFIG_LOG=fail"},
+			waits:       90,
+			messages: []string{waiting(3), "warning: main: config `2026.9.3-1036806790` is missing on edge-a, edge-b, edge-c after 30 min (the hosts' log is unreadable)" +
+				strings.TrimPrefix(missing, " min")},
+		},
+		{
+			name:        "a promotion that names no host",
+			environment: []string{"CONFIG_HOSTS="},
+			waits:       0,
+			messages:    []string{"warning: main: config `2026.9.3-1036806790`: warpctl named no host for it, so the rollout goes on without knowing whether the hosts have it"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := runRolloutToGrafana(t, test.environment...)
+			messages := rolloutConfigMessages(result)
+			if !slices.Equal(messages, test.messages) {
+				t.Errorf("messages:\n%s\nwant:\n%s", strings.Join(messages, "\n"), strings.Join(test.messages, "\n"))
+			}
+			waits := 0
+			for _, event := range result.events {
+				if event == "sleep\t20" {
+					waits++
+				}
+			}
+			if waits != test.waits {
+				t.Errorf("%d waits of 20 s, want %d", waits, test.waits)
+			}
+		})
 	}
 }
 
@@ -1107,7 +1604,7 @@ func TestRunPreservesWarpVersionLookupFailures(t *testing.T) {
 // mxedge's platform listener is staged as mxedge is (QD-243).
 func TestRolloutClassesSidecarServices(t *testing.T) {
 	t.Parallel()
-	for _, service := range []string{"evs", "gkm", "sockets", "dns", "tlsedge", "mxedge", "mxedge-platform"} {
+	for _, service := range []string{"evs", "gkm", "sockets", "dns", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback"} {
 		result := runRollout(t, "SINGLE_SERVICE="+service)
 		if want := gatedSingleDeploy(service, 25, true); result.exitCode != 0 || !slices.Equal(result.events, want) {
 			t.Errorf("%s exit = %d, events = %q, want %q; output=%s", service, result.exitCode, result.events, want, result.output)
@@ -1138,7 +1635,7 @@ func TestRolloutDeploysEachSignerInOnePassAndHoldsTheNsEdgesOnTheStopRule(t *tes
 	held := []string{"SINGLE_SERVICE=dnssigner-edge-b", "SINGLE_PERCENT=100", "DNSEDGE_ROLLOUT=1", "DNS_NS_SIGNERS=dnssigner-edge-a dnssigner-edge-b"}
 	for _, stopped := range [][]string{{"DNS_ROLLOUT_CHECK="}, {"DNS_ROLLOUT_CHECK=false"}, {"DNS_ROLLOUT_CHECK=true"}, {"DNS_ROLLOUT_CHECK=dns_legacy_status_receipt"}, {"DNS_ROLLOUT_CHECK=dns_rollout_receipt", "DNS_REPORTED_VERSION=old"}} {
 		result := runRollout(t, append(slices.Clone(held), stopped...)...)
-		if result.exitCode != 65 || len(result.events) != 0 {
+		if result.exitCode != 65 || slices.Contains(result.events, deployEvent("dnssigner-edge-b", 100, false)) {
 			t.Errorf("an NS edge's signer with %q: exit = %d, events = %q, want 65 and nothing deployed", stopped, result.exitCode, result.events)
 		}
 	}
@@ -1244,7 +1741,7 @@ func TestRolloutDeploysOnlyServicesWithImages(t *testing.T) {
 // the waves deploy the list whole, mxedge's platform listener after the router (QD-243).
 func TestRolloutStagesServicesInTheDesignOrder(t *testing.T) {
 	t.Parallel()
-	designOrder := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform"}
+	designOrder := []string{"mmm", "lb", "taskworker", "api", "connect", "web", "app", "mcp", "dns", "gkm", "evs", "sockets", "tlsedge", "mxedge", "mxedge-platform", "compute", "feedback"}
 	result := runRollout(t)
 	if result.exitCode != 0 {
 		t.Fatalf("rollout exit = %d; output=%s", result.exitCode, result.output)
@@ -1297,12 +1794,8 @@ func TestRolloutDeploysTheSignersLastAndTheNsEdgesAfterTheStopRule(t *testing.T)
 		if len(fields) > 3 && fields[0] == "warpctl" && fields[1] == "deploy" && strings.HasPrefix(fields[3], "dnssigner-") {
 			signers = append(signers, fields[3])
 			ns := fields[3] == "dnssigner-edge-c" || fields[3] == "dnssigner-edge-a"
-			// the promotion starts with the validator-idle gate's two reads
-			promotionAt := index
-			if 2 <= index && result.events[index-2] == gateRpcEvent && result.events[index-1] == gateGrafanaEvent {
-				promotionAt = index - 2
-			}
-			if ns != (lastWaveCheck == promotionAt-1) {
+			// the last thing before the promotion, after the validator-idle gate, which can wait long
+			if ns != (lastWaveCheck == index-1) {
 				t.Errorf("%s deploys at %d, the stop rule last read at %d", fields[3], index, lastWaveCheck)
 			}
 		}
@@ -1367,7 +1860,7 @@ func TestRolloutHoldsEveryConnectWaveWhileTheZoneIsHeld(t *testing.T) {
 		}
 	}
 	// connect's canary unreadable stops the first wave, nothing deployed
-	unread := runRollout(t, append(slices.Clone(held), "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutBurnGatedServices, " "))...)
+	unread := runRollout(t, append(slices.Clone(held), "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutAllBurnGatedServices(), " "))...)
 	if unread.exitCode != 65 || !strings.Contains(unread.output, "connect waits: no SLO_BURN_CHECK reads its SLO burn") {
 		t.Fatalf("connect's canary unread: exit = %d; output=%s", unread.exitCode, unread.output)
 	}
@@ -1402,6 +1895,9 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 		{environment: []string{"DNS_NS_SIGNERS=dnssigner-edge-z"}, code: 64},
 		{environment: []string{"DNS_NS_SIGNERS=dnssigner-edge-a dnssigner-edge-a"}, code: 64},
 		{environment: []string{"DNSEDGE_ROLLOUT=1"}, code: 65},
+		// nobody says whether the release holds the zone
+		{environment: []string{"DNSEDGE_ROLLOUT="}, code: 65},
+		{environment: []string{"DNSEDGE_ROLLOUT=yes", "DNS_NS_SIGNERS=dnssigner-edge-a"}, code: 65},
 	} {
 		result := runRollout(t, c.environment...)
 		if result.exitCode != c.code {
@@ -1413,9 +1909,11 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 			}
 		}
 	}
-	// with no signer in services.yml the zone may be held with no DNS_NS_SIGNERS
-	if result := runRollout(t, "DNSEDGE_ROLLOUT=1", "CONFIG_SERVICES=api connect"); result.exitCode != 0 {
-		t.Errorf("no signers: exit = %d; output=%s", result.exitCode, result.output)
+	// with no signer in services.yml the zone may be held with no DNS_NS_SIGNERS, and nobody has to say
+	for _, zone := range []string{"DNSEDGE_ROLLOUT=1", "DNSEDGE_ROLLOUT="} {
+		if result := runRollout(t, zone, "CONFIG_SERVICES=api connect"); result.exitCode != 0 {
+			t.Errorf("no signers, %s: exit = %d; output=%s", zone, result.exitCode, result.output)
+		}
 	}
 }
 
@@ -1424,7 +1922,7 @@ func TestRolloutRefusesASignerListItCannotTrust(t *testing.T) {
 func TestRolloutBurnStopsTheNextWaveAndOnlyThat(t *testing.T) {
 	t.Parallel()
 	// the burn read of the 50% wave's third gated service, evs
-	result := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", len(rolloutBurnGatedServices)+3))
+	result := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", len(rolloutBurnGatedServices)+len(rolloutFirstPassBurnGatedServices)+3))
 	if result.exitCode != 65 {
 		t.Fatalf("rollout exit = %d, want 65; output=%s", result.exitCode, result.output)
 	}
@@ -1462,7 +1960,7 @@ func TestRolloutUnknownBurnStopsAndAnOverridePassesLogged(t *testing.T) {
 	if result.exitCode != 65 || !strings.Contains(result.output, "gkm waits: no SLO_BURN_CHECK reads its SLO burn") {
 		t.Fatalf("one override: exit = %d; output=%s", result.exitCode, result.output)
 	}
-	result = runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(append(slices.Clone(rolloutBurnGatedServices), rolloutSinglePassBurnGatedServices...), " "))
+	result = runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutAllBurnGatedServices(), " "))
 	if result.exitCode != 0 {
 		t.Fatalf("override: exit = %d; output=%s", result.exitCode, result.output)
 	}
@@ -1494,12 +1992,12 @@ func TestRolloutGatesOnlyTheSidecarServices(t *testing.T) {
 		if strings.HasPrefix(event, "check-burn") {
 			checks++
 			service := strings.TrimPrefix(event, "check-burn\t--service=")
-			if !slices.Contains(rolloutBurnGatedServices, service) && !slices.Contains(rolloutSinglePassBurnGatedServices, service) {
+			if !slices.Contains(rolloutAllBurnGatedServices(), service) {
 				t.Errorf("a burn read for %s", event)
 			}
 		}
 	}
-	if want := 4*len(rolloutBurnGatedServices) + len(rolloutSinglePassBurnGatedServices); checks != want {
+	if want := 4*len(rolloutBurnGatedServices) + len(rolloutFirstPassBurnGatedServices) + len(rolloutSinglePassBurnGatedServices); checks != want {
 		t.Errorf("%d burn reads, want %d, each gated service once a wave it is in", checks, want)
 	}
 }
@@ -1542,31 +2040,74 @@ func TestRolloutDeploysSmtpEdgeOnceBehindItsBurn(t *testing.T) {
 	}
 
 	// its burn is the last read of the last wave
-	burning := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", 4*len(rolloutBurnGatedServices)+1))
+	burning := runRollout(t, fmt.Sprintf("BURN_AT_CHECK=%d", 4*len(rolloutBurnGatedServices)+len(rolloutFirstPassBurnGatedServices)+1))
 	if burning.exitCode != 65 || !strings.Contains(burning.output, "the 100% wave stops: smtpedge") {
 		t.Fatalf("burning: exit = %d; output=%s", burning.exitCode, burning.output)
 	}
 	if !slices.Contains(burning.events, deployEvent("mxedge-platform", 75, true)) {
 		t.Errorf("the 75%% wave before the burn did not deploy: %q", burning.events)
 	}
-	for _, event := range burning.events {
+	// searchsigner is whole in its one pass too, at the head of the first wave
+	wave := max(0, slices.Index(burning.events, deployEvent("searchsigner", 100, false))+1)
+	for _, event := range burning.events[wave:] {
 		if strings.Contains(event, "--percent=100") && !strings.Contains(event, "\tconfig-updater\t") && !strings.Contains(event, "\tgrafana\t") {
 			t.Errorf("the stopped wave deployed: %s", event)
 		}
 	}
 
-	// an override of every staged service still leaves smtpedge's unread burn to stop the last wave
-	unread := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutBurnGatedServices, " "))
+	// an override of every service of the first three waves still leaves smtpedge's unread burn to stop the last wave
+	unread := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(slices.Concat(rolloutBurnGatedServices, rolloutFirstPassBurnGatedServices), " "))
 	if unread.exitCode != 65 || !strings.Contains(unread.output, "smtpedge waits: no SLO_BURN_CHECK reads its SLO burn") {
 		t.Fatalf("unread: exit = %d; output=%s", unread.exitCode, unread.output)
 	}
 	if slices.Contains(unread.events, deployEvent("smtpedge", 100, false)) || slices.Contains(unread.events, deployEvent("mmm", 100, true)) {
 		t.Errorf("the last wave deployed with smtpedge's burn unread: %q", unread.events)
 	}
-	overridden := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(append(slices.Clone(rolloutBurnGatedServices), rolloutSinglePassBurnGatedServices...), " "))
+	overridden := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutAllBurnGatedServices(), " "))
 	if overridden.exitCode != 0 || !slices.Contains(overridden.events, deployEvent("smtpedge", 100, false)) ||
 		!slices.Contains(overridden.events, "message\tmain smtpedge: the SLO burn stop is overridden by name") {
 		t.Errorf("overridden: exit = %d, events %q; output=%s", overridden.exitCode, overridden.events, overridden.output)
+	}
+}
+
+// searchsigner deploys once, whole, at the head of the first wave, ahead of any compute block, behind its own burn: a
+// burn that cannot be read stops that wave with nothing deployed. An env whose services.yml runs no signer deploys
+// compute without one.
+func TestRolloutDeploysTheSearchSignerBeforeCompute(t *testing.T) {
+	result := runRollout(t)
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d; output=%s", result.exitCode, result.output)
+	}
+	signer := []int{}
+	for index, event := range result.events {
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tsearchsigner\t") {
+			signer = append(signer, index)
+		}
+	}
+	first := slices.Index(result.events, deployEvent("mmm", 25, true))
+	compute := slices.Index(result.events, deployEvent("compute", 25, true))
+	if len(signer) != 1 || result.events[signer[0]] != deployEvent("searchsigner", 100, false) || !(signer[0] < first && first < compute) {
+		t.Errorf("the signer deploys at %v, the first wave's first service at %d, compute at %d", signer, first, compute)
+	}
+
+	unread := runRollout(t, "SLO_BURN_CHECK=", "ROLLOUT_STOP_OVERRIDE="+strings.Join(rolloutBurnGatedServices, " "))
+	if unread.exitCode != 65 || !strings.Contains(unread.output, "the 25% wave stops: searchsigner") {
+		t.Fatalf("unread: exit = %d; output=%s", unread.exitCode, unread.output)
+	}
+	for _, event := range unread.events {
+		if strings.HasPrefix(event, "warpctl\tdeploy\tmain\tsearchsigner") || strings.HasPrefix(event, "warpctl\tdeploy\tmain\tmmm") {
+			t.Errorf("the stopped wave deployed: %s", event)
+		}
+	}
+
+	without := runRollout(t, "CONFIG_SERVICES=api connect dnssigner-edge-a")
+	if without.exitCode != 0 || !slices.Contains(without.events, deployEvent("compute", 100, true)) {
+		t.Fatalf("no signer: exit = %d; output=%s", without.exitCode, without.output)
+	}
+	for _, event := range without.events {
+		if strings.Contains(event, "deploy\tmain\tsearchsigner") || event == "check-burn\t--service=searchsigner" {
+			t.Errorf("no signer in services.yml: %s", event)
+		}
 	}
 }
 

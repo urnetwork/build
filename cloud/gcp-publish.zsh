@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # Publishes a release's GCP images (DESIGN.md §19.11's cloud images, D-OPS-25; DESIGN-COMPUTE.md D-ENC-22;
-# STORAGE-814's T72) in two acts, so nothing unpromoted is ever public:
+# STORAGE-814's T72) in two acts, so nothing is public before its release is signed:
 #
 #   gcp-publish.zsh import <role> <version> <raw disk>
 #   gcp-publish.zsh share <version> <ur-cloud-images.json>
@@ -14,16 +14,22 @@
 # image of that name that already exists is reused only if its description names the same digest. Any other
 # existing image is a refusal: an image is never overwritten.
 #
-# share runs from ur-promote.zsh once both release signatures verify. For each GCP image the signed manifest
-# names, it first checks that the image's description holds the manifest's digest, for all of them, and only
-# then grants roles/compute.imageUser to allAuthenticatedUsers. That is the widest grant an image takes; a
-# shared image is found by its exact name. check does share's checks and changes nothing, so ur-promote.zsh
-# can check every cloud before it changes any.
+# The enclave image is imported with Secure Boot's list of allowed files, which gcpmeasure makes from the raw disk: the
+# digest of its one boot file and nothing else, in place of Google's own list. sidecar starts it with Secure Boot on, so
+# its machines start that file alone. An image without exactly such a list is refused at import, check and share: with
+# Google's list our boot file would not start, and with a longer one another file would.
+#
+# share runs from all/ur-cloud-publish.zsh once both release signatures verify. For each GCP image the
+# signed manifest names, it first checks that the image's description holds the manifest's digest, for all of
+# them, and only then grants roles/compute.imageUser to allAuthenticatedUsers. That is the widest grant an
+# image takes; a shared image is found by its exact name. check does share's checks and changes nothing, so
+# ur-cloud-publish.zsh can check every cloud before it changes any.
 #
 # UR_CLOUD_GCP_PROJECT names the publishing project and UR_CLOUD_GCP_STAGING_BUCKET the staging bucket, both
 # the owner's (§23.7). UR_GCLOUD names gcloud (default: gcloud on PATH). UR_TAR names GNU tar (default: tar
-# on PATH, which is GNU tar on the Linux builder). UR_CLOUD_MANIFEST names a built manifest tool (default: go
-# run of manifest/ beside this script). Agents cannot reach either cloud; only the owner runs this.
+# on PATH, which is GNU tar on the Linux builder). UR_CLOUD_MANIFEST names a built manifest tool and
+# UR_CLOUD_GCPMEASURE a built gcpmeasure (default: go run of manifest/ and gcpmeasure/ beside this script). Agents
+# cannot reach either cloud; only the owner runs this.
 #
 # exit: 0 done; 1 refused or failed; 64 usage
 #
@@ -63,6 +69,23 @@ cloud_manifest () {
     fi
 }
 
+gcpmeasure () {
+    if [[ -n "${UR_CLOUD_GCPMEASURE:-}" ]]; then
+        "$UR_CLOUD_GCPMEASURE" "$@"
+    else
+        (cd "$script_dir/gcpmeasure" && GOWORK=off GOFLAGS= go run . "$@")
+    fi
+}
+
+# Secure Boot's list of allowed files of an image in the publishing project, as Google gives it: base64.
+image_boot_list () {
+    "$gcloud" compute images describe "$2" --project "$1" --format 'value(shieldedInstanceInitialState.dbs[].content)'
+}
+
+# The start of an EFI_SIGNATURE_LIST of 76 bytes with one SHA-256, in base64: its type, its length, no header, one
+# entry's length. 104 characters are the whole list.
+boot_list_start="JhbEwUxQkkCsqUH5NpNDKEwAAAAAAAAAMAAA"
+
 # The guest OS features of a role's image (DESIGN.md §19.11), in the manifest's order.
 gcp_features () {
     case "$1" in
@@ -89,6 +112,14 @@ import)
     family="ur-$role"
     features=$(gcp_features "$role")
     description="ur $role $version sha256:$digest"
+    work=$(mktemp -d) || exit 1
+    trap 'rm -rf "$work"' EXIT
+    boot_list=()
+    if [[ "$role" == enclave ]]; then
+        gcpmeasure db "$raw" "$work/db.esl" || gcp_publish_die "cannot read $raw's boot file"
+        boot_list_base64=$(base64 < "$work/db.esl" | tr -d '\n')
+        boot_list=(--signature-database-file "$work/db.esl")
+    fi
 
     existing=$("$gcloud" compute images list --project "$project" --filter "name=$name" --format 'value(description)') ||
         gcp_publish_die "cannot list $project's images"
@@ -97,8 +128,6 @@ import)
             gcp_publish_die "$project already holds an image $name of other bytes; an image is never overwritten"
         print -u2 -- "gcp-publish: $name already holds sha256:$digest"
     else
-        work=$(mktemp -d) || exit 1
-        trap 'rm -rf "$work"' EXIT
         # GCP imports a gzip tarball holding disk.raw alone. Its object is named by its own digest, so an
         # upload that a failure interrupted is resumed rather than mixed with other bytes.
         ln -s "$raw" "$work/disk.raw" || exit 1
@@ -108,8 +137,13 @@ import)
         object="gs://$bucket/ur/$version/$tarball_digest.tar.gz"
         "$gcloud" storage cp --no-clobber "$work/image.tar.gz" "$object" || gcp_publish_die "cannot upload $object"
         "$gcloud" compute images create "$name" --project "$project" --source-uri "$object" --family "$family" \
-            --guest-os-features "$features" --architecture X86_64 --description "$description" ||
+            --guest-os-features "$features" --architecture X86_64 --description "$description" "${boot_list[@]}" ||
             gcp_publish_die "cannot create $name"
+    fi
+    if [[ "$role" == enclave ]]; then
+        stored_boot_list=$(image_boot_list "$project" "$name") || gcp_publish_die "cannot read $name's Secure Boot list"
+        [[ "$stored_boot_list" == "$boot_list_base64" ]] ||
+            gcp_publish_die "$name does not allow exactly this image's boot file; delete the image and import it again"
     fi
     print -r -- "$role"$'\t'"$digest"$'\t'"$project"$'\t'"$name"$'\t'"$family"$'\t'"$features"
     ;;
@@ -128,6 +162,11 @@ share|check)
             gcp_publish_die "$project has no image $name"
         [[ "$description" == "ur $role $version sha256:$digest" ]] ||
             gcp_publish_die "$name in $project is not the image the signed manifest names"
+        if [[ "$role" == enclave ]]; then
+            stored_boot_list=$(image_boot_list "$project" "$name") || gcp_publish_die "cannot read $name's Secure Boot list"
+            [[ "$stored_boot_list" == "$boot_list_start"* ]] && (( ${#stored_boot_list} == 104 )) ||
+                gcp_publish_die "$name does not allow exactly one boot file, so its machines would not start or would start another one"
+        fi
     done
     [[ "$1" == check ]] && exit 0
     for row in "${(@f)rows}"; do

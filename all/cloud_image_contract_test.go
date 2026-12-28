@@ -4,9 +4,10 @@
 // STORAGE-814's T72). Nothing here reaches a cloud. A stand-in for gcloud and the AWS CLI keeps each
 // image, AMI and S3 object in a temp directory and logs every call. A stand-in sev-snp-measure archive
 // is pinned by a throwaway lock. The route under test is the release's own: build/cloud's import scripts,
-// measure.zsh and the manifest tool, then ursums, the two holders' signatures, and ur-promote.zsh's checks
-// and publishing acts. The image builds themselves (mkosi) are not run, since agents cannot fetch mkosi or
-// the snapshots (QD-025). Their recipes are linted here and in sidecar's enclave_image_cloud_test.go.
+// measure.zsh and the manifest tool, then ursums, the release's signatures (as a stand-in ur reads them,
+// ur_signed_release_test.go), and ur-cloud-publish.zsh's checks and publishing acts. The image builds
+// themselves (mkosi) are not run, since agents cannot fetch mkosi or the snapshots (QD-025). Their recipes
+// are linted here and in sidecar's enclave_image_cloud_test.go.
 
 package allbuild
 
@@ -68,9 +69,16 @@ gcloud)
         exit 0 ;;
     "compute images create")
         [[ -e "$state/gcp/$4" ]] && exit 1
-        mkdir -p "$state/gcp" && value --description "$@" > "$state/gcp/$4" ;;
+        mkdir -p "$state/gcp" "$state/gcp-boot-list" && value --description "$@" > "$state/gcp/$4" || exit 98
+        if list=$(value --signature-database-file "$@"); then
+            base64 < "$list" | tr -d '\n' > "$state/gcp-boot-list/$4"
+        fi ;;
     "compute images describe")
         [[ -f "$state/gcp/$4" ]] || exit 1
+        if [[ "$(value --format "$@")" == *dbs* ]]; then
+            [[ -f "$state/gcp-boot-list/$4" ]] && cat "$state/gcp-boot-list/$4"
+            exit 0
+        fi
         cat "$state/gcp/$4" ;;
     "compute images add-iam-policy-binding") ;;
     "storage cp --no-clobber") ;;
@@ -134,6 +142,26 @@ tar)
 esac
 `
 
+// The stand-in for gcpmeasure, which has tests of its own: the Secure Boot list of one file, here the raw
+// disk's digest, and a measurements file that is of an image when its one line names the image, version and
+// commit.
+const fakeGcpMeasure = `#!/usr/bin/env python3
+import base64, hashlib, sys
+arguments = sys.argv[1:]
+if arguments[0] == "db" and len(arguments) == 3:
+    with open(arguments[1], "rb") as raw, open(arguments[2], "xb") as out:
+        out.write(bytes.fromhex("2616c4c14c509240aca941f9369343284c0000000000000030000000") + bytes(16) + hashlib.sha256(raw.read()).digest())
+elif arguments[0] == "check":
+    flags = dict(zip(arguments[1:-1:2], arguments[2:-1:2]))
+    with open(arguments[-1]) as file:
+        if file.read() != "measured %s %s %s\n" % (flags["-image-sha256"], flags["-version"], flags["-sidecar-commit"]):
+            sys.exit("gcpmeasure: another image's measurements")
+    if not flags["-shapes"].endswith("/gcp-enclave-shapes.txt"):
+        sys.exit("gcpmeasure: no shapes")
+else:
+    sys.exit(64)
+`
+
 // The stand-in sev-snp-measure: SHA-384 over the firmware and the vCPU count, in upper case, so
 // measure.zsh's lowering is exercised. FAKE_MEASURE_JUNK makes it print prose instead.
 const fakeMeasureCli = `import argparse, hashlib, os
@@ -169,6 +197,7 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 	for _, name := range []string{"gcloud", "aws", "tar"} {
 		writeTestScript(t, filepath.Join(cloud.bin, name), fakeCloudScript)
 	}
+	writeTestScript(t, filepath.Join(cloud.bin, "gcpmeasure"), fakeGcpMeasure)
 	if err := os.WriteFile(filepath.Join(cloud.state, "log"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +215,7 @@ func (self *fakeCloud) environment(extra ...string) []string {
 	return environmentWith(append([]string{
 		"UR_GCLOUD=" + filepath.Join(self.bin, "gcloud"), "UR_AWS=" + filepath.Join(self.bin, "aws"),
 		"UR_TAR=" + filepath.Join(self.bin, "tar"), "FAKE_CLOUD=" + self.state, "UR_CLOUD_MANIFEST=" + self.manifest,
+		"UR_CLOUD_GCPMEASURE=" + filepath.Join(self.bin, "gcpmeasure"),
 		"UR_CLOUD_GCP_PROJECT=" + cloudTestProject, "UR_CLOUD_GCP_STAGING_BUCKET=ur-staging-test",
 		"UR_CLOUD_AWS_STAGING_BUCKET=ur-import-test",
 	}, extra...)...)
@@ -201,7 +231,7 @@ func (self *fakeCloud) calls(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// Whether a cloud call shares an image or writes the public template, the acts only promotion may take.
+// Whether a cloud call shares an image or writes the public template, the acts only ur-cloud-publish.zsh may take.
 func cloudPublishingAct(call string) bool {
 	for _, act := range []string{"add-iam-policy-binding", "modify-image-attribute", "launch-permission", "s3api put-object"} {
 		if strings.Contains(call, act) {
@@ -285,7 +315,31 @@ type cloudPipeline struct {
 	template string
 	source   string
 	firmware []byte
+	// The two other files of the release beside them: the template for another device of the person's, and the
+	// enclave image's measurements at Google.
+	deviceTemplate string
+	measurements   string
 }
+
+// The names of a release's four files for its own cloud.
+func cloudReleaseNames(version string) []string {
+	return []string{"ur-cloud-images.json", "ur-cloud-aws-" + version + ".json", "ur-cloud-aws-device-" + version + ".json", "enclave-measurements.json"}
+}
+
+// A stand-in for sidecar's cloud_aws_device.json.
+const cloudTestDeviceTemplate = "{\"AWSTemplateFormatVersion\": \"2010-09-09\", \"Resources\": {\"Anchor\": {\"Type\": \"AWS::RolesAnywhere::TrustAnchor\"}}}\n"
+
+// sidecar's cloud_release_values.json as the owner fills it, for where runCloudPipeline publishes.
+const cloudTestValues = `{
+  "format": 1,
+  "google_client_id": "123456789012-synthetic.apps.googleusercontent.com",
+  "google_client_secret": "synthetic-desktop-client",
+  "google_browser_client_id": "123456789012-page.apps.googleusercontent.com",
+  "google_image_project": "` + cloudTestProject + `",
+  "aws_template_bucket": "` + cloudTestTemplateBucket + `",
+  "aws_template_region": "` + cloudTestTemplateRegion + `"
+}
+`
 
 // A stand-in for sidecar's cloud_aws_stack.json: its image mapping holds the placeholder row alone.
 const cloudTestTemplate = "{\"AWSTemplateFormatVersion\": \"2010-09-09\", \"Mappings\": {\"Images\": {\"unpublished\": {\"indexer\": \"unpublished\", \"enclave\": \"unpublished\"}}}, \"Resources\": {\"Vpc\": {\"Type\": \"AWS::EC2::VPC\"}}}\n"
@@ -355,59 +409,38 @@ func runCloudPipeline(t *testing.T, version string, sidecarCommit string, source
 	if output, err := exec.Command(cloud.manifest, arguments...).CombinedOutput(); err != nil {
 		t.Fatalf("manifest write: %v\n%s", err, output)
 	}
-	return &cloudPipeline{cloud: cloud, version: version, manifest: filepath.Join(output, "ur-cloud-images.json"),
-		template: filepath.Join(output, "ur-cloud-aws-"+version+".json"), source: source, firmware: firmware}
+	pipeline := &cloudPipeline{cloud: cloud, version: version, manifest: filepath.Join(output, "ur-cloud-images.json"),
+		template: filepath.Join(output, "ur-cloud-aws-"+version+".json"), source: source, firmware: firmware,
+		deviceTemplate: filepath.Join(output, "ur-cloud-aws-device-"+version+".json"), measurements: filepath.Join(output, "enclave-measurements.json")}
+	copyTestContent(t, pipeline.deviceTemplate, cloudTestDeviceTemplate)
+	enclave, err := os.ReadFile(images["enclave/gcp"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	enclaveSum := sha256.Sum256(enclave)
+	copyTestContent(t, pipeline.measurements, "measured "+hex.EncodeToString(enclaveSum[:])+" "+version+" "+sidecarCommit+"\n")
+	return pipeline
 }
 
-// A signed release whose sums also list the manifest and template, both copied beside the sums as
-// ur-promote.zsh finds them.
-func writeCloudSignedRelease(t *testing.T, key string, pipeline *cloudPipeline) string {
+// A signed release whose sums also list the four files for the own cloud, as ur release fetch writes it with them.
+func writeCloudSignedRelease(t *testing.T, pipeline *cloudPipeline) string {
 	t.Helper()
-	browser := t.TempDir()
-	for _, name := range browserTestFiles {
-		copyTestContent(t, filepath.Join(browser, name), "browser fixture: "+name)
+	cloudFolder, also := filepath.Dir(pipeline.manifest), []string{}
+	for _, name := range cloudReleaseNames(pipeline.version) {
+		also = append(also, name+"="+filepath.Join(cloudFolder, name))
 	}
-	artifacts := t.TempDir()
-	for _, name := range urTableNames(t, pipeline.version) {
-		copyTestContent(t, filepath.Join(artifacts, name), "bytes of "+name+"\n")
+	release := writeTestSums(t, pipeline.version, also...)
+	for _, name := range cloudReleaseNames(pipeline.version) {
+		copyTestContent(t, filepath.Join(release, name), readTestFile(t, filepath.Join(cloudFolder, name)))
 	}
-	ursums := filepath.Join(t.TempDir(), "ursums")
-	build := exec.Command("go", "build", "-o", ursums, "./ursums")
-	build.Dir = rolloutRoot(t)
-	build.Env = environmentWith("GOWORK=off", "GOTOOLCHAIN=local", cloudTestGoFlags(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build ursums: %v\n%s", err, output)
-	}
-	release := t.TempDir()
-	templateName := "ur-cloud-aws-" + pipeline.version + ".json"
-	arguments := []string{"-dir", artifacts, "-version", pipeline.version, "-table", filepath.Join(rolloutRoot(t), "ur", "artifacts.txt"), "-o", release,
-		"-also", "ur-cloud-images.json=" + pipeline.manifest, "-also", templateName + "=" + pipeline.template}
-	for _, name := range browserTestFiles {
-		arguments = append(arguments, "-also", name+"="+filepath.Join(browser, name))
-	}
-	arguments = append(arguments, writeRemovalFixtures(t, release)...)
-	if output, err := exec.Command(ursums, arguments...).CombinedOutput(); err != nil {
-		t.Fatalf("ursums: %v\n%s", err, output)
-	}
-	for name, source := range map[string]string{"ur-cloud-images.json": pipeline.manifest, templateName: pipeline.template} {
-		data, err := os.ReadFile(source)
-		if err != nil {
-			t.Fatal(err)
-		}
-		copyTestContent(t, filepath.Join(release, name), string(data))
-	}
-	if result := runSign(t, pipeline.version, "sign", pipeline.version, key, release); result.exitCode != 0 {
-		t.Fatalf("signing failed: %+v", result)
-	}
+	signTestRelease(t, release)
 	return release
 }
 
-func runCloudPromote(t *testing.T, releaseKey string, mmm string, cloud *fakeCloud, release string, version string, extra ...string) componentResult {
+func runCloudPublish(t *testing.T, cloud *fakeCloud, release string, version string, extra ...string) componentResult {
 	t.Helper()
-	command := exec.Command("zsh", filepath.Join(rolloutRoot(t), "ur-promote.zsh"), version, filepath.Join(release, "SHA256SUMS.sig"))
-	environment := append(cloud.environment(extra...), "UR_RELEASE_KEY="+releaseKey, "UR_RELEASE_KEY_MLDSA="+releaseMldsaPublic(releaseKey),
-		"UR_SIGN="+urSignProgram(t), "UR_PROMOTE_MMM="+mmm)
-	command.Env = append(environment, branchesGitEnvironment()...)
+	command := exec.Command("zsh", filepath.Join(rolloutRoot(t), "ur-cloud-publish.zsh"), version, release)
+	command.Env = append(cloud.environment(extra...), "UR="+urStandInProgram(t))
 	output, err := command.CombinedOutput()
 	result := componentResult{output: string(output)}
 	var exitError *exec.ExitError
@@ -426,15 +459,14 @@ func writeCloudTestTemplate(t *testing.T) string {
 	return path
 }
 
-// The release's route end to end: the pipeline imports every image without sharing it, and only a
-// promotion whose two signatures verify shares each image and uploads the template, after checking all of
-// them, and stages the manifest beside the sums.
-func TestCloudImagePublishedOnlyByPromotion(t *testing.T) {
+// The release's route end to end: the pipeline imports every image without sharing it, and only ur-cloud-publish.zsh,
+// from a release that ur verifies, shares each image and uploads the template, after checking all of them.
+func TestCloudImagesArePublishedFromASignedRelease(t *testing.T) {
 	pipeline := runCloudPipeline(t, urTestVersion, strings.Repeat("a", 40), writeCloudTestTemplate(t))
 	imported := pipeline.cloud.calls(t)
 	for _, call := range imported {
 		if cloudPublishingAct(call) {
-			t.Errorf("the pipeline published before promotion: %s", call)
+			t.Errorf("the pipeline published an image itself: %s", call)
 		}
 	}
 	manifest, err := os.ReadFile(pipeline.manifest)
@@ -451,21 +483,19 @@ func TestCloudImagePublishedOnlyByPromotion(t *testing.T) {
 		}
 	}
 
-	key, public := throwawayReleaseKey(t)
-	release := writeCloudSignedRelease(t, key, pipeline)
-	mmm := newPromoteMmm(t)
-	result := runCloudPromote(t, public, mmm, pipeline.cloud, release, urTestVersion)
+	release := writeCloudSignedRelease(t, pipeline)
+	result := runCloudPublish(t, pipeline.cloud, release, urTestVersion)
 	if result.exitCode != 0 {
-		t.Fatalf("promotion failed: %+v", result)
+		t.Fatalf("publishing failed: %+v", result)
 	}
-	// ur-promote.zsh checks every cloud before any act: both GCP images, the three regions' block public
+	// ur-cloud-publish.zsh checks every cloud before any act: both GCP images, the three regions' block public
 	// access, all four AMIs and the template's key. Each share then checks its own cloud again before it
 	// acts.
-	promoted := pipeline.cloud.calls(t)[len(imported):]
+	published := pipeline.cloud.calls(t)[len(imported):]
 	firstAct := -1
 	checked := map[string]int{}
 	acts := map[string]int{}
-	for index, call := range promoted {
+	for index, call := range published {
 		if cloudPublishingAct(call) {
 			if firstAct < 0 {
 				firstAct = index
@@ -485,17 +515,17 @@ func TestCloudImagePublishedOnlyByPromotion(t *testing.T) {
 			}
 		}
 	}
-	// GCP's two images are described twice before its first grant: once in ur-promote's pass, once in the
-	// share's own.
-	if firstAct < 0 || checked["compute images describe"] != 4 || checked["get-image-block-public-access-state"] != 3 ||
-		checked["--image-ids"] != 4 || checked["s3api head-object"] != 1 {
+	// GCP's two images are described twice before its first grant: once in ur-cloud-publish's pass, once in the
+	// share's own. The enclave's Secure Boot list is read beside each.
+	if firstAct < 0 || checked["compute images describe"] != 6 || checked["get-image-block-public-access-state"] != 3 ||
+		checked["--image-ids"] != 4 || checked["s3api head-object"] != 2 {
 		t.Errorf("checks %v before the first act at %d, want every image, region and the template checked first:\n%s",
-			checked, firstAct, strings.Join(promoted, "\n"))
+			checked, firstAct, strings.Join(published, "\n"))
 	}
-	if acts["add-iam-policy-binding"] != 2 || acts["modify-image-attribute"] != 4 || acts["s3api put-object"] != 1 {
-		t.Errorf("acts %v, want 2 GCP grants, 4 AMI launch permissions and 1 template upload:\n%s", acts, strings.Join(promoted, "\n"))
+	if acts["add-iam-policy-binding"] != 2 || acts["modify-image-attribute"] != 4 || acts["s3api put-object"] != 2 {
+		t.Errorf("acts %v, want 2 GCP grants, 4 AMI launch permissions and 2 template uploads:\n%s", acts, strings.Join(published, "\n"))
 	}
-	for _, call := range promoted {
+	for _, call := range published {
 		if strings.Contains(call, "add-iam-policy-binding") && !strings.Contains(call, "--member allAuthenticatedUsers --role roles/compute.imageUser") {
 			t.Errorf("a GCP grant other than imageUser to allAuthenticatedUsers: %s", call)
 		}
@@ -503,89 +533,104 @@ func TestCloudImagePublishedOnlyByPromotion(t *testing.T) {
 			t.Errorf("an AMI permission other than group all: %s", call)
 		}
 	}
-	staged, err := os.ReadFile(filepath.Join(mmm, "ur.io", "astro", "public", "app", "ur", urTestVersion, "ur-cloud-images.json"))
-	if err != nil || !bytes.Equal(staged, manifest) {
-		t.Errorf("mmm does not stage the signed manifest: %v", err)
-	}
-	if state := mmmState(t, mmm); strings.Count(state, "\n") != 1 {
-		t.Errorf("promotion left mmm with changes outside its commit: %s", state)
-	}
-	filled, err := os.ReadFile(pipeline.template)
-	if err != nil {
-		t.Fatal(err)
-	}
-	templateSum := sha256.Sum256(filled)
-	stored, err := os.ReadFile(filepath.Join(pipeline.cloud.state, "s3", cloudTestTemplateBucket, "ur", urTestVersion, "ur-cloud-aws-"+urTestVersion+".json"))
-	if err != nil || strings.TrimSpace(string(stored)) != base64.StdEncoding.EncodeToString(templateSum[:]) {
-		t.Errorf("the template was not uploaded with its SHA-256: %q, %v", stored, err)
+	for _, path := range []string{pipeline.template, pipeline.deviceTemplate} {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(content)
+		stored, err := os.ReadFile(filepath.Join(pipeline.cloud.state, "s3", cloudTestTemplateBucket, "ur", urTestVersion, filepath.Base(path)))
+		if err != nil || strings.TrimSpace(string(stored)) != base64.StdEncoding.EncodeToString(sum[:]) {
+			t.Errorf("%s was not uploaded with its SHA-256: %q, %v", filepath.Base(path), stored, err)
+		}
 	}
 
-	// Promoting again changes nothing in the clouds but grants that already hold.
-	again := runCloudPromote(t, public, newPromoteMmm(t), pipeline.cloud, release, urTestVersion)
+	// Running it again changes nothing in the clouds but grants that already hold.
+	again := runCloudPublish(t, pipeline.cloud, release, urTestVersion)
 	if again.exitCode != 0 {
-		t.Fatalf("promoting again failed: %+v", again)
+		t.Fatalf("publishing again failed: %+v", again)
 	}
-	for _, call := range pipeline.cloud.calls(t)[len(imported)+len(promoted):] {
+	for _, call := range pipeline.cloud.calls(t)[len(imported)+len(published):] {
 		if strings.Contains(call, "s3api put-object") {
-			t.Errorf("promoting again wrote the template again: %s", call)
+			t.Errorf("publishing again wrote the template again: %s", call)
 		}
 	}
 }
 
-// Each refusal shares nothing, uploads nothing and leaves mmm as it was.
-func TestCloudImagePromotionRefusesBeforeAnyAct(t *testing.T) {
+// Each refusal shares nothing and uploads nothing, and a release that ur does not verify is not even looked up in a cloud.
+func TestCloudPublishRefusesBeforeAnyAct(t *testing.T) {
 	pipeline := runCloudPipeline(t, urTestVersion, strings.Repeat("a", 40), writeCloudTestTemplate(t))
-	key, public := throwawayReleaseKey(t)
-	release := writeCloudSignedRelease(t, key, pipeline)
+	release := writeCloudSignedRelease(t, pipeline)
 	enclaveName := "ur-enclave-" + strings.ReplaceAll(urTestVersion, ".", "-")
-	replaced := filepath.Join(pipeline.cloud.state, "gcp", enclaveName)
-	original, err := os.ReadFile(replaced)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signedManifest, err := os.ReadFile(filepath.Join(release, "ur-cloud-images.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	replaced, bootList := filepath.Join(pipeline.cloud.state, "gcp", enclaveName), filepath.Join(pipeline.cloud.state, "gcp-boot-list", enclaveName)
+	original := readTestFile(t, replaced)
+	signedManifest := readTestFile(t, filepath.Join(release, "ur-cloud-images.json"))
+	signature := readTestFile(t, filepath.Join(release, "SHA256SUMS.sigs"))
+	oneFile, signedMeasurements := readTestFile(t, bootList), readTestFile(t, filepath.Join(release, "enclave-measurements.json"))
 	for _, test := range []struct {
 		name    string
 		prepare func()
 		restore func()
 		extra   []string
 		want    string
+		cloud   bool
 	}{
-		{"a region blocking public AMIs", func() {}, func() {}, []string{"FAKE_BPA_eu_west_1=block-new-sharing"}, "blocks public AMIs"},
+		{"one of the two signatures missing", func() {
+			os.Remove(filepath.Join(release, "SHA256SUMS.sigs"))
+		}, func() {
+			copyTestContent(t, filepath.Join(release, "SHA256SUMS.sigs"), signature)
+		}, nil, "release verify refuses", false},
+		{"a release with no cloud images", func() {
+			os.Remove(filepath.Join(release, "ur-cloud-images.json"))
+		}, func() {
+			copyTestContent(t, filepath.Join(release, "ur-cloud-images.json"), signedManifest)
+		}, nil, "holds no ur-cloud-images.json", false},
+		{"a region blocking public AMIs", func() {}, func() {}, []string{"FAKE_BPA_eu_west_1=block-new-sharing"}, "blocks public AMIs", true},
 		{"a GCP image replaced since the import", func() {
 			copyTestContent(t, replaced, "ur enclave "+urTestVersion+" sha256:"+strings.Repeat("0", 64)+"\n")
 		}, func() {
-			copyTestContent(t, replaced, string(original))
-		}, nil, "not the image the signed manifest names"},
+			copyTestContent(t, replaced, original)
+		}, nil, "not the image the signed manifest names", true},
 		{"a manifest the sums do not list", func() {
-			copyTestContent(t, filepath.Join(release, "ur-cloud-images.json"), string(signedManifest)+" ")
+			copyTestContent(t, filepath.Join(release, "ur-cloud-images.json"), signedManifest+" ")
 		}, func() {
-			copyTestContent(t, filepath.Join(release, "ur-cloud-images.json"), string(signedManifest))
-		}, nil, "does not list this ur-cloud-images.json"},
+			copyTestContent(t, filepath.Join(release, "ur-cloud-images.json"), signedManifest)
+		}, nil, "release verify refuses", false},
+		{"an enclave image that Secure Boot lets start another file", func() {
+			copyTestContent(t, bootList, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 124)))
+		}, func() {
+			copyTestContent(t, bootList, oneFile)
+		}, nil, "does not allow exactly one boot file", true},
+		{"measurements the sums do not list", func() {
+			copyTestContent(t, filepath.Join(release, "enclave-measurements.json"), "measured other\n")
+		}, func() {
+			copyTestContent(t, filepath.Join(release, "enclave-measurements.json"), signedMeasurements)
+		}, nil, "release verify refuses", false},
+		{"another object at the device template's key", func() {
+			copyTestContent(t, filepath.Join(pipeline.cloud.state, "s3", cloudTestTemplateBucket, "ur", urTestVersion, "ur-cloud-aws-device-"+urTestVersion+".json"), "b3RoZXI=\n")
+		}, func() {
+			os.RemoveAll(filepath.Join(pipeline.cloud.state, "s3"))
+		}, nil, "already holds other bytes", true},
 		{"another object at the template's key", func() {
 			copyTestContent(t, filepath.Join(pipeline.cloud.state, "s3", cloudTestTemplateBucket, "ur", urTestVersion, "ur-cloud-aws-"+urTestVersion+".json"), "b3RoZXI=\n")
 		}, func() {
 			os.RemoveAll(filepath.Join(pipeline.cloud.state, "s3"))
-		}, nil, "already holds other bytes"},
+		}, nil, "already holds other bytes", true},
 	} {
 		test.prepare()
-		mmm := newPromoteMmm(t)
-		before := mmmState(t, mmm)
 		calls := len(pipeline.cloud.calls(t))
-		result := runCloudPromote(t, public, mmm, pipeline.cloud, release, urTestVersion, test.extra...)
-		if result.exitCode == 0 || !strings.Contains(result.output, test.want) {
+		result := runCloudPublish(t, pipeline.cloud, release, urTestVersion, test.extra...)
+		if result.exitCode != 1 || !strings.Contains(result.output, test.want) {
 			t.Errorf("%s: %+v, want a refusal naming %q", test.name, result, test.want)
 		}
-		for _, call := range pipeline.cloud.calls(t)[calls:] {
-			if cloudPublishingAct(call) {
-				t.Errorf("%s: a refused promotion published: %s", test.name, call)
-			}
+		asked := pipeline.cloud.calls(t)[calls:]
+		if (0 < len(asked)) != test.cloud {
+			t.Errorf("%s: %d calls to the clouds", test.name, len(asked))
 		}
-		if mmmState(t, mmm) != before {
-			t.Errorf("%s: a refused promotion changed mmm", test.name)
+		for _, call := range asked {
+			if cloudPublishingAct(call) {
+				t.Errorf("%s: a refused release was published: %s", test.name, call)
+			}
 		}
 		test.restore()
 	}
@@ -651,7 +696,7 @@ func TestCloudImageTemplateIsNeverOverwritten(t *testing.T) {
 	environment := pipeline.cloud.environment()
 	object := filepath.Join(pipeline.cloud.state, "s3", cloudTestTemplateBucket, "ur", urTestVersion, "ur-cloud-aws-"+urTestVersion+".json")
 	upload := func(arguments ...string) cloudScriptResult {
-		return runCloudScript(t, environment, "aws-template-upload.zsh", append(arguments, urTestVersion, pipeline.manifest, template)...)
+		return runCloudScript(t, environment, "aws-template-upload.zsh", append(arguments, urTestVersion, pipeline.manifest, template, pipeline.deviceTemplate)...)
 	}
 	countPuts := func() int {
 		count := 0
@@ -668,20 +713,20 @@ func TestCloudImageTemplateIsNeverOverwritten(t *testing.T) {
 	if result := upload("--check"); result.exitCode != 0 || countPuts() != 0 {
 		t.Fatalf("a check uploaded or failed: %+v", result)
 	}
-	if result := upload(); result.exitCode != 0 || countPuts() != 1 {
+	if result := upload(); result.exitCode != 0 || countPuts() != 2 {
 		t.Fatalf("the first upload: %+v", result)
 	}
-	if result := upload(); result.exitCode != 0 || countPuts() != 1 {
+	if result := upload(); result.exitCode != 0 || countPuts() != 2 {
 		t.Fatalf("an upload of bytes already there wrote again: %+v", result)
 	}
 	copyTestContent(t, object, "b3RoZXI=\n")
-	if result := upload(); result.exitCode == 0 || !strings.Contains(result.stderr, "never overwritten") || countPuts() != 1 {
+	if result := upload(); result.exitCode == 0 || !strings.Contains(result.stderr, "never overwritten") || countPuts() != 2 {
 		t.Fatalf("an upload over other bytes: %+v", result)
 	}
 	other := filepath.Join(t.TempDir(), "other.json")
 	copyTestContent(t, other, "{\"Resources\": {}}\n")
-	result := runCloudScript(t, environment, "aws-template-upload.zsh", urTestVersion, pipeline.manifest, other)
-	if result.exitCode == 0 || countPuts() != 1 {
+	result := runCloudScript(t, environment, "aws-template-upload.zsh", urTestVersion, pipeline.manifest, other, pipeline.deviceTemplate)
+	if result.exitCode == 0 || countPuts() != 2 {
 		t.Fatalf("a template the manifest does not name was uploaded: %+v", result)
 	}
 }
@@ -746,43 +791,40 @@ func TestCloudImageMeasureRunsOnlyThePinnedTool(t *testing.T) {
 	}
 }
 
-// The ur region of run.sh, with the release's sidecar checkout holding the template and UR_CLOUD_IMAGES
-// the pipeline's output. go runs the real manifest tool for its check and records ursums' -also names.
-func runCloudUrRegion(t *testing.T, sidecar string, images string, manifest string) componentResult {
+// The ur region of run.sh, with the release's sidecar checkout, UR_CLOUD_IMAGES the pipeline's output and the
+// real cloud/release-check.zsh over the real manifest tool. go records ursums' -also names.
+func runCloudUrRegion(t *testing.T, sidecar string, images string, cloud *fakeCloud) componentResult {
 	t.Helper()
-	setup := `ln -s "` + sidecar + `" "$BUILD_HOME/sidecar"
-mkdir -p "$BUILD_HOME/cloud/manifest"
+	cloudScripts, err := filepath.Abs(filepath.Join(rolloutRoot(t), "..", "cloud"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := `unfunction git
+rm -r "$BUILD_HOME/sidecar" "$BUILD_HOME/cloud"
+ln -s "` + sidecar + `" "$BUILD_HOME/sidecar"
+ln -s "` + cloudScripts + `" "$BUILD_HOME/cloud"
 UR_CLOUD_IMAGES="` + images + `"
-go() {
-    if [[ "$1 $2 $3" == "run . check" && "$PWD" == "$BUILD_HOME/cloud/manifest" ]]; then
-        record_component_step cloud-check || return $?
-        shift 2
-        "` + manifest + `" "$@"
-        return $?
-    fi
-    [[ "$1 $2" == "run ./ursums" && "$PWD" == "$BUILD_HOME/all" ]] || { printf 'unexpected-go\n' >> "$event_log"; return 41; }
-    record_component_step sums || return $?
-    shift 2
-    local output= name
-    while (( $# >= 2 )); do
-        case "$1" in
-            -o) output="$2" ;;
-            -also) name="${2%%=*}"; record_component_step "also:$name" || return $? ;;
-        esac
-        shift 2
-    done
-    [[ -n "$output" && $# == 0 ]] || return 43
-    mkdir -p "$output" && printf 'release\n' > "$output/ur-release.json" && printf 'sums\n' > "$output/SHA256SUMS"
-}
+export UR_CLOUD_MANIFEST="` + cloud.manifest + `" UR_CLOUD_GCPMEASURE="` + filepath.Join(cloud.bin, "gcpmeasure") + `"
 `
 	return runUrRegion(t, setup)
 }
 
-// A sidecar checkout whose one commit holds template as cloud_aws_stack.json, and that commit.
+// Where the own cloud's files are in the release's sidecar checkout: run.sh's go_mod_fork has moved the root module
+// into its version directory by then.
+const (
+	cloudTestSourceFolder   = "v2026"
+	cloudTestTemplateSource = cloudTestSourceFolder + "/cloud_aws_stack.json"
+)
+
+// A sidecar checkout whose one commit holds template as cloud_aws_stack.json, the device template and the
+// release's values, and that commit.
 func newCloudTestSidecar(t *testing.T, template string) (string, string) {
 	t.Helper()
 	sidecar := t.TempDir()
-	copyTestContent(t, filepath.Join(sidecar, "cloud_aws_stack.json"), template)
+	copyTestContent(t, filepath.Join(sidecar, cloudTestTemplateSource), template)
+	copyTestContent(t, filepath.Join(sidecar, cloudTestSourceFolder, "cloud_aws_device.json"), cloudTestDeviceTemplate)
+	copyTestContent(t, filepath.Join(sidecar, cloudTestSourceFolder, "cloud_release_values.json"), cloudTestValues)
+	copyTestContent(t, filepath.Join(sidecar, cloudTestSourceFolder, "infer_manifest.json"), "{}\n")
 	for _, arguments := range [][]string{{"init", "-q", "-b", "sidecar"}, {"add", "-A"}, {"commit", "-q", "-m", "Release"}} {
 		command := exec.Command("git", append([]string{"-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}, arguments...)...)
 		command.Dir = sidecar
@@ -798,28 +840,29 @@ func newCloudTestSidecar(t *testing.T, template string) (string, string) {
 	return sidecar, strings.TrimSpace(string(output))
 }
 
-// run.sh checks the pipeline's manifest against the release and adds it and the template to the sums,
-// then uploads both after the sums are made.
-func TestCloudImageRunAddsTheManifestAndTemplateToTheSums(t *testing.T) {
+// run.sh checks the pipeline's four files against the release and adds them to the sums, then uploads them
+// after the sums are made.
+func TestCloudImageRunAddsItsFilesToTheSums(t *testing.T) {
 	sidecar, commit := newCloudTestSidecar(t, cloudTestTemplate)
-	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
-	result := runCloudUrRegion(t, sidecar, filepath.Dir(pipeline.manifest), pipeline.cloud.manifest)
+	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource))
+	result := runCloudUrRegion(t, sidecar, filepath.Dir(pipeline.manifest), pipeline.cloud)
 	if result.exitCode != 0 {
 		t.Fatalf("the ur region failed: %+v", result)
 	}
-	check := strings.Index(result.events, "cloud-check\n")
 	sums := strings.Index(result.events, "sums\n")
-	if check < 0 || sums < check {
-		t.Fatalf("the manifest was not checked before the sums: %+v", result)
+	if sums < 0 {
+		t.Fatalf("no sums were made: %+v", result)
 	}
 	after := result.events[sums:]
-	for _, step := range []string{"also:ur-cloud-images.json", "also:ur-cloud-aws-0.0.0-123.json", "asset:ur-cloud-images.json", "asset:ur-cloud-aws-0.0.0-123.json"} {
-		if stepCount(after, step) != 1 {
-			t.Errorf("expected one %s after the checksum step: %+v", step, result)
+	for _, name := range cloudReleaseNames("0.0.0-123") {
+		for _, step := range []string{"also:" + name, "asset:" + name} {
+			if stepCount(after, step) != 1 {
+				t.Errorf("expected one %s after the checksum step: %+v", step, result)
+			}
 		}
-	}
-	if strings.Index(after, "asset:ur-cloud-aws-0.0.0-123.json\n") > strings.Index(after, "asset:SHA256SUMS\n") {
-		t.Errorf("the cloud files must be uploaded before the sums: %+v", result)
+		if strings.Index(after, "asset:"+name+"\n") > strings.Index(after, "asset:SHA256SUMS\n") {
+			t.Errorf("%s must be uploaded before the sums: %+v", name, result)
+		}
 	}
 }
 
@@ -830,25 +873,42 @@ func TestCloudImageRunRefusesAManifestNotOfThisRelease(t *testing.T) {
 	sidecar, commit := newCloudTestSidecar(t, cloudTestTemplate)
 	refused := func(name string, pipeline *cloudPipeline) {
 		t.Helper()
-		result := runCloudUrRegion(t, sidecar, filepath.Dir(pipeline.manifest), pipeline.cloud.manifest)
+		result := runCloudUrRegion(t, sidecar, filepath.Dir(pipeline.manifest), pipeline.cloud)
 		if result.exitCode == 0 || stepCount(result.events, "sums") != 0 {
 			t.Errorf("%s reached the sums: %+v", name, result)
 		}
 	}
-	refused("a manifest of another commit", runCloudPipeline(t, "0.0.0-123", strings.Repeat("b", 40), filepath.Join(sidecar, "cloud_aws_stack.json")))
+	refused("a manifest of another commit", runCloudPipeline(t, "0.0.0-123", strings.Repeat("b", 40), filepath.Join(sidecar, cloudTestTemplateSource)))
 
 	changed := filepath.Join(t.TempDir(), "cloud_aws_stack.json")
 	copyTestContent(t, changed, strings.Replace(cloudTestTemplate, "AWS::EC2::VPC", "AWS::EC2::Subnet", 1))
 	refused("a template filled from another source", runCloudPipeline(t, "0.0.0-123", commit, changed))
 
-	missing := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
+	missing := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource))
 	if err := os.Remove(missing.template); err != nil {
 		t.Fatal(err)
 	}
 	refused("a release without its filled template", missing)
 
-	ours := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, "cloud_aws_stack.json"))
-	if err := os.Remove(filepath.Join(sidecar, "cloud_aws_stack.json")); err != nil {
+	for name, change := range map[string]func(pipeline *cloudPipeline){
+		"no folder":                          func(pipeline *cloudPipeline) { pipeline.manifest = "/ur-cloud-images.json" },
+		"a release without its measurements": func(pipeline *cloudPipeline) { os.Remove(pipeline.measurements) },
+		"measurements of another image": func(pipeline *cloudPipeline) {
+			copyTestContent(t, pipeline.measurements, "measured "+strings.Repeat("0", 64)+" 0.0.0-123 "+commit+"\n")
+		},
+		"another template for devices": func(pipeline *cloudPipeline) { copyTestContent(t, pipeline.deviceTemplate, "{}\n") },
+	} {
+		pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource))
+		change(pipeline)
+		refused(name, pipeline)
+	}
+	values := filepath.Join(sidecar, cloudTestSourceFolder, "cloud_release_values.json")
+	copyTestContent(t, values, strings.Replace(cloudTestValues, cloudTestProject, "another-project", 1))
+	refused("apps that look for the images in another project", runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource)))
+	copyTestContent(t, values, cloudTestValues)
+
+	ours := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(sidecar, cloudTestTemplateSource))
+	if err := os.Remove(filepath.Join(sidecar, cloudTestTemplateSource)); err != nil {
 		t.Fatal(err)
 	}
 	refused("a release commit without its template source", ours)
@@ -1037,7 +1097,7 @@ func TestCloudImageReleaseTemplateIsSidecarsWithItsAmis(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkout, commit := newCloudTestSidecar(t, string(source))
-	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(checkout, "cloud_aws_stack.json"))
+	pipeline := runCloudPipeline(t, "0.0.0-123", commit, filepath.Join(checkout, cloudTestTemplateSource))
 	filled, err := os.ReadFile(pipeline.template)
 	if err != nil {
 		t.Fatal(err)
@@ -1145,7 +1205,7 @@ func TestCloudImageReleaseTemplateIsSidecarsWithItsAmis(t *testing.T) {
 		}
 	}
 
-	result := runCloudUrRegion(t, checkout, filepath.Dir(pipeline.manifest), pipeline.cloud.manifest)
+	result := runCloudUrRegion(t, checkout, filepath.Dir(pipeline.manifest), pipeline.cloud)
 	if result.exitCode != 0 || stepCount(result.events, "also:ur-cloud-aws-0.0.0-123.json") != 1 {
 		t.Errorf("run.sh refused the release template of sidecar's own source: %+v", result)
 	}
