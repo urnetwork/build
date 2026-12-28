@@ -62,7 +62,9 @@ func TestBrowserOriginServesTheSignedRelease(t *testing.T) {
 		"build_sidecar_tuning_wasm:\n\ttest ! -e wasm/sidecar-tuning.wasm\n\tprintf 'candidate tuning wasm' > wasm/sidecar-tuning.wasm\n"+
 		"\tprintf unpacked > wasm/sidecar-tuning.unpacked.wasm\n"+
 		"build_sidecar_cloud_wasm:\n\ttest ! -e wasm/sidecar-cloud.wasm\n\tprintf 'candidate cloud wasm' > wasm/sidecar-cloud.wasm\n"+
-		"\tprintf unpacked > wasm/sidecar-cloud.unpacked.wasm\n")
+		"\tprintf unpacked > wasm/sidecar-cloud.unpacked.wasm\n"+
+		"build_sidecar_whole_wasm:\n\ttest ! -e wasm/sidecar-whole.wasm\n\tprintf 'candidate whole wasm\\nbuild\\t-tags=sidecar_page,sidecar_page_whole\\n' > wasm/sidecar-whole.wasm\n"+
+		"\tprintf unpacked > wasm/sidecar-whole.unpacked.wasm\n")
 	// go builds the stand-in from the sidecar checkout the caller names
 	tools := t.TempDir()
 	copyTestContent(t, filepath.Join(tools, "ur"), urStandIn)
@@ -123,6 +125,14 @@ builder_message() { :; }
 	writeRemovalFixtures(t, filepath.Join(workspace, "mmm", "ur.io", "astro", "public", "app"))
 	// the release's list of AI models, from sidecar's version directory
 	copyTestContent(t, filepath.Join(workspace, "build", "sidecar", "v2026", "infer_manifest.json"), "{}\n")
+	// the own cloud's files, with a stand-in for their check
+	cloudImages := t.TempDir()
+	for _, name := range cloudReleaseNames(urTestVersion) {
+		copyTestContent(t, filepath.Join(cloudImages, name), "cloud fixture")
+	}
+	copyTestContent(t, filepath.Join(workspace, "build", "cloud", "release-check.zsh"), `[[ "$1 $2 $3" == "images `+urTestVersion+` `+urTestCommit+`" ]] || exit 1
+print -rl -- ${(o)$(ls "$5")}
+`)
 	allDirectory, err := filepath.Abs(rolloutRoot(t))
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +141,7 @@ builder_message() { :; }
 		t.Fatal(err)
 	}
 	publish.Env = environmentWith("WARP_HOME="+workspace, "BUILD_HOME="+filepath.Join(workspace, "build"), "GO_MOD_VERSION=2026", "BUILD_OUT="+t.TempDir(),
-		"EXTERNAL_WARP_VERSION="+urTestVersion, "UR_BROWSER_OUT="+candidate, "UR_OUT="+native, "PUBLISHED="+published)
+		"EXTERNAL_WARP_VERSION="+urTestVersion, "UR_BROWSER_OUT="+candidate, "UR_OUT="+native, "UR_CLOUD_IMAGES="+cloudImages, "PUBLISHED="+published)
 	if output, err := publish.CombinedOutput(); err != nil {
 		t.Fatalf("publish the browser assets and the statement: %v\n%s", err, output)
 	}
@@ -169,7 +179,7 @@ builder_message() { :; }
 			t.Fatalf("%s differs from the release's: %v", name, err)
 		}
 	}
-	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm", "v1/sidecar-proof.wasm", "v1/sidecar-tuning.wasm", "v1/sidecar-cloud.wasm"} {
+	for _, name := range []string{"v1/sidecar.wasm", "v1/sidecar-store.wasm", "v1/sidecar-proof.wasm", "v1/sidecar-tuning.wasm", "v1/sidecar-cloud.wasm", "v1/sidecar-whole.wasm"} {
 		if !strings.Contains(served["v1/loader.js"], fmt.Sprintf("%x", sha256.Sum256([]byte(served[name])))) {
 			t.Fatalf("the served loader doesn't pin the candidate's %s", name)
 		}
@@ -229,6 +239,9 @@ func TestRunPublishesTheWholeProgramOnlyWhereItIsStaged(t *testing.T) {
 		candidate := t.TempDir()
 		want := []string{}
 		for _, name := range browserTestFiles {
+			if name == "sidecar-whole.wasm" {
+				continue
+			}
 			copyTestContent(t, filepath.Join(candidate, "v1", name), "browser fixture: "+name)
 			want = append(want, name)
 		}
