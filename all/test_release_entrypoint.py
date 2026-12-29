@@ -23,10 +23,13 @@ import importlib.util
 HERE = Path(__file__).resolve().parent
 XOPS = HERE.parents[1] / "xops"
 VERSION = "2026.10.15-123456789"
+# run.sh's stage limit where build.sh sets none.
+RUN_STAGE_SECONDS = "60"
 # go_link_check of the SDK stage's Go artifacts, relative to the fixture root.
 SDK_LINK_CHECK = "go-link-check:" + " ".join("build/sdk/" + path for path in (
     "build/android/URnetworkSdk.aar", "build/apple/URnetworkSdk.xcframework",
-    "build/apple/URnetworkExtensionSdk.xcframework", "js/wasm", "cgo/build/linux"))
+    "build/apple/URnetworkExtensionSdk.xcframework", "build/apple/URnetworkFillSdk.xcframework",
+    "js/wasm", "cgo/build/linux"))
 
 
 FAKE_TOOL = r'''#!PYTHON
@@ -104,6 +107,7 @@ elif name=="ps": pass # Hermetic owned-process inventory, never the host's VMs.
 elif name=="security":
     if args[:1]==["find-identity"]:
         print('1) '+hashlib.sha1(b"fixture-certificate").hexdigest().upper()+' "Developer ID Application: Fixture (F7RQ5ZZ798)"')
+        print('2) '+hashlib.sha1(b"fixture-installer").hexdigest().upper()+' "Developer ID Installer: Fixture (F7RQ5ZZ798)"')
     elif args[:1]==["cms"]: sys.stdout.buffer.write(pathlib.Path(args[-1]).read_bytes())
     elif args[:1]==["list-keychains"]: print('"fixture-keychain"')
 elif name=="plutil":
@@ -151,7 +155,7 @@ class CanonicalEntrypoint(unittest.TestCase):
                        BUILD_HOME=str(cls.build), BUILD_TEST="", BUILD_RESET="",
                        BUILD_URIO_CHANGELOG="0", CONNECT_IP_UPDATE="1", BUILD_APPLE_IDENTITY="1",
                        BUILD_OUT="", NPM_TOKEN="synthetic-only",
-                       SDK_PACKAGE_CHANNEL="nightly", FDROID_VERSION_CODE_OFFSETS="0 2 3", STAGE_SECONDS=cls.builder_setting("STAGE_SECONDS"),
+                       SDK_PACKAGE_CHANNEL="nightly", FDROID_VERSION_CODE_OFFSETS="0 2 3", STAGE_SECONDS=cls.builder_setting("STAGE_SECONDS", RUN_STAGE_SECONDS),
                        ANDROID_NDK_HOME=str(cls.root/"android-sdk/ndk/29.0.14206865"))
         # This fixture intentionally seals deployment disabled. Apply that
         # synthetic host policy after the production wrapper's enabled default.
@@ -166,10 +170,10 @@ class CanonicalEntrypoint(unittest.TestCase):
         for name in (".apple-api-key", ".apple-api-issuer", ".slack-webhook", ".github-api-key", ".virustotal-api-key", ".npm-token"):
             cls.write(cls.root/name, "synthetic-only")
             (cls.root/name).chmod(0o600)
-        for index, name in enumerate(("URnetwork Download", "URnetwork Extension Download", "URnetwork Split Tunnel Download")):
+        for index, name in enumerate(("URnetwork Download", "URnetwork Extension Download", "URnetwork Split Tunnel Download", "URnetwork Fill Download", "ur Download")):
             cls.write(cls.home/f".provisionprofiles/{index}.provisionprofile", plistlib.dumps({"Name":name,"UUID":str(index),"ExpirationDate":"2999-01-01T00:00:00Z","DeveloperCertificates":[b"fixture-certificate"]}))
         # Every required command exists, but unexpected execution fails closed.
-        tools = ("python3 git go govulncheck make java node npm xcodebuild docker zig warpctl df lsof ps security plutil jq curl codesign ffprobe geoipupdate gsed hdiutil nc npx pandoc pip productbuild productsign python qemu-img qemu-system-aarch64 rsync scp sdkmanager ssh ssh-keygen timeout xcrun").split()
+        tools = ("python3 git go govulncheck make cmake java node npm xcodebuild docker zig warpctl df lsof ps security plutil jq curl codesign ffprobe geoipupdate gsed hdiutil nc npx pandoc pip productbuild productsign python qemu-img qemu-system-aarch64 rsync scp sdkmanager ssh ssh-keygen timeout xcrun").split()
         for name in tools:
             if name == "timeout":
                 # The genuine bounded subprocess wrapper is safe with fake children.
@@ -237,6 +241,11 @@ class CanonicalEntrypoint(unittest.TestCase):
         if fingerprint.returncode: raise AssertionError("fixture Windows contract failed: "+fingerprint.stderr)
         cls.write(cls.root/"windows-base.qcow2.provision.sha256", fingerprint.stdout,mode=0o600)
         cls.write(cls.build/"sdk/js/build/URnetworkSdkJs.zip","prepared js")
+        # what the release's preparation made of the toolchain of Go apps, with
+        # its sums, which a resumed release goes on with (go_apps_build)
+        manifest = "synthetic manifest\n"
+        cls.write(cls.build/"out/go-apps/go-apps/manifest.json", manifest)
+        cls.write(cls.build/"out/go-apps/SHA256SUMS", hashlib.sha256(manifest.encode()).hexdigest()+"  ./go-apps/manifest.json\n")
         cls.write(cls.build/"sdk/js/wasm/main.wasm","prepared wasm")
         cls.write(cls.build/"sdk/js/release/plan.json","prepared npm release")
         cls.write(cls.build/"sdk/packaging/release/plan.json",json.dumps({"version":VERSION,"registries":{name:False for name in ("npm","pypi","nuget","rubygems","crates","maven","swift","conan","vcpkg")}}))
@@ -279,9 +288,11 @@ class CanonicalEntrypoint(unittest.TestCase):
         cls.temp.cleanup()
 
     @staticmethod
-    def builder_setting(name):
-        """What xops' build.sh, the nightly's start script, sets for name."""
-        values = re.findall(r"(?m)^export "+name+r"=(\S+)$", (XOPS/"builder/build.sh").read_text())
+    def builder_setting(name, unset=None):
+        """What xops' build.sh, the nightly's start script, sets for name; unset where it does not name it."""
+        script = (XOPS/"builder/build.sh").read_text()
+        if unset is not None and name not in script: return unset
+        values = re.findall(r"(?m)^export "+name+r"=(\S+)$", script)
         if len(values) != 1:
             raise AssertionError("build.sh no longer sets "+name+" in one line")
         return values[0]
