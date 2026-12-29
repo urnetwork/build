@@ -1398,6 +1398,22 @@ error_trap 'early read-only deployment preflight'
 # web and mmm builds regenerate release artifacts but do not repeat these
 # checks. Bind each site's locale generator to this run's localization
 # checkout, including when mmm lives outside BUILD_HOME.
+# ur.xyz's page dates (sitemap lastmod) are written by its build and committed
+# with the content they date: its checks refuse a record that is not. A push of
+# page text alone leaves the record behind, so write and commit it here. The
+# checks have not run yet, so the commit stays off main until it is pushed below.
+builder_message "updating ur.xyz page dates"
+(cd "$BUILD_HOME/web/web" && URNETWORK_ROOT="$BUILD_HOME" make build-preview WEB_BUILD_CHECKS=0)
+error_trap 'ur.xyz page dates update'
+WEB_SOURCE_HEAD=$(git -C "$BUILD_HOME/web" rev-parse HEAD)
+error_trap 'select web candidate source'
+(cd "$BUILD_HOME/web" &&
+    git add -- ur.xyz/astro/page-dates.json ur.xyz/astro/page-dates &&
+    if ! git diff --cached --quiet; then
+        git checkout --quiet --detach &&
+            git commit --quiet -m 'ur.xyz page dates update'
+    fi)
+error_trap 'ur.xyz page dates commit'
 builder_message "checking web builds after localization updates"
 (cd "$BUILD_HOME/web/web" && URNETWORK_ROOT="$BUILD_HOME" make check)
 error_trap 'web build checks'
@@ -1779,6 +1795,30 @@ error_trap 'build warpctl'
 
 
 builder_message "Build all \`${EXTERNAL_WARP_VERSION}\`"
+
+
+# Push the ur.xyz page dates committed before the web checks, as ur.io's are
+# below. If main has advanced, the release keeps the checked commit and the next
+# one renews the dates on the newer main.
+(cd "$BUILD_HOME/web" &&
+    if [[ "$(git rev-parse HEAD)" != "$WEB_SOURCE_HEAD" ]]; then
+        if git push origin HEAD:refs/heads/main; then
+            git update-ref refs/heads/main HEAD "$WEB_SOURCE_HEAD" &&
+                git checkout --quiet main
+        else
+            push_result=$?
+            if git fetch --no-tags --no-recurse-submodules origin refs/heads/main &&
+                remote_main=$(git rev-parse --verify FETCH_HEAD) &&
+                [[ "$remote_main" != "$WEB_SOURCE_HEAD" ]] &&
+                git merge-base --is-ancestor "$WEB_SOURCE_HEAD" "$remote_main"; then
+                builder_message "web main advanced. Continuing with the checked web commit."
+            else
+                builder_message 'ur.xyz page dates push failed. A verified main advance is required to continue.'
+                exit "$push_result"
+            fi
+        fi
+    fi)
+error_trap 'ur.xyz page dates update push'
 
 
 # push the connect IP table update (generated before the tests above) to connect
