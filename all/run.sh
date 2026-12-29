@@ -1392,12 +1392,6 @@ error_trap 'production release requires bringyour registry namespace'
 release_early_preflight "$BUILD_HOME/server/bringyourctl" future
 error_trap 'early read-only deployment preflight'
 
-# Build both sites with their complete check batteries before any app or
-# service release work: ur.xyz through web, and ur.io through the mmm service
-# (mmm/mmm, the nginx front for the sites whose source lives in mmm). The final
-# web and mmm builds regenerate release artifacts but do not repeat these
-# checks. Bind each site's locale generator to this run's localization
-# checkout, including when mmm lives outside BUILD_HOME.
 # ur.xyz's page dates (sitemap lastmod) are written by its build and committed
 # with the content they date: its checks refuse a record that is not. A push of
 # page text alone leaves the record behind, so write and commit it here. The
@@ -1414,6 +1408,13 @@ error_trap 'select web candidate source'
             git commit --quiet -m 'ur.xyz page dates update'
     fi)
 error_trap 'ur.xyz page dates commit'
+
+# Build both sites with their complete check batteries before any app or
+# service release work: ur.xyz through web, and ur.io through the mmm service
+# (mmm/mmm, the nginx front for the sites whose source lives in mmm). The final
+# web and mmm builds regenerate release artifacts but do not repeat these
+# checks. Bind each site's locale generator to this run's localization
+# checkout, including when mmm lives outside BUILD_HOME.
 builder_message "checking web builds after localization updates"
 (cd "$BUILD_HOME/web/web" && URNETWORK_ROOT="$BUILD_HOME" make check)
 error_trap 'web build checks'
