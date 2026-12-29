@@ -268,13 +268,13 @@ class CanonicalEntrypoint(unittest.TestCase):
         if result.returncode:
             raise AssertionError("fixture seal failed: "+result.stdout+result.stderr)
         # A release refreshes the IP databases and the OFAC crypto addresses
-        # right after its deployment preflight, before the draft release and
-        # the SDK stages, so a resume after a later failure finds both config
-        # data stages complete. Record them complete with retained synthetic
-        # outputs at the paths run.sh declares; the fake tools refuse the
-        # refreshes themselves.
+        # and makes the skill pack right after its deployment preflight, before
+        # the draft release and the SDK stages, so a resume after a later
+        # failure finds these data stages complete. Record them complete with
+        # retained synthetic outputs at the paths run.sh declares; the fake
+        # tools refuse the refreshes themselves.
         warp_version="+".join(VERSION.rsplit("-",1))
-        for stage in ("ip-databases","crypto-sanctions"):
+        for stage in ("ip-databases","crypto-sanctions","skill-pack"):
             output=cls.build/"out"/stage/("release-"+warp_version)
             cls.write(output/"receipt.txt","synthetic completed "+stage+"\n")
             for action in ("begin","complete"):
@@ -324,8 +324,8 @@ class CanonicalEntrypoint(unittest.TestCase):
         first=self.invoke("--resume",VERSION)
         self.assertEqual(first.returncode,37,first.stdout+first.stderr)
         self.assertIn("--resume "+VERSION,first.stdout+first.stderr)
-        # The completed config data stages, which precede the SDK, are reused.
-        for stage in ("ip-databases","crypto-sanctions"):
+        # The completed data stages, which precede the SDK, are reused.
+        for stage in ("ip-databases","crypto-sanctions","skill-pack"):
             self.assertIn("reuse "+stage+": verified",first.stdout+first.stderr)
         first_events=(self.root/"events").read_text().splitlines()
         self.assertEqual(first_events.count("chip-check"),1)

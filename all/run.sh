@@ -30,6 +30,13 @@ umask 022
 # The all-release OFAC crypto-address refresh (refresh_crypto_sanctions) reads
 #            OFAC's public SDN list and needs no credentials. A failed download
 #            keeps the last committed list, and the release message says so.
+# The all-release skill pack (skill-pack.zsh, refresh_skill_pack) reads NVIDIA's
+#            public SkillHub and needs no credentials. A failure, or a change it
+#            holds for a person, keeps the pack in force, and the release message
+#            says so. (optional, one run) SKILL_PACK_ACCEPT=<change id>, as the
+#            held message gives it, makes that pack anyway.
+# (optional) BUILD_SKILL_PACK_ONLY=1 makes only the skill pack, after the source
+#            pulls, and stops.
 # (optional) BUILD_IP_DATABASES_ONLY=1 runs only the GeoLite2 and ARIN refresh
 #            after the source pulls, under its own version, and stops
 #            (ip-databases.zsh; the builder's daily network.ur.ipdb job).
@@ -738,6 +745,7 @@ if [ ! "$STAGE_SECONDS" ]; then
 fi
 source "$BUILD_HOME/all/release-checkpoints.zsh"
 source "$BUILD_HOME/all/ip-databases.zsh"
+source "$BUILD_HOME/all/skill-pack.zsh"
 error_trap 'load release checkpoints'
 source "$BUILD_HOME/all/release-preflight.zsh"
 error_trap 'load read-only deployment preflight'
@@ -1267,6 +1275,12 @@ error_trap 'pull mmm'
 if [[ "${BUILD_IP_DATABASES_ONLY:-}" = 1 ]]; then
     ip_databases_only
     error_trap 'IP-database-only refresh'
+    exit 0
+fi
+# So does the run that only makes a skill pack (skill-pack.zsh).
+if [[ "${BUILD_SKILL_PACK_ONLY:-}" = 1 ]]; then
+    skill_pack_only
+    error_trap 'skill-pack-only run'
     exit 0
 fi
 
@@ -3583,6 +3597,15 @@ release_transition crypto-sanctions
 release_complete crypto-sanctions "${BUILD_OUT:-$BUILD_HOME/out}/crypto-sanctions/release-$WARP_VERSION"
 fi
 
+# The library of public skills that agents search on the device (skill-pack.zsh).
+# It never stops a release.
+if release_build skill-pack "${BUILD_OUT:-$BUILD_HOME/out}/skill-pack/release-$WARP_VERSION"; then
+refresh_skill_pack
+error_trap 'skill pack release update'
+release_transition skill-pack
+release_complete skill-pack "${BUILD_OUT:-$BUILD_HOME/out}/skill-pack/release-$WARP_VERSION"
+fi
+
 github_create_draft_release () {
     if [ "$1" ]; then
         PRE_RELEASE=true
@@ -4941,6 +4964,13 @@ error_trap 'ur prompt audit'
 [[ -s "$UR_PROMPT_AUDIT" ]] || { builder_message "error: the prompt audit kept no report of \`${EXTERNAL_WARP_VERSION}\`"; exit 1; }
 github_release_upload "ur-prompt-audit-${EXTERNAL_WARP_VERSION}.json" "$UR_PROMPT_AUDIT"
 builder_message "ur prompt audit \`${EXTERNAL_WARP_VERSION}\` kept"
+
+# The skill pack, where this release made one, for the release Mac to sign and
+# publish. Staged: a refused or failed upload warns, and the next release makes
+# the pack again.
+for skill_pack in "${BUILD_OUT:-$BUILD_HOME/out}/skill-pack/release-$WARP_VERSION/"urnetwork-skill-pack-*.zip(N); do
+    github_release_upload_staged "${skill_pack:t}" "$skill_pack" "skill pack"
+done
 
 # The stable SDK package assets go last: every asset of the nightly itself is
 # attached and scanned first, so on a quota-limited VirusTotal key the stable
