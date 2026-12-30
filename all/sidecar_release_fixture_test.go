@@ -644,9 +644,10 @@ func (self *releaseFixture) sdkFindings() []string {
 				findings = append(findings, fmt.Sprintf("sdk's %s does not require %s's tag", module, sidecarModule))
 			}
 		}
-		// the desktop C library alone links ur's daemon (owner decisions 1226, 1227)
+		// the desktop C library alone links ur's daemon (owner decisions 1226, 1227). Its main and its exports import C,
+		// so this one build has the host's cgo, which the fixture's environment turns off.
 		if module == "cgo" {
-			if _, err := self.goCommand(directory, nil, "build", "-o", os.DevNull, "."); err != nil {
+			if _, err := self.goCommand(directory, []string{"CGO_ENABLED=1"}, "build", "-o", os.DevNull, "."); err != nil {
 				findings = append(findings, fmt.Sprintf("sdk's cgo does not build over sidecar/cli at the tags: %v", err))
 			}
 		}
