@@ -161,6 +161,13 @@ cd all
 python3 -B -m unittest -v test_release_recovery.py test_release_sources.py test_release_entrypoint.py test_release_preflight.py test_grafana_curl_auth.py
 ```
 
+A release carries the signed list of model and computer providers in every app and
+in `ur`: `sidecar/attest_policy_release/compute-policy.json` and its `.sig`.
+`run.sh` stops at its start while either is missing, empty or not committed, and
+again, before a version is allocated, if a device wouldn't take the list. To make
+it, sign the list in `factury/release` (`go run . compute-policy run --apply`) and
+run the command it prints, which commits the list to sidecar's main.
+
 The release disclosure scan (`release_disclosure_scan` in `run.sh`) holds every
 string the shared localization store generates, the production compute
 policy's release copy where the release carries one, and what ur prints, to
