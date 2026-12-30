@@ -42,6 +42,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"maps"
 	"os"
@@ -50,6 +52,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1176,5 +1179,145 @@ func main() {
 	}
 	if findings := descriptorListingFindings("", []string{"protocol/absent.proto"}); len(findings) != 1 {
 		t.Fatalf("a descriptor that never registered gave %q", findings)
+	}
+}
+
+// The repositories whose module paths the release rewrites.
+var fixtureRewrittenRepositories = []string{
+	"glog", "quic-go", "userwireguard", "goidenticons", "connect", "operator-core", "proxy", "sidecar", "sdk",
+}
+
+// The longest of modulePaths that importPath is in, or none.
+func fixtureModuleOf(modulePaths []string, importPath string) string {
+	found := ""
+	for _, modulePath := range modulePaths {
+		if len(found) < len(modulePath) && (importPath == modulePath || strings.HasPrefix(importPath, modulePath+"/")) {
+			found = modulePath
+		}
+	}
+	return found
+}
+
+// What a Go file of module imports that is internal to another of modulePaths. While sdk and sdk/cgo share the
+// beginning of their paths, Go lets one import what is internal to the other. The release ends sdk's path in /vN and
+// leaves cgo's as it is, and then that import no longer compiles. Build constraints are not read, so a file of a
+// system that this host is not counts too.
+func fixtureInternalImportFindings(modulePaths []string, module string, goFile string, source []byte) ([]string, error) {
+	if !bytes.Contains(source, []byte("/internal")) {
+		return nil, nil
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), goFile, source, parser.ImportsOnly)
+	if err != nil {
+		return nil, err
+	}
+	findings := []string{}
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(strings.Split(importPath, "/"), "internal") {
+			continue
+		}
+		if owner := fixtureModuleOf(modulePaths, importPath); owner != "" && owner != module {
+			findings = append(findings, fmt.Sprintf("%s, in %s, imports %s, which is internal to %s", goFile, module, importPath, owner))
+		}
+	}
+	return findings, nil
+}
+
+// The files a checkout tracks that match pattern, without what go ignores in testdata.
+func fixtureTrackedFiles(t *testing.T, checkout string, pattern string) []string {
+	t.Helper()
+	output, err := exec.Command("git", "-C", checkout, "ls-files", "-z", "--", pattern).Output()
+	if err != nil {
+		t.Fatalf("git ls-files in %s: %v", checkout, err)
+	}
+	files := []string{}
+	for _, name := range strings.Split(string(output), "\x00") {
+		if name != "" && !slices.Contains(strings.Split(name, "/"), "testdata") {
+			files = append(files, name)
+		}
+	}
+	return files
+}
+
+// No Go file of these repositories imports what is internal to a module that is not its own, or the release stops where
+// that file is built: sdk/cgo's for the Windows and Linux apps, a macOS test of ur's in make check.
+func TestFixtureNoModuleImportsAnothersInternalPackages(t *testing.T) {
+	modulePattern := regexp.MustCompile(`(?m)^module\s+"?([^\s"]+)`)
+	modulePaths := []string{}
+	checkoutModules := map[string]map[string]string{}
+	for _, name := range fixtureRewrittenRepositories {
+		checkout := fixtureCheckout(t, name)
+		checkoutModules[checkout] = map[string]string{}
+		for _, goMod := range fixtureTrackedFiles(t, checkout, "*go.mod") {
+			data, err := os.ReadFile(filepath.Join(checkout, filepath.FromSlash(goMod)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			match := modulePattern.FindSubmatch(data)
+			if match == nil {
+				t.Fatalf("%s's %s names no module", name, goMod)
+			}
+			checkoutModules[checkout][path.Dir(goMod)] = string(match[1])
+			modulePaths = append(modulePaths, string(match[1]))
+		}
+	}
+	for checkout, directoryModules := range checkoutModules {
+		goFiles := fixtureTrackedFiles(t, checkout, "*.go")
+		if len(goFiles) == 0 {
+			t.Errorf("%s tracks no Go file", checkout)
+		}
+		for _, goFile := range goFiles {
+			directory := path.Dir(goFile)
+			for directoryModules[directory] == "" && directory != "." {
+				directory = path.Dir(directory)
+			}
+			source, err := os.ReadFile(filepath.Join(checkout, filepath.FromSlash(goFile)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			findings, err := fixtureInternalImportFindings(modulePaths, directoryModules[directory], filepath.Base(checkout)+"/"+goFile, source)
+			if err != nil {
+				t.Errorf("%s/%s: %v", checkout, goFile, err)
+			}
+			for _, finding := range findings {
+				t.Error(finding)
+			}
+		}
+	}
+}
+
+// The two imports that a run of the release's steps and a reading after it found on 2026-12-30, and what may stay.
+func TestFixtureFindsAnImportOfAnothersInternalPackage(t *testing.T) {
+	modulePaths := []string{"github.com/urnetwork/sdk", "github.com/urnetwork/sdk/cgo", "github.com/urnetwork/sidecar", "github.com/urnetwork/sidecar/cli"}
+	for _, test := range []struct {
+		module string
+		source string
+		want   string
+	}{
+		{
+			module: "github.com/urnetwork/sdk/cgo",
+			source: "package main\n\nimport \"C\"\n\nimport (\n\t\"github.com/urnetwork/sdk\"\n\t\"github.com/urnetwork/sdk/internal/computecompat\"\n)\n",
+			want:   "planted.go, in github.com/urnetwork/sdk/cgo, imports github.com/urnetwork/sdk/internal/computecompat, which is internal to github.com/urnetwork/sdk",
+		},
+		{
+			module: "github.com/urnetwork/sidecar/cli",
+			source: "//go:build darwin && !ios\n\npackage cli\n\nimport \"github.com/urnetwork/sidecar/internal/fileevents\"\n",
+			want:   "planted.go, in github.com/urnetwork/sidecar/cli, imports github.com/urnetwork/sidecar/internal/fileevents, which is internal to github.com/urnetwork/sidecar",
+		},
+		{module: "github.com/urnetwork/sdk", source: "package sdk\n\nimport \"github.com/urnetwork/sdk/internal/storesync\"\n"},
+		{module: "github.com/urnetwork/sdk/cgo", source: "package main\n\nimport \"github.com/urnetwork/sdk/cgo/internal/own\"\n"},
+		{module: "github.com/urnetwork/sdk/cgo", source: "package main\n\n// github.com/urnetwork/sdk/internal/storesync stays out of reach\nimport \"github.com/urnetwork/sdk\"\n"},
+	} {
+		findings, err := fixtureInternalImportFindings(modulePaths, test.module, "planted.go", []byte(test.source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Log(findings)
+		if got := strings.Join(findings, "\n"); got != test.want {
+			t.Errorf("%s: %q, want %q", test.module, got, test.want)
+		}
 	}
 }
