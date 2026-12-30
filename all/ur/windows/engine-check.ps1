@@ -8,7 +8,7 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 param(
-  # a folder with the engine's archive and the model's file, in place of the download
+  # a folder with the model's file, in place of the download
   [string]$From = "",
   [string]$Model = "gemma-4-e2b"
 )

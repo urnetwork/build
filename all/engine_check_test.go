@@ -20,12 +20,18 @@ func newEngineCheckHome(t *testing.T) string {
 		copyTestFile(t, filepath.Join(root, name), filepath.Join(home, "all", name), 0o700)
 	}
 	copyTestContent(t, filepath.Join(home, "sidecar", "cmd", "enginecheck", "main.go"), "package main\n")
+	writeTestEngineFiles(t, filepath.Join(home, "engine-files"))
 	writeTestScript(t, filepath.Join(home, "tools", "make"), `#!/bin/sh
 for argument in "$@"; do
-	case "$argument" in OUT=*) out="${argument#OUT=}" ;; ENGINE_TARGETS=*) targets="${argument#ENGINE_TARGETS=}" ;; esac
+	case "$argument" in
+	OUT=*) out="${argument#OUT=}" ;;
+	ENGINE_TARGETS=*) targets="${argument#ENGINE_TARGETS=}" ;;
+	ENGINE_FILES=*) files="${argument#ENGINE_FILES=}" ;;
+	esac
 done
 for target in $targets; do
 	mkdir -p "$out/$target"
+	[ ! -d "$files/$target" ] || cp "$files/$target"/* "$out/$target/"
 	case "$target" in
 	windows/*) echo engine > "$out/$target/ur-engine.exe" ;;
 	*) echo engine > "$out/$target/ur-engine" ;;
@@ -54,7 +60,7 @@ func (home engineCheckHome) run(t *testing.T, env []string, program string, args
 	t.Helper()
 	command := exec.Command(program, args...)
 	command.Env = environmentWith(append([]string{
-		"BUILD_HOME=" + string(home), "HOME=" + filepath.Join(string(home), "person"), "STUB_CHECK=" + filepath.Join(string(home), "stub-check"),
+		"BUILD_HOME=" + string(home), "UR_ENGINE_FILES_DIR=" + filepath.Join(string(home), "engine-files"), "HOME=" + filepath.Join(string(home), "person"), "STUB_CHECK=" + filepath.Join(string(home), "stub-check"),
 		"STUB_LOG=" + filepath.Join(string(home), "log"), "PATH=" + filepath.Join(string(home), "tools") + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}, env...)...)
 	output, err := command.CombinedOutput()
@@ -74,6 +80,7 @@ func TestEngineCheckMakesItsFolder(t *testing.T) {
 	for _, name := range []string{
 		"darwin/amd64/enginecheck", "darwin/amd64/ur-engine", "darwin/arm64/enginecheck", "darwin/arm64/ur-engine",
 		"windows/amd64/enginecheck.exe", "windows/amd64/ur-engine.exe", "windows/arm64/enginecheck.exe", "windows/arm64/ur-engine.exe",
+		"darwin/amd64/liblitert-lm.dylib", "darwin/arm64/liblitert-lm.dylib", "windows/amd64/litert-lm.dll", "windows/arm64/litert-lm.dll",
 		"engine-check.zsh", "engine-check.ps1", "ur-engine-Info.plist", "ur-engine.entitlements",
 	} {
 		if _, err := os.Stat(filepath.Join(folder, name)); err != nil {
@@ -85,6 +92,9 @@ func TestEngineCheckMakesItsFolder(t *testing.T) {
 	}
 	if output, err := home.run(t, []string{"BROKEN=windows/arm64"}, "bash", script, folder+"-2"); err == nil || !strings.Contains(output, "no enginecheck for windows/arm64") {
 		t.Errorf("a folder without a program was made: %v\n%s", err, output)
+	}
+	if output, err := home.run(t, []string{"UR_ENGINE_FILES_DIR="}, "bash", script, folder+"-3"); err == nil || !strings.Contains(output, "set UR_ENGINE_FILES_DIR") {
+		t.Errorf("a folder without the engine was made: %v\n%s", err, output)
 	}
 }
 
@@ -110,7 +120,8 @@ func TestEngineCheckOnAMac(t *testing.T) {
 		tools := filepath.Join(string(home), "tools")
 		writeTestScript(t, filepath.Join(tools, "sysctl"), "#!/bin/sh\n[ -z \"$STUB_ARM\" ] || echo 1\n[ -n \"$STUB_ARM\" ]\n")
 		writeTestScript(t, filepath.Join(tools, "arch"), "#!/bin/sh\n[ -n \"$STUB_ROSETTA\" ]\n")
-		writeTestScript(t, filepath.Join(tools, "codesign"), "#!/bin/sh\necho \"codesign $*\" >> \"$STUB_LOG\"\n")
+		// says too whether the engine's library lies in the bundle that it signs
+		writeTestScript(t, filepath.Join(tools, "codesign"), "#!/bin/sh\nfor last in \"$@\"; do :; done\n[ ! -s \"$last/Contents/MacOS/liblitert-lm.dylib\" ] || echo 'the library is there' >> \"$STUB_LOG\"\necho \"codesign $*\" >> \"$STUB_LOG\"\n")
 		folder := filepath.Join(string(home), "folder")
 		if output, err := home.run(t, nil, "bash", filepath.Join(string(home), "all", "engine-check.sh"), folder); err != nil {
 			t.Fatalf("%v:\n%s", err, output)
@@ -144,6 +155,9 @@ func TestEngineCheckOnAMac(t *testing.T) {
 			return strings.HasPrefix(line, "codesign ") && strings.Contains(line, "ur-engine.entitlements --sign - ") && strings.HasSuffix(line, "ur-engine.app")
 		}) || !strings.Contains(string(log), "-keep -from /downloads") {
 			t.Errorf("%s: the engine was not signed with its entitlements, or -from was lost:\n%s", c.name, log)
+		}
+		if !strings.Contains(string(log), "the library is there\ncodesign --force") {
+			t.Errorf("%s: the engine's library is not beside ur-engine in its bundle:\n%s", c.name, log)
 		}
 		if avx := strings.Contains(string(log), "-env ROSETTA_ADVERTISE_AVX=1"); avx != slices.Contains(c.env, "STUB_ROSETTA=1") {
 			t.Errorf("%s: asked for AVX: %v", c.name, avx)

@@ -68,6 +68,8 @@ func newUrLinuxHarness(t *testing.T) *urLinuxHarness {
 		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur"), "binary "+arch+"\n")
 		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur-engine"), "engine "+arch+"\n")
 		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur-tun-helper"), "tunnel helper "+arch+"\n")
+		copyTestContent(t, filepath.Join(directory, "bin", "linux", arch, "liblitert-lm.so"), "library "+arch+"\n")
+		copyTestContent(t, filepath.Join(directory, "bin", "linux", arch, "libwebgpu_dawn.so"), "dawn "+arch+"\n")
 	}
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "LICENSE"), "license\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
@@ -293,7 +295,7 @@ func TestDistroSmokeRunsEachDistributionOffline(t *testing.T) {
 	}
 }
 
-// Each package carries ur-engine, the local engine's helper (DESIGN-COMPUTE §6.5), and the compiler of Go apps with its library
+// Each package carries ur-engine, the local engine's helper (DESIGN-COMPUTE §6.5), with the engine's library beside it, and the compiler of Go apps with its library
 // (§58.3) beside ur, the two programs from its own architecture's build; one missing stops the step before any package of that
 // architecture is made.
 func TestLinuxPackagesShipTheEngineAndTheGoCompiler(t *testing.T) {
@@ -308,7 +310,7 @@ func TestLinuxPackagesShipTheEngineAndTheGoCompiler(t *testing.T) {
 				t.Errorf("%s package lacks stable link %s", arch, link)
 			}
 		}
-		for name, mode := range map[string]string{"ur": "0755", "ur-engine": "0755"} {
+		for name, mode := range map[string]string{"ur": "0755", "ur-engine": "0755", "liblitert-lm.so": "0644", "libwebgpu_dawn.so": "0644"} {
 			if !strings.Contains(rendered, "  - src: \"/stage/"+name+"\"\n    dst: /usr/lib/ur/"+urTestVersion+"/"+name+"\n    file_info:\n      mode: "+mode+"\n") {
 				t.Errorf("the %s template does not install %s beside ur:\n%s", arch, name, rendered)
 			}
@@ -326,11 +328,14 @@ func TestLinuxPackagesShipTheEngineAndTheGoCompiler(t *testing.T) {
 	}
 	for name, says := range map[string]string{
 		"linux/amd64/ur": "no linux/amd64 ur", "linux/arm64/ur-engine": "no linux/arm64 ur-engine",
-		"linux/amd64/ur-tun-helper": "no linux/amd64 ur-tun-helper",
+		"linux/amd64/ur-tun-helper":                                 "no linux/amd64 ur-tun-helper",
+		"linux/amd64/liblitert-lm.so linux/amd64/libwebgpu_dawn.so": "no library of the local engine",
 	} {
 		missing := newUrLinuxHarness(t)
-		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {
-			t.Fatal(err)
+		for _, file := range strings.Fields(name) {
+			if err := os.Remove(filepath.Join(missing.directory, "bin", file)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		result := missing.run()
 		if result.exitCode == 0 || !strings.Contains(result.output, says) {

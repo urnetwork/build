@@ -58,7 +58,8 @@ app=$(last "$@")
 entitlements=$(basename "$6")
 case "$*" in
     "--force --options runtime --timestamp --entitlements "*" --sign ` + urMacosApplicationIdentity + ` "*ur-engine.app)
-        if [ "$entitlements" = ur-engine.entitlements ] && [ -f "$app/Contents/MacOS/ur-engine" ] && [ -f "$app/Contents/Info.plist" ] && [ ! -e "$app/Contents/embedded.provisionprofile" ]; then
+        if [ -n "$UR_STUB_CHANGES_LIBRARY" ]; then echo changed >> "$app/Contents/MacOS/liblitert-lm.dylib"; fi
+        if [ "$entitlements" = ur-engine.entitlements ] && [ -f "$app/Contents/MacOS/ur-engine" ] && [ -f "$app/Contents/MacOS/liblitert-lm.dylib" ] && [ -f "$app/Contents/Info.plist" ] && [ ! -e "$app/Contents/embedded.provisionprofile" ]; then
             record sign-engine
         else
             record sign-bare-engine
@@ -76,6 +77,7 @@ case "$*" in
         ;;
     "--verify --strict --verbose=2 "*ur-engine.app) record verify-engine ;;
     "--verify --strict --verbose=2 "*ur-tun-helper) record verify-tun-helper ;;
+    "--verify --strict --verbose=2 "*.dylib) record verify-library ;;
     "--verify --strict --verbose=2 "*) record verify-app ;;
     *) record unexpected-codesign; exit 41 ;;
 esac
@@ -125,9 +127,10 @@ printf 'signed product\n' > "$(last "$@")"
 // The healthy chain: the identities and the ur profile once, then per architecture the bundle signed with
 // its profile, verified, notarized, stapled and assessed, packed, and the .pkg built, signed with the
 // Installer identity, notarized, stapled and assessed; the local engine's helper first, signed with its own
-// entitlements and verified before the bundle around it is signed (INFER-M11-05), and so is ur tun's root helper.
+// entitlements and verified before the bundle around it is signed (INFER-M11-05), and so is ur tun's root helper. The
+// engine's library is signed already, which is verified, and nothing signs it here (CO-274).
 var urMacosArchSteps = []string{
-	"sign-engine", "verify-engine", "sign-tun-helper", "verify-tun-helper", "sign-app", "verify-app", "notarize-app", "staple-app", "assess-app",
+	"verify-library", "sign-engine", "verify-engine", "sign-tun-helper", "verify-tun-helper", "sign-app", "verify-app", "notarize-app", "staple-app", "assess-app",
 	"pkgbuild", "productbuild", "productsign", "notarize-pkg", "staple-pkg", "assess-pkg",
 }
 
@@ -158,6 +161,7 @@ func newUrMacosHarness(t *testing.T) *urMacosHarness {
 		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur"), "#!/bin/sh\necho ur darwin/"+arch+"\n")
 		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur-engine"), "#!/bin/sh\necho ur-engine darwin/"+arch+"\n")
 		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur-tun-helper"), "#!/bin/sh\necho ur-tun-helper darwin/"+arch+"\n")
+		copyTestContent(t, filepath.Join(directory, "bin", "darwin", arch, "liblitert-lm.dylib"), "library darwin/"+arch+"\n")
 	}
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "LICENSE"), "license\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
@@ -293,6 +297,9 @@ func TestUrBundleHoldsItsProfile(t *testing.T) {
 	if contents["ur.app/Contents/Helpers/ur-engine.app/Contents/MacOS/ur-engine"] != "#!/bin/sh\necho ur-engine darwin/arm64\n" {
 		t.Errorf("the arm64 bundle holds no helper: %v", slices.Sorted(maps.Keys(contents)))
 	}
+	if library := contents["ur.app/Contents/Helpers/ur-engine.app/Contents/MacOS/liblitert-lm.dylib"]; library != "library darwin/arm64\n" {
+		t.Errorf("the engine's library beside the helper is %q, not the file that ur pins", library)
+	}
 	enginePlist := contents["ur.app/Contents/Helpers/ur-engine.app/Contents/Info.plist"]
 	if !strings.Contains(enginePlist, "<string>network.ur.cli.engine</string>") || !strings.Contains(enginePlist, "<string>2026.11.6</string>") ||
 		strings.Contains(enginePlist, "@VERSION") {
@@ -375,6 +382,22 @@ func TestUrMacosShipsTheTunHelperOnBothArchitectures(t *testing.T) {
 		if result.exitCode == 0 || !strings.Contains(result.output, "no darwin/"+arch+" ur-tun-helper") || len(missing.written()) != writtenCount {
 			t.Errorf("the %s bundle went on with no tunnel helper: %+v %v", arch, result, missing.written())
 		}
+	}
+}
+
+// The engine's library goes into the helper's bundle as it came (CO-274): a step without one, or where a signature changed
+// it, writes nothing of that architecture, since ur-engine would load none that is off its pin.
+func TestUrMacosShipsTheEnginesLibraryUnchanged(t *testing.T) {
+	missing := newUrMacosHarness(t)
+	if err := os.Remove(filepath.Join(missing.directory, "bin", "darwin", "arm64", "liblitert-lm.dylib")); err != nil {
+		t.Fatal(err)
+	}
+	if result := missing.run(); result.exitCode == 0 || strings.Count(result.events, "sign-engine") != 1 || !strings.Contains(result.output, "no library of the local engine") {
+		t.Errorf("the arm64 bundle went on with no library: %+v", result)
+	}
+	changed := newUrMacosHarness(t)
+	if result := changed.run("UR_STUB_CHANGES_LIBRARY=1"); result.exitCode == 0 || strings.Contains(result.events, "sign-app") || len(changed.written()) != 0 {
+		t.Errorf("a library that was changed was packed: %+v %v", result, changed.written())
 	}
 }
 

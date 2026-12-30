@@ -209,11 +209,13 @@ func TestBuildHandsTheHelpersToTheGuest(t *testing.T) {
 		want          string
 		says          string
 	}{
-		{"amd64,arm64", []string{"amd64/ur-engine.exe", "amd64/go-apps/go-tool.wasm", "arm64/ur-engine.exe", "arm64/go-apps/go-tool.wasm"}, " -UrEngine C:/w/ur-engine-amd64.exe -GoApps C:/w/go-apps -UrEngineArm64 C:/w/ur-engine-arm64.exe", ""},
-		{"arm64", []string{"arm64/ur-engine.exe", "arm64/go-apps/go-tool.wasm"}, " -UrEngineArm64 C:/w/ur-engine-arm64.exe -GoApps C:/w/go-apps", ""},
+		{"amd64,arm64", []string{"amd64/ur-engine.exe", "amd64/litert-lm.dll", "amd64/go-apps/go-tool.wasm", "arm64/ur-engine.exe", "arm64/litert-lm.dll", "arm64/go-apps/go-tool.wasm"},
+			" -UrEngine C:/w/ur-engine/amd64/ur-engine.exe -GoApps C:/w/go-apps -UrEngineArm64 C:/w/ur-engine/arm64/ur-engine.exe", ""},
+		{"arm64", []string{"arm64/ur-engine.exe", "arm64/litert-lm.dll", "arm64/go-apps/go-tool.wasm"}, " -UrEngineArm64 C:/w/ur-engine/arm64/ur-engine.exe -GoApps C:/w/go-apps", ""},
+		{"arm64", []string{"arm64/ur-engine.exe", "arm64/go-apps/go-tool.wasm"}, "", "no library of the local engine"},
 		{"amd64", []string{"amd64/go-apps/go-tool.wasm"}, "", "ur-engine.exe for the amd64 MSI"},
 		{"arm64", []string{"arm64/go-apps/go-tool.wasm"}, "", "ur-engine.exe for the arm64 MSI"},
-		{"arm64", []string{"arm64/ur-engine.exe"}, "", "go-apps for the MSIs"},
+		{"arm64", []string{"arm64/ur-engine.exe", "arm64/litert-lm.dll"}, "", "go-apps for the MSIs"},
 	} {
 		directory := t.TempDir()
 		for _, name := range c.files {
@@ -225,7 +227,7 @@ func TestBuildHandsTheHelpersToTheGuest(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		script := "set -euo pipefail\nwin_ssh() { :; }\nwin_scp_to() { [ -f \"$1\" ]; }\nwin_scp_folder_to() { [ -d \"$1\" ]; }\nhelper_arguments=\"\"\n" + region + "\nprintf 'GIVEN%s' \"$helper_arguments\"\n"
+		script := "set -euo pipefail\nsource ../ur/lib.sh\nwin_ssh() { :; }\nwin_scp_to() { [ -f \"$1\" ]; }\nwin_scp_folder_to() { [ -d \"$1\" ]; }\nhelper_arguments=\"\"\n" + region + "\nprintf 'GIVEN%s' \"$helper_arguments\"\n"
 		command := exec.Command("bash", "-c", script)
 		command.Env = append(os.Environ(), "UR_HELPER_DIR="+directory, "WIN_DIR=C:/w", "WIN_BUILD_ARCHITECTURES="+c.architectures)
 		output, err := command.CombinedOutput()

@@ -2,6 +2,8 @@
 # amd64 and arm64 on the build VM (DESIGN.md §4.10, §17.11.1; REPO-M1-03; DESIGN-COMPUTE §6.5; INFER-M11-05): Authenticode with the certificate
 # behind URN_SIGN_THUMBPRINT, SHA-256 with an RFC 3161 timestamp, as windows/app/build.ps1 signs its
 # binaries, then signtool verify /pa /all.
+# The engine's .dll files beside them were signed before ur was built, which holds their SHA-256 (CO-274). They are verified
+# and never signed here, since a signature changes the file.
 # Unlike build.ps1, which skips signing when no thumbprint is set, this throws: signing is the gate
 # (owner decision 77), and ur is never released unsigned.
 #
@@ -30,4 +32,12 @@ foreach ($name in $exes) {
   signtool verify /pa /all $exe
   if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $exe" }
 }
-Write-Host "signed and verified ur.exe, ur-engine.exe and ur-tun-helper.exe for amd64 and arm64"
+foreach ($arch in @("amd64", "arm64")) {
+  $libraries = @(Get-ChildItem -Path (Join-Path $Directory $arch) -Filter "*.dll" -File)
+  if ($libraries.Count -eq 0) { throw "no library of the local engine for $arch" }
+  foreach ($library in $libraries) {
+    signtool verify /pa /all $library.FullName
+    if ($LASTEXITCODE -ne 0) { throw "$($library.FullName) came unsigned: sign it, pin it, and build ur again" }
+  }
+}
+Write-Host "signed and verified ur.exe, ur-engine.exe and ur-tun-helper.exe for amd64 and arm64, and verified the engine's libraries"

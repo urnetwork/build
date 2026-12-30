@@ -32,7 +32,7 @@ while (( $# )); do
 done
 
 work=$(mktemp -d)
-# the downloaded files stay between the checks and go at the end
+# the downloaded model stays between the checks and goes at the end
 files="$HOME/Library/Application Support/ur/_local/engine-check"
 trap 'rm -rf "$work" "$files"' EXIT
 
@@ -48,6 +48,7 @@ engine_check () {
             "$here/ur-engine-Info.plist" > "$app/Contents/Info.plist"
         cp "$here/darwin/$arch/ur-engine" "$app/Contents/MacOS/ur-engine"
         chmod 0755 "$app/Contents/MacOS/ur-engine"
+        cp "$here/darwin/$arch"/*.dylib "$app/Contents/MacOS/"
         codesign --force --options runtime --entitlements "$here/ur-engine.entitlements" --sign - "$app"
         cp "$here/darwin/$arch/enginecheck" "$work/$arch/enginecheck"
         chmod 0755 "$work/$arch/enginecheck"

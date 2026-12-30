@@ -34,6 +34,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/lib.sh"
 # shellcheck source=build-plan.sh
 source "$here/build-plan.sh"
+# shellcheck source=../ur/lib.sh
+source "$here/../ur/lib.sh"
 
 : "${BUILD_HOME:?set BUILD_HOME}"
 : "${OUT_DIR:?set OUT_DIR}"
@@ -114,10 +116,15 @@ helper_arguments=""
 for a in ${WIN_BUILD_ARCHITECTURES//,/ }; do
   helpers="${UR_HELPER_DIR:?UR_HELPER_DIR is not set}/windows/$a"
   [ -s "$helpers/ur-engine.exe" ] || { echo "ERROR: no $helpers/ur-engine.exe for the $a MSI" >&2; exit 1; }
-  win_scp_to "$helpers/ur-engine.exe" "$WIN_DIR/ur-engine-$a.exe"
+  # a folder for each, with the engine's library beside it, which build.ps1 takes from there
+  engine_files="$(ur_engine_files "$helpers")" || exit 1
+  win_ssh "powershell -NoProfile -Command \"if (Test-Path '$WIN_DIR/ur-engine/$a') { Remove-Item -Recurse -Force '$WIN_DIR/ur-engine/$a' }; New-Item -ItemType Directory -Force '$WIN_DIR/ur-engine/$a' | Out-Null\""
+  for name in ur-engine.exe $engine_files; do
+    win_scp_to "$helpers/$name" "$WIN_DIR/ur-engine/$a/$name"
+  done
   case "$a" in
-    amd64) helper_arguments="$helper_arguments -UrEngine $WIN_DIR/ur-engine-$a.exe" ;;
-    arm64) helper_arguments="$helper_arguments -UrEngineArm64 $WIN_DIR/ur-engine-$a.exe" ;;
+    amd64) helper_arguments="$helper_arguments -UrEngine $WIN_DIR/ur-engine/$a/ur-engine.exe" ;;
+    arm64) helper_arguments="$helper_arguments -UrEngineArm64 $WIN_DIR/ur-engine/$a/ur-engine.exe" ;;
   esac
   # one folder for both MSIs: the files don't depend on the processor
   case "$helper_arguments" in *" -GoApps "*) continue ;; esac

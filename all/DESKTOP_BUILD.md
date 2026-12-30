@@ -128,6 +128,10 @@ The AppImage, the Flatpak and the MSIs carry what the app runs while a person us
 `sidecar/cli` once for a release (`UR_HELPER_DIR`, `<os>/<arch>/`):
 
 - `ur-engine[.exe]`, the confined program for a local model.
+- The engine's library beside it (`liblitert-lm.so`, `litert-lm.dll`), which it loads only as it was pinned. It comes from
+  `UR_ENGINE_FILES_DIR` (`<os>/<arch>/`), built from our fork and signed before it was pinned in sidecar's
+  `infer_manifest.json` (`go run ./cmd/enginefiles`). No later step may sign or strip it. `run.sh` checks the folder before
+  it builds anything.
 - `go-apps/`, the compiler of Go apps as one wasm file, which the app runs itself, and its library.
 
 `engine-check.sh <folder>` makes a folder that a person carries to a Mac or a Windows computer that no build host has, such as a

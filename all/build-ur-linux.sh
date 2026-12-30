@@ -3,8 +3,8 @@
 # architecture, ur_<version>_<arch>.deb, ur-<version>.<rpmarch>.rpm and
 # ur-<version>-<pkgarch>.pkg.tar.zst from the one template ur/nfpm.yaml, by nfpm v2.47.0 in
 # build/all/linux's daemon image, which pins and checksums it and which build-linux.sh builds earlier in
-# the same release. Each holds /usr/bin/ur and the git helper links, with ur and ur-engine in /usr/lib/ur/<version>/,
-# the local engine's helper (DESIGN-COMPUTE §6.5), and LICENSE and NOTICE under /usr/share/doc/ur; and
+# the same release. Each holds /usr/bin/ur and the git helper links, with ur, ur-engine, the local engine's helper, and the
+# engine's library in /usr/lib/ur/<version>/ (DESIGN-COMPUTE §6.5, CO-274), and LICENSE and NOTICE under /usr/share/doc/ur; and
 # ur tun's root helper in /usr/libexec/urnetwork with its two unit templates, switched off (DESIGN.md
 # §17.11.1); no dependency, maintainer script or unit of the daemon's (Q-CORE-3). Then
 # ur/distro-smoke.sh installs each on its distributions with no network, and removes it.
@@ -38,10 +38,17 @@ image="urnetwork-linux-builder-daemon:$image_arch"
 docker image inspect "$image" > /dev/null 2>&1 ||
   ur_die "$image is not built here; build-linux.sh builds it from build/all/linux/Dockerfile.daemon, which pins nfpm"
 
-# Renders ur/nfpm.yaml for one architecture, with the paths the container sees.
+# Renders ur/nfpm.yaml for one architecture, with the paths the container sees. The names after it are those of the
+# engine's library, which stand where the template says @ENGINE_FILES@.
 ur_nfpm_render() {
-  local arch="$1"
-  sed -e "s|@ARCH@|$arch|g" \
+  local arch="$1" name entries="$work/$1-engine-files.yaml"
+  shift
+  for name in "$@"; do
+    printf '  - src: "/stage/%s"\n    dst: /usr/lib/ur/%s/%s\n    file_info:\n      mode: 0644\n      owner: root\n      group: root\n' \
+      "$name" "$VERSION_BASE-$VERSION_RELEASE" "$name"
+  done > "$entries"
+  sed -e "/^@ENGINE_FILES@$/r $entries" -e "/^@ENGINE_FILES@$/d" \
+    -e "s|@ARCH@|$arch|g" \
     -e "s|@VERSION_BASE@|$VERSION_BASE|g" \
     -e "s|@VERSION_RELEASE@|$VERSION_RELEASE|g" \
     -e "s|@BINARY@|/stage/ur|g" \
@@ -70,8 +77,14 @@ for arch in amd64 arm64; do
   cp "$UR_BIN_DIR/linux/$arch/ur-tun-helper" "$stage/ur-tun-helper"
   cp "$sidecar_module/cli/ur-tun-helper/units/ur-tun-helper@.socket" "$sidecar_module/cli/ur-tun-helper/units/ur-tun-helper@.service" "$stage/"
   chmod 0755 "$stage/ur" "$stage/ur-engine" "$stage/ur-tun-helper"
+  engine_files="$(ur_engine_files "$UR_BIN_DIR/linux/$arch")" || exit 1
+  for name in $engine_files; do
+    cp "$UR_BIN_DIR/linux/$arch/$name" "$stage/$name"
+    chmod 0644 "$stage/$name"
+  done
   cp "$sidecar_module/LICENSE" "$sidecar_module/NOTICE" "$stage/"
-  ur_nfpm_render "$arch" > "$stage/nfpm.yaml"
+  # shellcheck disable=SC2086 # names without a space, one a line
+  ur_nfpm_render "$arch" $engine_files > "$stage/nfpm.yaml"
   for packager in deb rpm archlinux; do
     case "$packager" in
       deb) name="ur_${EXTERNAL_WARP_VERSION}_${arch}.deb" ;;
