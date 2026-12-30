@@ -74,7 +74,7 @@ virustotal() {
     VIRUSTOTAL_ARTIFACTS+=("|$1|scanned|")
 }
 python3() {
-    if [[ "$1" != */release-publication.py || "$2" != asset ]]; then
+    if [[ "$1" != */release-publication.py || "$2" != (asset|uploaded) ]]; then
         printf 'unexpected-python3\n' >> "$event_log"
         return 41
     fi

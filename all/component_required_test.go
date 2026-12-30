@@ -142,6 +142,7 @@ python3() {
         : > "$observed"
         return 10
     fi
+    if [[ "$1" == */release-publication.py && ( "$2" == uploaded || "$2" == published ) ]]; then return 0; fi
     record_component_step generate
 }
 go() {

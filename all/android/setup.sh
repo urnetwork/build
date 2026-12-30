@@ -131,7 +131,9 @@ for tool in gomobile gobind checksec; do
   }
 done
 
-if "$emulator" -list-avds | grep -Fxq "$avd_name"; then
+# grep -q stops at its match, and with pipefail the program before it would then
+# count as failed: read its output first
+if grep -Fxq "$avd_name" <<< "$("$emulator" -list-avds)"; then
   if [ "$recreate" -eq 1 ]; then
     while read -r candidate state _; do
       case "$candidate" in emulator-*) ;; *) continue ;; esac
@@ -150,7 +152,7 @@ if "$emulator" -list-avds | grep -Fxq "$avd_name"; then
   fi
 fi
 
-if ! "$emulator" -list-avds | grep -Fxq "$avd_name"; then
+if ! grep -Fxq "$avd_name" <<< "$("$emulator" -list-avds)"; then
   echo ">>> creating $avd_name from $image"
   printf 'no\n' | "$avdmanager" create avd \
     --force \

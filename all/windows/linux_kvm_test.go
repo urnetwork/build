@@ -33,7 +33,7 @@ echo "$(basename "$IMAGE") $MEM $WIN_VNC_PORT $WIN_REQUIRED_BUILD $(basename "$U
 win_guest_file "$WIN_HERE/packer/scripts/provision.ps1" | cmp - "$WIN_HERE/packer/scripts/provision.ps1"`
 	for _, host := range []string{"", "mac"} {
 		output, err := runVMHost(t, host, script)
-		if want := "windows-arm64.qcow2 12288 5901 26100 edk2-aarch64-code.fd []\n"; err != nil || output != want {
+		if want := "windows-arm64.qcow2 24576 5901 26100 edk2-aarch64-code.fd []\n"; err != nil || output != want {
 			t.Errorf("host %q: %v: %q, want %q", host, err, output, want)
 		}
 	}

@@ -133,6 +133,9 @@ value is rejected before QEMU starts. It is deliberately independent of
 inherited `GOMAXPROCS`, which budgets host-side Go work. Coupling the two can
 silently produce a one-vCPU guest and make the ARM64 link exceed its watchdog.
 
+The Windows guest defaults to 24 GiB of RAM. Set `MEM` in MiB to override it.
+On a Linux host (below) the default is 16 GiB.
+
 ### Windows on a Linux host
 
 On an x86-64 Linux machine with KVM the same scripts drive an **x64** Windows 11 guest instead of the Mac's ARM64 one: KVM runs only the

@@ -11,7 +11,8 @@
 # no timeout at all hung the nightly for hours).
 #
 # Explicit primary/secondary rate-limit responses are definite rejections and
-# are retried as GitHub documents them. A transport failure or a 5xx is
+# are retried as GitHub documents them. The upload server doesn't say when the
+# key's hour ends, so the script then asks the API. A transport failure or a 5xx is
 # ambiguous after the body was sent: GitHub may hold the whole asset, or an
 # incomplete one in state "starter" that makes a second POST fail with 422
 # already_exists. So before trying again, the script lists the release's
@@ -65,6 +66,7 @@ fi
 # is not retried.
 assets_api=""
 asset_api=""
+limits_api=""
 if [[ "$upload_url" =~ '^(https?://[^/?#]+)(/repos/[^/?#]+/[^/?#]+/releases/)([0-9]+)/assets$' ]]; then
     api_origin="${match[1]}"
     if [[ "$api_origin" == https://uploads.github.com ]]; then
@@ -72,6 +74,7 @@ if [[ "$upload_url" =~ '^(https?://[^/?#]+)(/repos/[^/?#]+/[^/?#]+/releases/)([0
     fi
     assets_api="$api_origin${match[2]}${match[3]}/assets"
     asset_api="$api_origin${match[2]}assets"
+    limits_api="$api_origin/rate_limit"
 fi
 
 # curl's exit codes for a connection or transfer that failed on the network:
@@ -143,6 +146,23 @@ github_api () {
         -H 'X-GitHub-Api-Version: 2022-11-28' \
         -H "Authorization: Bearer ${GITHUB_API_KEY:-}" \
         "$2")
+}
+
+# github_hourly_limit: GitHub's upload server refuses a key that has used up
+# its hourly allowance without the headers that say when the hour ends. This
+# asks the API, in a request GitHub doesn't count, and sets rate_limit,
+# rate_remaining, rate_reset and rate_resource. Returns 1, and leaves them
+# alone, when the hour isn't used up or GitHub doesn't say.
+github_hourly_limit () {
+    local limit
+    [[ -n "$limits_api" ]] || return 1
+    github_api GET "$limits_api" && [[ "$api_status" == 200 ]] || return 1
+    limit=$(jq -r '.resources.core | select(.remaining == 0) | "\(.limit) \(.reset)"' "$response_body" 2>/dev/null)
+    [[ "$limit" =~ '^([0-9]{1,12}) ([0-9]{1,12})$' ]] || return 1
+    rate_limit="${match[1]}"
+    rate_remaining=0
+    rate_reset="${match[2]}"
+    rate_resource=core
 }
 
 # github_api_refusal WHAT: after a non-2xx answer, says whether to try later
@@ -312,6 +332,7 @@ while (( attempt <= max_attempts )); do
 
             message=$(github_upload_message)
             retry_after=$(github_upload_header retry-after)
+            rate_limit=$(github_upload_header x-ratelimit-limit)
             rate_remaining=$(github_upload_header x-ratelimit-remaining)
             rate_reset=$(github_upload_header x-ratelimit-reset)
             rate_resource=$(github_upload_header x-ratelimit-resource)
@@ -326,10 +347,22 @@ while (( attempt <= max_attempts )); do
                 rate_limited=1
             fi
 
+            wait_source="no header sets the wait"
+            if [[ "$retry_after" == <-> ]]; then
+                wait_source="wait set by retry-after"
+            elif [[ "$rate_remaining" == 0 && "$rate_reset" == <-> ]]; then
+                wait_source="hourly limit, wait set by x-ratelimit-reset"
+            elif (( rate_limited )) && github_hourly_limit; then
+                wait_source="hourly limit, wait set by the API's rate_limit answer"
+            fi
+            if [[ "$rate_limit" == <-> ]] && (( rate_limit < 5000 )); then
+                wait_source+="; GitHub allows this key only $rate_limit requests an hour (usual: 5000)"
+            fi
+
             detail="HTTP $http_code: $message; request-id=${request_id:-unknown}; rate-resource=${rate_resource:-unknown}; rate-remaining=${rate_remaining:-unknown}; rate-reset=${rate_reset:-unknown}; retry-after=${retry_after:-unknown}"
             last_exit=22
             if (( rate_limited )); then
-                retry_detail="$detail"
+                retry_detail="$detail; $wait_source"
                 if [[ "$retry_after" == <-> ]]; then
                     delay_seconds=$retry_after
                 elif [[ "$rate_remaining" == 0 && "$rate_reset" == <-> ]]; then

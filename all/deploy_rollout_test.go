@@ -151,6 +151,11 @@ warpctl() {
 # start, then 0.65), plus 0.16 for 570 residents a second moving, what a block
 # of 154k residents added on 2026-12-21. A busy Main (FAKE_DB_BUSY_FOR) is at
 # 0.90 or more.
+# In this model a client takes 2 ms of connect's processor time a second on
+# every build, but 3 ms on g1, so that blocks differ by more than the limit,
+# and each block's processes take 2 s a second besides. On the release a client
+# takes FAKE_CLIENT_CPU times as much, with FAKE_CLIENT_CPU_FOR only for that
+# many seconds from the rollout's start.
 fake_connect_blocks=(beta g1 g2 g3 g4)
 fake_connect_residents_percent=173
 typeset -A fake_connect_clients
@@ -288,9 +293,93 @@ fake_connect_deploy() {
     done
 }
 
+# The processor time a second of block $1's processes with $2 clients, whose
+# clients take $3 times what they take on an older build.
+fake_connect_cpu() {
+    local each=0.002
+    [[ "$1" = g1 ]] && each=0.003
+    REPLY=$(printf '%.6g' $(( 2 + $2 * each * $3 )))
+}
+
+# One series of block $2, labeled check=$1, with the value $3.
+fake_block_series() {
+    printf '{"metric":{"check":"%s","block":"%s"},"value":[%d,"%s"]},' "$1" "$2" "$(fake_now)" "$3"
+}
+
+# Each block's connected clients and processor time over the last 5 minutes, of
+# its processes on the release and of the others: the four expressions the
+# query $1 must hold. FAKE_HEALTH norelease: a promoted block reports nothing;
+# nocpu: it reports its clients only.
+fake_connect_cpu_series() {
+    local cpu='rate(process_cpu_seconds_total{env="main",job="connect"}[5m])'
+    local clients='avg_over_time(urnetwork_connect_connected_clients{env="main",job="connect"}[5m])'
+    local release="on (host, block, instance) urnetwork_build_info{env=\"main\",service=\"connect\",version=\"$WARP_VERSION\"}"
+    local growth=${FAKE_CLIENT_CPU:-1.0} block old
+    local side expression
+    local -A expected
+    expected=(
+        release_cpu "$cpu and $release" release_clients "$clients and $release"
+        other_cpu "$cpu unless $release" other_clients "$clients unless $release"
+    )
+    for side expression in "${(@kv)expected}"; do
+        [[ "$1" = *"label_replace(sum by (block) ($expression), \"check\", \"$side\", \"\", \"\")"* ]] || return 1
+    done
+    if [[ -n "${FAKE_CLIENT_CPU_FOR:-}" ]] && (( $(fake_now) >= fake_start + FAKE_CLIENT_CPU_FOR )); then
+        growth=1.0
+    fi
+    for block in $fake_connect_blocks; do
+        if [[ "$(fake_connect_version_of "$block")" != "$WARP_VERSION" ]]; then
+            fake_connect_cpu "$block" "$fake_connect_clients[$block]" 1.0
+            fake_block_series other_cpu "$block" "$REPLY"
+            fake_block_series other_clients "$block" "$fake_connect_clients[$block]"
+            continue
+        fi
+        # its old process lingers without clients
+        fake_block_series other_cpu "$block" 2
+        fake_block_series other_clients "$block" 0
+        [[ "${FAKE_HEALTH:-ok}" = norelease ]] && continue
+        fake_block_series release_clients "$block" "$fake_connect_clients[$block]"
+        [[ "${FAKE_HEALTH:-ok}" = nocpu ]] && continue
+        fake_connect_cpu "$block" "$fake_connect_clients[$block]" "$growth"
+        fake_block_series release_cpu "$block" "$REPLY"
+    done
+}
+
+# When the release first ran a connect process: at its first block's deploy, or
+# two hours before the rollout for a block that starts on the release.
+fake_release_seen() {
+    local block t
+    [[ -n "${FAKE_CONNECT_ON_RELEASE:-}" ]] && print -r -- $(( fake_start - 7200 )) && return 0
+    read block t < "$connect_deploys_file" && print -r -- "$t"
+}
+
+# The connect waves' two questions about the time before the release: when it
+# first ran, then each block's processor time and clients in the hour that
+# ended 10 minutes earlier, with every block on an older build. FAKE_HEALTH
+# noseen: Mimir does not know the release; nobefore: it has nothing from that
+# hour. FAKE_CONNECT_NEW blocks did not exist then.
+fake_before() {
+    local series="" block
+    local -i seen=$(fake_release_seen)
+    if [[ "$1" = 'label_replace(min(min_over_time(timestamp(urnetwork_build_info{env="main",service="connect",version="'"$WARP_VERSION"'"})[7d:5m])), "check", "release_seen", "", "")' ]]; then
+        [[ "${FAKE_HEALTH:-ok}" = noseen ]] || series=$(printf '{"metric":{"check":"release_seen"},"value":[%d,"%d.25"]},' "$(fake_now)" "$seen")
+    elif [[ "$1" = 'label_replace(sum by (block) (rate(process_cpu_seconds_total{env="main",job="connect"}[1h] @ '$(( seen - 600 ))')), "check", "cpu", "", "") or label_replace(sum by (block) (avg_over_time(urnetwork_connect_connected_clients{env="main",job="connect"}[1h] @ '$(( seen - 600 ))')), "check", "clients", "", "")' ]]; then
+        for block in $fake_connect_blocks; do
+            [[ "${FAKE_HEALTH:-ok}" = nobefore || " ${FAKE_CONNECT_NEW:-} " = *" $block "* ]] && continue
+            fake_connect_cpu "$block" "$fake_connect_clients[$block]" 1.0
+            series+="$(fake_block_series cpu "$block" "$REPLY")$(fake_block_series clients "$block" "$fake_connect_clients[$block]")"
+        done
+    else
+        record_event curl health bad-query
+        return 22
+    fi
+    print -r -- "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[${series%,}]}}"
+}
+
 # The connect waves' reading of Main's health. FAKE_HEALTH: ok, fail (every
 # read), nan (no usable api share), partial (no debit series), nodbcpu (no
-# database primary CPU series) or noresidents (the block reports none). As
+# database primary CPU series), noresidents (the block reports none), or one
+# of those of connect's processor time (above). As
 # Prometheus does, it answers only the checks the query asks for: the database
 # primary's CPU and a block's reconnects only to a query that asks for them.
 fake_health() {
@@ -345,6 +434,10 @@ fake_health() {
             fake_connect_drain "$block"
             printf '{"metric":{"check":"reconnects"},"value":[%d,"%.6g"]},' "$now" "$reply[1]"
         fi
+    fi
+    if [[ "$query" = *'"check", "release_cpu"'* ]] && ! fake_connect_cpu_series "$query"; then
+        record_event curl health bad-query
+        return 22
     fi
     printf '{"metric":{"check":"pgbouncer_waiting"},"value":[%d,"%s"]},{"metric":{"check":"api_slow_percent"},"value":[%d,"%s"]}]}}\n' \
         "$now" "$sim_pgbouncer" "$now" "$sim_api"
@@ -635,14 +728,18 @@ curl() {
                 fake_report
                 return 0
             fi
-            if [[ "$*" = *'"check", "old_clients"'* ]]; then
-                for argument in "$@"; do
-                    if [[ "$argument" = query=* ]]; then
+            for argument in "$@"; do
+                case "$argument" in
+                    query=*'"check", "old_clients"'*)
                         fake_health "${argument#query=}"
                         return $?
-                    fi
-                done
-            fi
+                        ;;
+                    query=*'"check", "release_seen"'*|query=*' @ '*)
+                        fake_before "${argument#query=}"
+                        return $?
+                        ;;
+                esac
+            done
             if [[ "$*" != *'query={__name__=~"urnetwork_sn_validator_(intent_status|intent_native_epoch|progress_ok|sample_timestamp_seconds)",env="main"}'* ]]; then
                 record_event curl grafana bad-query
                 return 22
