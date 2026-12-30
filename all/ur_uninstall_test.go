@@ -63,7 +63,7 @@ case "$1" in
             case "$value" in rm|rmdir|-f|-rf|"$ROOT"/local/*) ;; *) exit 91 ;; esac
         done
         exec "$@" ;;
-    apt-get|dnf|rpm|pacman|pkgutil) exit 0 ;;
+    apt-get|dpkg|dnf|rpm|pacman|pkgutil) exit 0 ;;
     *) exit 92 ;;
 esac
 `)
@@ -195,14 +195,23 @@ func TestUninstallScriptBrokenCommand(t *testing.T) {
 
 // Check the ordinary package path and the older signed macOS bundle with its receipt.
 func TestUninstallScriptOwners(t *testing.T) {
-	f := newUninstallFixture(t, "Linux")
-	writeTestScript(t, filepath.Join(f.root, "tools", "dpkg"), "#!/bin/sh\necho 'ur: package'\n")
-	writeTestScript(t, filepath.Join(f.root, "tools", "dpkg-query"), "#!/bin/sh\necho 'URnetwork <support@ur.io>'\n")
-	writeTestScript(t, filepath.Join(f.root, "package", "ur"), "#!/bin/sh\nexit 0\n")
-	if _, events := f.run(t, "--yes"); !strings.Contains(events, "sudo apt-get remove -y ur\n") {
-		t.Fatal(events)
+	// a computer with dpkg and no apt-get has the package removed by dpkg itself
+	for _, by := range []struct{ apt, removes, not string }{
+		{"apt-get", "sudo apt-get remove -y ur\n", "dpkg -r"},
+		{"", "sudo dpkg -r ur\n", "apt-get"},
+	} {
+		f := newUninstallFixture(t, "Linux")
+		if by.apt != "" {
+			writeTestScript(t, filepath.Join(f.root, "tools", by.apt), "#!/bin/sh\nexit 99\n")
+		}
+		writeTestScript(t, filepath.Join(f.root, "tools", "dpkg"), "#!/bin/sh\necho 'ur: package'\n")
+		writeTestScript(t, filepath.Join(f.root, "tools", "dpkg-query"), "#!/bin/sh\necho 'URnetwork <support@ur.io>'\n")
+		writeTestScript(t, filepath.Join(f.root, "package", "ur"), "#!/bin/sh\nexit 0\n")
+		if _, events := f.run(t, "--yes"); !strings.Contains(events, by.removes) || strings.Contains(events, by.not) {
+			t.Fatalf("with apt-get %q: %s", by.apt, events)
+		}
 	}
-	f = newUninstallFixture(t, "Darwin")
+	f := newUninstallFixture(t, "Darwin")
 	bundle := filepath.Join(f.prefix, "lib", "ur", "ur.app", "Contents", "MacOS", "ur")
 	writeTestScript(t, bundle, "#!/bin/sh\nexit 0\n")
 	f.link(t, bundle, filepath.Join(f.prefix, "bin", "ur"))
