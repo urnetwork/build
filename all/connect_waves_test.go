@@ -504,6 +504,120 @@ func TestConnectWaveFailsClosedWithoutAUsableReading(t *testing.T) {
 	}
 }
 
+// A release whose connect needs more processor time for the same clients: the
+// other checks read healthy, and every block would restart onto it. The first
+// full block shows it, so the next wave waits its hour and the rest hold, with
+// both figures named. finish-connect-rollout.zsh finds the same.
+func TestConnectWavesHoldAReleaseThatNeedsMoreProcessorTime(t *testing.T) {
+	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_CLIENT_CPU=1.35")
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	waves := connectWaves(t, result)
+	logConnectWaves(t, waves)
+	if len(waves) != 2 || waves[0].block != "beta" || waves[1].block != "g1" {
+		t.Fatalf("waves = %+v, want beta and g1 only", waves)
+	}
+	reason := "connect's processor time per client at or above 1.25 times what the other blocks lead to expect ("
+	figures := ", connect's processor time per client 4.082 ms a second on this release, 3.032 expected from the other blocks (1.35 times))"
+	held := messagesContaining(result, "warning: main connect holds ")
+	want := "message\twarning: main connect holds g2, g3, g4 on their current build: the wave waited 60 min: " + reason
+	if len(held) != 1 || !strings.HasPrefix(held[0], want) || !strings.Contains(held[0], figures) {
+		t.Fatalf("hold messages = %q, want %q...%q", held, want, figures)
+	}
+
+	finish := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_CLIENT_CPU=1.35",
+		"FINISH_CONNECT=1", "FAKE_CONNECT_ON_RELEASE=beta g1")
+	if finish.exitCode != 0 {
+		t.Fatalf("finish exit = %d, want 0; output=%s", finish.exitCode, finish.output)
+	}
+	if waves := connectWaves(t, finish); len(waves) != 0 {
+		t.Fatalf("the script restarted %+v", waves)
+	}
+	if held := messagesContaining(finish, "warning: main connect holds g2, g3, g4 "); len(held) != 1 || !strings.Contains(held[0], figures) {
+		t.Fatalf("the script's hold messages = %q, want %q", held, figures)
+	}
+}
+
+// g1's clients take more processor time than the others' on every build, more
+// than the limit, and that alone holds nothing: each wave opens as soon as the
+// one before it had its 10 minutes. Before the first full block is on the
+// release there is nothing to compare. A block that is new since then is left
+// out.
+func TestConnectWavesAllowForHowBlocksDiffer(t *testing.T) {
+	for _, environment := range []string{"FAKE_CLIENT_CPU=1.0", "FAKE_CLIENT_CPU=1.15", "FAKE_CONNECT_NEW=g2"} {
+		result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, environment)
+		if result.exitCode != 0 {
+			t.Fatalf("%s: rollout exit = %d, want 0; output=%s", environment, result.exitCode, result.output)
+		}
+		waves := connectWaves(t, result)
+		if len(waves) != len(connectWaveBlocks) {
+			t.Fatalf("%s: waves = %+v, want every block", environment, waves)
+		}
+		for index, wave := range waves {
+			// the least a wave gets, with nothing waited for besides
+			opens := messagesContaining(result, "main["+wave.block+"] connect: wave opens after 10 min: ")
+			compared := len(opens) == 1 && strings.Contains(opens[0], "connect's processor time per client ")
+			if len(opens) != 1 || compared != (index >= 2) {
+				t.Errorf("%s: %s's opening was announced as %q", environment, wave.block, opens)
+			}
+		}
+	}
+}
+
+// The wave opens once the release's processor time per client has fallen.
+func TestConnectWaveWaitsForConnectsProcessorTimeToFall(t *testing.T) {
+	result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_CLIENT_CPU=1.35", "FAKE_CLIENT_CPU_FOR=4200")
+	if result.exitCode != 0 {
+		t.Fatalf("rollout exit = %d, want 0; output=%s", result.exitCode, result.output)
+	}
+	waves := connectWaves(t, result)
+	logConnectWaves(t, waves)
+	if len(waves) != len(connectWaveBlocks) || waves[1].at >= 4200 || waves[2].at < 4200 {
+		t.Fatalf("waves = %+v, want every block, g2's after the processor time falls at 4200 s", waves)
+	}
+	if waiting := messagesContaining(result, "main[g2] connect: waiting: connect's processor time per client at or above 1.25 times "); len(waiting) != 1 {
+		t.Fatalf("g2's wait was announced as %q", messagesContaining(result, "main[g2] connect: waiting: "))
+	}
+	if held := messagesContaining(result, "warning:"); len(held) != 0 {
+		t.Fatalf("unexpected warnings %q", held)
+	}
+}
+
+// Figures of connect's processor time that cannot be used wait like the other
+// readings, then hold the rest: those of a promoted block, or the ones from
+// before the release.
+func TestConnectWaveFailsClosedWithoutConnectsProcessorTime(t *testing.T) {
+	tests := []struct {
+		health string
+		blocks string
+		held   string
+		reason string
+	}{
+		{health: "norelease", blocks: "beta", held: "g1, g2, g3, g4", reason: "no usable release_clients:beta"},
+		{health: "nocpu", blocks: "beta g1", held: "g2, g3, g4", reason: "no usable release_cpu:g1"},
+		{health: "noseen", blocks: "beta g1", held: "g2, g3, g4", reason: "no usable release_seen"},
+		{health: "nobefore", blocks: "beta g1", held: "g2, g3, g4", reason: "no connect processor time from before this release"},
+	}
+	for _, test := range tests {
+		result := runRollout(t, "FAKE_WARP_VERSION="+connectWavesVersion, "FAKE_HEALTH="+test.health)
+		if result.exitCode != 0 {
+			t.Fatalf("%s: rollout exit = %d, want 0; output=%s", test.health, result.exitCode, result.output)
+		}
+		blocks := []string{}
+		for _, wave := range connectWaves(t, result) {
+			blocks = append(blocks, wave.block)
+		}
+		if strings.Join(blocks, " ") != test.blocks {
+			t.Fatalf("%s: waves restart %q, want %q", test.health, blocks, test.blocks)
+		}
+		held := messagesContaining(result, "warning: main connect holds "+test.held+" on their current build: the wave waited 60 min: Main's health is unreadable ("+test.reason+")")
+		if len(held) != 1 {
+			t.Fatalf("%s: hold messages = %q", test.health, messagesContaining(result, "warning:"))
+		}
+	}
+}
+
 // However slowly Main recovers, connect stops starting waves once it has run
 // its 3 h budget.
 func TestConnectWavesStopAtTheirBudget(t *testing.T) {

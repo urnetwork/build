@@ -1,0 +1,69 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"time"
+
+	"github.com/urnetwork/connect"
+	/* sdk */
+)
+
+func main() {
+	if err := tunnel(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println(/* version */ "" + "tunnel ok")
+}
+
+// tunnel opens the tunnel's network layer and sends data to itself through a TCP
+// connection on each of its addresses.
+func tunnel() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tun, err := connect.CreateTunWithDefaults(ctx)
+	if err != nil {
+		return err
+	}
+	defer tun.Close()
+	addresses := tun.LocalAddresses()
+	if len(addresses) == 0 {
+		return fmt.Errorf("the tunnel has no address")
+	}
+	for _, address := range addresses {
+		listener, err := tun.ListenTCP(&net.TCPAddr{IP: address.AsSlice()})
+		if err != nil {
+			return fmt.Errorf("listen on %s: %w", address, err)
+		}
+		defer listener.Close()
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			io.Copy(conn, conn)
+		}()
+		conn, err := tun.DialContext(ctx, "tcp", listener.Addr().String())
+		if err != nil {
+			return fmt.Errorf("connect to %s: %w", address, err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(20 * time.Second))
+		sent := bytes.Repeat([]byte("urnetwork"), 16*1024)
+		go conn.Write(sent)
+		got := make([]byte, len(sent))
+		if _, err := io.ReadFull(conn, got); err != nil {
+			return fmt.Errorf("read from %s: %w", address, err)
+		}
+		if !bytes.Equal(got, sent) {
+			return fmt.Errorf("%s returned other data than was sent", address)
+		}
+	}
+	return nil
+}

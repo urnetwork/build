@@ -318,7 +318,9 @@ class CanonicalEntrypoint(unittest.TestCase):
         return dict(environment,**{key:value for key,value in configured.items() if key in ("GOPRIVATE","GONOPROXY","GONOSUMDB") or key.startswith("GIT_CONFIG_")})
 
     def invoke(self,*args,environment=None):
-        return subprocess.run(["/bin/zsh",str(self.root/"xops/builder/build.sh"),*args],cwd=self.root,env=self.base_env if environment is None else environment,capture_output=True,text=True,timeout=60,umask=0o077)
+        # Only a hang ends this early: a pass starts thousands of processes and
+        # takes minutes on a slow machine.
+        return subprocess.run(["/bin/zsh",str(self.root/"xops/builder/build.sh"),*args],cwd=self.root,env=self.base_env if environment is None else environment,capture_output=True,text=True,timeout=400,umask=0o077)
 
     def test_canonical_resume_retries_failed_stage_without_preparing_or_rebuilding_sdk(self):
         first=self.invoke("--resume",VERSION)

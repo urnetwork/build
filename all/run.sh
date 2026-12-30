@@ -1588,6 +1588,66 @@ error_trap 'Brevo generator state contracts before release preparation'
 python3 -B "$BUILD_HOME/linux/app/tests/Preflight.py"
 error_trap 'linux auth/session and UI preflight'
 
+# The sdk's generated files and mobile API, before anything expensive. A number
+# field with an alias type stops a release hours later, at the Android library.
+# Files older than their source can stop it at a desktop app, or cost the release
+# its Python, Java, C#, Rust and Ruby packages. Three short checks of the sdk
+# checkout find both here:
+#   the C interface (cgo) is what its generator writes from the sdk
+#   the package bindings are what theirs writes from the C header
+#   the mobile API has no declaration that gobind turns into code that does not
+#   compile
+# All three report before a failure stops the release, and each message names the
+# files or declarations and the repair. Stale bindings are a warning, like a
+# stable package that fails: their packages can be made later from this nightly.
+# A test that reports no pass has not run, and fails too. GOFLAGS empty: a builder
+# -mod=mod would rewrite the sdk's go.sum.
+# -count=1: the tests read files that Go's test cache does not know.
+# -timeout 30m is for a hang: with an empty Go cache the C interface test compiles
+# the sdk and all its modules within its own time.
+sdk_source_failed=()
+sdk_source_passed=()
+sdk_source_check () {
+    local level="$1" name="$2" pass_line="$3" reason="$4" repair="$5" output lines
+    integer code start=$SECONDS
+    shift 5
+    output=$(cd "$BUILD_HOME/sdk" && GOWORK=off GOFLAGS= go "$@" 2>&1)
+    code=$?
+    print -r -- "$output"
+    if [[ $code == 0 && "$output" == *"$pass_line"* ]]; then
+        sdk_source_passed+=("$name $(( SECONDS - start ))s")
+        return 0
+    fi
+    if [[ "$level" == error ]]; then
+        sdk_source_failed+=("$name")
+    fi
+    lines=$(grep -m 10 -E "$reason" <<< "$output")
+    if [[ -n "$lines" ]]; then
+        builder_message "$level: sdk $name: $repair\n$lines"
+    else
+        builder_message "$level: sdk $name: the check failed or did not run (exit $code); see the build log"
+    fi
+}
+sdk_source_check error 'C interface' '--- PASS: TestGeneratedArtifactsMatchCurrentSDKSurface' ' is stale: |omitted manual export' \
+    'older than the sdk. In the sdk run `make -C cgo generate`, then `go -C packaging run . generate`, and commit both.' \
+    -C cgo test -count=1 -timeout 30m -v -run '^TestGeneratedArtifactsMatchCurrentSDKSurface$' ./gen
+sdk_source_check warning 'package bindings' '' 'generated bindings stale or unreadable: ' \
+    'older than the C header. The build goes on without this release'"'"'s Python, Java, C#, Rust and Ruby packages. In the sdk run `go -C packaging run . generate` and commit the files.' \
+    -C packaging run . check-generated
+# The mobile API test loads the sdk without the network, so bring the modules of
+# its three views first. If one cannot be fetched, the test says so.
+for sdk_mobile_view in 'android sdk_mobile_bind' 'ios sdk_mobile_bind' 'ios sdk_mobile_bind,ios_extension'; do
+    (cd "$BUILD_HOME/sdk" &&
+        GOWORK=off GOFLAGS= GOOS=${sdk_mobile_view% *} GOARCH=arm64 CGO_ENABLED=0 \
+            go -C build list -deps -tags "${sdk_mobile_view#* }" github.com/urnetwork/sdk > /dev/null)
+done
+sdk_source_check error 'mobile API' '--- PASS: TestMobileApiAvoidsAliasesGobindMishandles' ' (has|uses) alias type ' \
+    'gobind does not handle an alias type here. Declare the basic type in the sdk instead.' \
+    -C build test -count=1 -timeout 30m -v -run '^TestMobileApiAvoidsAliasesGobindMishandles$' ./cmd/mobileexports
+(( ${#sdk_source_failed} == 0 ))
+error_trap "sdk source checks: ${(j:, :)sdk_source_failed}"
+builder_message "sdk source checks passed: ${(j:, :)sdk_source_passed}"
+
 # Gradle and deployment guard planning both need the freshly selected Warpctl.
 # Compile this before candidate sites so existing infrastructure blockers fail
 # before the expensive work. No release version is allocated by this check.
@@ -1786,17 +1846,23 @@ fi
 # every nightly, BUILD_TEST or not: a fault there otherwise shows up hours later,
 # in a package stage. They use fake registries and see no publishing credential.
 # A failure is a warning: these tests ran only on developers' machines so far,
-# and a package stage that fails does not stop the release either.
+# and a stable package that fails does not stop the release either.
 builder_message "testing the SDK package programs"
 if ! sdk_program_tests=$(unset NPM_TOKEN NODE_AUTH_TOKEN TWINE_PASSWORD PYPI_TOKEN NUGET_API_KEY GEM_HOST_API_KEY \
     CARGO_REGISTRY_TOKEN MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SDK_GPG_KEY_ID \
     SDK_SWIFT_GIT_TOKEN CONAN_LOGIN_USERNAME CONAN_PASSWORD SDK_VCPKG_GIT_TOKEN \
     SDK_PACKAGE_VERSION SDK_PACKAGE_CHANNEL WARP_VERSION EXTERNAL_WARP_VERSION
-    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -timeout 10m . 2>&1); then
+    go -C "$BUILD_HOME/sdk/packaging" test -count=1 -v -timeout 10m . 2>&1); then
     print -r -- "$sdk_program_tests"
     sdk_program_failures=$(print -r -- "$sdk_program_tests" | sed -n 's/^--- FAIL: \([^ ]*\).*/\1/p' | head -10 | paste -sd ' ' -)
     builder_message "WARNING: the tests of the SDK package programs failed (${sdk_program_failures:-they did not run to the end}). The build goes on; the SDK packages of this nightly need a look before they are published. The full output is in the build log."
 fi
+# A test that needs a tool this machine doesn't have skips itself and says why.
+# Name each, so that a green step doesn't look as if it had run.
+print -r -- "$sdk_program_tests" | awk '
+    /^=== RUN/ { why = "no reason given" }
+    /^ +[^ ]+_test\.go:[0-9]+: / { why = $0; sub(/^ +[^ ]+ /, "", why) }
+    /^--- SKIP: / { print "SDK package test not run: " $3 " (" why ")" }'
 
 # Cross-platform build guards (owner 2026-12-21). A native run type-checks only
 # the host's files, so a test or file in connect, sdk or server that reaches a
@@ -2797,6 +2863,83 @@ coretest_git_tag () {
 }
 
 
+# Go versions can't be taken back: whoever asked a module proxy for one keeps
+# getting it. What a release can do is say in its go.mod which versions not to use
+# (retract). go reads those lines from the newest version only, so every release
+# has to repeat them. go refuses such a line in a module path without the major
+# version, so they can't stand in go.mod on main.
+GO_MOD_RETRACT_REASON="doesn't build outside URnetwork's own repositories; use a newer version"
+
+# Write a retract line for versions $2 to $3 into the go.mod in folder $1.
+go_mod_retract () {
+    printf '\nretract [%s, %s] // %s\n' "$2" "$3" "$GO_MOD_RETRACT_REASON" >> "$1/go.mod"
+}
+
+# The first and last version of each retract line of the go.mod $1.
+go_mod_retracted () {
+    go mod edit -json "$1" | jq -r '.Retract[]? | "\(.Low) \(.High)"'
+}
+
+# The retract lines of the previous release of the module in folder $1, from its
+# tag on origin. The highest version code is the newest release.
+go_mod_retracted_before () {
+    local dir="$1" previous before try
+    for try in 1 2 3; do
+        previous=$(git ls-remote --tags --refs origin "refs/tags/v${GO_MOD_VERSION}.*") && break
+        (( try < 3 )) || return 1
+        sleep 5
+    done
+    previous=$(print -r -- "$previous" | sed -n 's|^.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*-[0-9]*\)$|\1|p' | sort -t- -k2,2n | tail -1)
+    [[ -n "$previous" ]] || return 0
+    before=$(mktemp -d) || return $?
+    git fetch --quiet --no-tags origin "refs/tags/$previous" &&
+        git show "FETCH_HEAD:$dir/go.mod" > "$before/go.mod" &&
+        go_mod_retracted "$before/go.mod"
+}
+
+# Settle the Go version that the repository in this folder is about to tag.
+# $1 is the module without its major version. The module's edit is done, and
+# nothing of it is committed yet.
+#
+# all/gomodulecheck builds and starts a program with it in a project outside our
+# repositories. The version starts out as taken back, and only that check's
+# success removes the line, so a check that is itself broken counts as failed.
+# Then `go get <module>@latest` goes on giving the last good version, and this
+# release goes on: its own later modules need the tag.
+go_mod_settle () {
+    local module="$1${GO_MOD_SUFFIX}" version="v${EXTERNAL_WARP_VERSION}"
+    local dir="v${GO_MOD_VERSION}" saved known before line result
+    saved=$(mktemp) && cp "$dir/go.mod" "$saved" || return $?
+
+    known=$(awk -v module="$1" -v major="v${GO_MOD_VERSION}." \
+        '$1 == module && index($2, major) == 1 { print $2, $3 }' "$BUILD_HOME/all/go-retracted.txt") ||
+        builder_message "WARNING: all/go-retracted.txt is unreadable, so \`$module\` \`$version\` doesn't name the older broken versions"
+    before=$(go_mod_retracted_before "$dir") ||
+        builder_message "WARNING: the previous release's go.mod is unreadable, so \`$module\` \`$version\` may not name every broken version"
+    printf '%s\n%s\n' "$known" "$before" | awk 'NF == 2' | sort -u | while read -r line; do
+        go_mod_retract "$dir" ${=line}
+    done
+
+    go_mod_retract "$dir" "$version" "$version"
+    if result=$(GOWORK=off GOFLAGS= go -C "$BUILD_HOME/all" run ./gomodulecheck "$module" "$version" "$PWD" 2>&1) &&
+        go mod edit "-dropretract=$version" "$dir/go.mod"; then
+        print -r -- "$result"
+    else
+        print -r -- "$result"
+        print -r -- "THE GO MODULE CHECK FAILED: $module $version takes itself back in its go.mod"
+        builder_message "WARNING: \`$module\` \`$version\` doesn't pass the check of a project outside our repositories. The release goes on. For Go users this version takes itself back: \`go get $module@latest\` keeps the last good one. The reason is in the build log."
+    fi
+
+    # The tag must hold a go.mod that go can read, whatever happened above.
+    if ! go mod edit -json "$dir/go.mod" > /dev/null; then
+        cp "$saved" "$dir/go.mod" || return $?
+        go_mod_retract "$dir" "$version" "$version"
+        builder_message "WARNING: the retract lines of \`$module\` \`$version\` were unreadable. This version takes itself back and names no other."
+    fi
+    rm -f "$saved"
+}
+
+
 npm_edit_module () {
     jq --arg p "$1" --arg v "$EXTERNAL_WARP_VERSION" '.dependencies.[$p] = $v' package.json > package.json.2 && mv package.json.2 package.json
     jq --arg p "$1" --arg v "$EXTERNAL_WARP_VERSION" '.packages.[""].dependencies.[$p] = $v' package-lock.json > package-lock.json.2 && mv package-lock.json.2 package-lock.json
@@ -2888,17 +3031,21 @@ git_tag () {
     release_git_tag "$tag" "$commit"
 }
 
-# Create and push the F-Droid tag, v<version>-fdroid, on the degoogled commit
-# that v<version>-ungoogle records.
+# Create and push v<version>-fdroid-ready on the degoogled commit that
+# v<version>-ungoogle records: F-Droid can rebuild this version.
 #
-# F-Droid picks up tags from this repo and verifies its build against the
-# github-flavor APKs in the v<version>, v<version+2> and v<version+3> releases.
-# Those tags and the -ungoogle tag are all pushed BEFORE the builds, so a run
-# that fails part way leaves tags whose releases have no APK. This tag is the
-# stable marker: it is pushed only after every one of those APKs is published,
-# so fdroiddata can track `UpdateCheckMode: Tags .+-fdroid$` and skip the rest.
-git_tag_fdroid () {
-    local tag="v${EXTERNAL_WARP_VERSION}-fdroid"
+# F-Droid verifies its build against the github-flavor APKs in the v<version>,
+# v<version+2> and v<version+3> releases. Those tags and the -ungoogle tag are
+# all pushed BEFORE the builds, so a run that fails part way leaves tags whose
+# releases have no APK. This tag is pushed only after every one of those APKs is
+# published.
+#
+# It does not start F-Droid's build. fdroiddata has
+# `UpdateCheckMode: Tags .+-fdroid$`, so F-Droid builds every version with a tag
+# that ends in -fdroid, and its users get each of them. The release program
+# pushes that tag when a version is released, and only where this one is.
+git_tag_fdroid_ready () {
+    local tag="v${EXTERNAL_WARP_VERSION}-fdroid-ready"
     local source_tag="v${EXTERNAL_WARP_VERSION}-ungoogle"
     local commit
     commit=$(git rev-parse "${source_tag}^{commit}") || return $?
@@ -2917,8 +3064,8 @@ FDROID_BUILD_PATH=/home/vagrant/build/com.bringyour.network
 # gomobile writes its generated go.mod with absolute replace paths and
 # -trimpath leaves them alone, so the build tree's path is part of libgojni.so.
 # An APK built anywhere else differs from F-Droid's rebuild and can never
-# verify, so its version must not get the -fdroid tag that asks F-Droid to
-# build it. This catches, for example, a resumed run whose F-Droid APKs were
+# verify, so its version must not get the -fdroid-ready tag, without which it is
+# never released on F-Droid. This catches, for example, a resumed run whose F-Droid APKs were
 # built before all/build-fdroid.sh moved to F-Droid's path.
 fdroid_build_path_check () {
     local apk library module_info replacement extracted
@@ -3030,6 +3177,10 @@ error_trap 'connect edit'
 
 require_build_artifacts "${provider_release_scripts[@]}"
 error_trap 'required provider release scripts after Connect module fork'
+
+(cd $BUILD_HOME/connect &&
+    go_mod_settle github.com/urnetwork/connect)
+error_trap 'connect Go version'
 
 (cd $BUILD_HOME/connect && 
     git_commit &&
@@ -3194,6 +3345,10 @@ error_trap 'sdk js edit'
 error_trap 'sdk edit'
 
 (cd $BUILD_HOME/sdk &&
+    go_mod_settle github.com/urnetwork/sdk)
+error_trap 'sdk Go version'
+
+(cd $BUILD_HOME/sdk &&
     git_commit &&
     sdk_tagged_module_tree=`git rev-parse HEAD:v${GO_MOD_VERSION}` &&
     git_tag &&
@@ -3307,13 +3462,7 @@ error_trap 'sn push branch'
     go_edit_require_subpackages github.com/urnetwork/userwireguard &&
     go_edit_require_subpackages github.com/urnetwork/sdk &&
     go_edit_require_subpackages github.com/urfoundation/sn &&
-    # The committed sim-latency baseline is an immutable 500+ MiB evidence
-    # dataset, not a server package or runtime asset. Keep it beside the
-    # versioned module on the release branch so it remains in the Git tag for
-    # audit/reproduction without entering the Go module's source archive.
-    # Otherwise server/v20xx exceeds Go's 500 MiB module-zip limit and cannot be
-    # resolved by sn (or any other module consumer).
-    go_mod_fork 'connect/sim-latency/baseline')
+    go_mod_fork)
 error_trap 'server edit'
 
 (cd $BUILD_HOME/server &&
@@ -3661,7 +3810,8 @@ github_release_upload () {
     GITHUB_UPLOAD=$("$BUILD_HOME/all/github-release-upload.zsh" \
         "$GITHUB_UPLOAD_URL" "$1" "$2")
     error_trap "github release upload $1"
-    python3 "$BUILD_HOME/all/release-publication.py" asset "$GITHUB_RELEASE_ID" "$1" "$2" >/dev/null
+    # GitHub's answer to the upload must name this file, its size and its sha256.
+    python3 "$BUILD_HOME/all/release-publication.py" uploaded "$GITHUB_RELEASE_ID" "$1" "$2" <<< "$GITHUB_UPLOAD" >/dev/null
     error_trap "verify published github release artifact $1"
     builder_sums_record "$1" "$2"
     error_trap "record the sha256 of $1"
@@ -3918,6 +4068,9 @@ github_create_release () {
     if (( finalized_status != 0 )); then exit "$finalized_status"; fi
     # the signed list of this machine's files, before anything is published
     builder_sums_publish "$1"
+    # every file checked above is still on the draft, unchanged
+    python3 "$BUILD_HOME/all/release-publication.py" published "$GITHUB_RELEASE_ID"
+    error_trap 'verify the files of the github release'
     if [ "$1" ]; then
         PRE_RELEASE=true
         HEADER="This is an architecture-specific release of v${EXTERNAL_WARP_VERSION%?}0"
@@ -4156,7 +4309,12 @@ github_release_upload "urnetwork-provider-${EXTERNAL_WARP_VERSION}.tar.gz" "$BUI
 # Homebrew, winget and Chocolatey, and .deb/.rpm for the apt and dnf
 # repositories. Never fatal: a failed build leaves them off this nightly, and
 # the release program's package-manager channels wait for a nightly that has
-# them. They upload with the staged assets, after the nightly's own.
+# them.
+#
+# They upload at once, staged: a refused or failed upload warns too. GitHub
+# gives the key only so many requests an hour and counts an upload twice. After
+# the F-Droid build these packages, the last files and the two per-ABI releases
+# would be more than one hour allows, and the run would wait for the next one.
 cli_packages_dir="$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build/packages"
 cli_packages=()
 if "$BUILD_HOME/all/cli-packages.zsh" "$EXTERNAL_WARP_VERSION" "$BUILD_HOME/sn${GO_MOD_SUFFIX}/cli/miner/build" \
@@ -4165,6 +4323,10 @@ if "$BUILD_HOME/all/cli-packages.zsh" "$EXTERNAL_WARP_VERSION" "$BUILD_HOME/sn${
 else
     builder_message "warning: the urnetwork-provider packages for \`${EXTERNAL_WARP_VERSION}\` did not build; the nightly continues without them"
 fi
+
+for cli_package in "${cli_packages[@]}"; do
+    github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
+done
 
 builder_message "provider (sn miner) \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
 
@@ -4744,8 +4906,8 @@ builder_message "android \`${EXTERNAL_WARP_VERSION}\` available - https://github
 
 
 # Github / Ungoogle
-# note for F-Droid, the -ungoogle tag is aliased to -fdroid to trigger their build,
-# but only after the APKs are published (see git_tag_fdroid below)
+# note for F-Droid, the commit of the -ungoogle tag also gets the -fdroid-ready tag,
+# but only after the APKs are published (see git_tag_fdroid_ready below)
 #
 # REMEMBER WHERE THE RELEASE COMMIT IS, because everything below moves the
 # android submodule off it and onto a degoogled branch, and the build repo has
@@ -4840,7 +5002,7 @@ fi
 # `builder build ungoogle` commit is what leaves it there.
 #
 # The -ungoogle TAG still points at the degoogled tree, which is the point of
-# it: F-Droid builds from that tag. This restores only main, to the same commit
+# it: F-Droid builds that commit. This restores only main, to the same commit
 # v${EXTERNAL_WARP_VERSION} already records.
 #
 # THE WORKING TREE IS RESTORED TOO, not just the index. The next run opens with
@@ -4869,12 +5031,6 @@ fi
 # Upload releases to testing channels
 
 builder_message "android github \`${EXTERNAL_WARP_VERSION}\` available - https://github.com/urnetwork/build/releases/tag/v${EXTERNAL_WARP_VERSION}"
-
-# The CLI's package-manager assets, built after the miner above: staged, so
-# a refused or failed upload warns and the nightly goes on.
-for cli_package in "${cli_packages[@]}"; do
-    github_release_upload_staged "$(basename "$cli_package")" "$cli_package" "urnetwork-provider package"
-done
 
 # =============================================================================
 # ur, the sidecar's command (DESIGN.md §4.10; REPO-M1-01 to REPO-M1-03).
@@ -5006,7 +5162,7 @@ fi
         "com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-armeabi-v7a-release.apk" \
         "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${BASE_EXTERNAL_WARP_VERSION}-github-armeabi-v7a-release.apk" &&
     github_create_release true &&
-    echo "[1/2]Monitor the F-Droid build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
+    echo "[1/2]Once this version is released on F-Droid, monitor its build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
 )
 error_trap 'android github armeabi-v7a reproducible pre-release'
 
@@ -5018,23 +5174,23 @@ error_trap 'android github armeabi-v7a reproducible pre-release'
         "com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-arm64-v8a-release.apk" \
         "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${BASE_EXTERNAL_WARP_VERSION}-github-arm64-v8a-release.apk" &&
     github_create_release true &&
-    echo "[2/2]Monitor the F-Droid build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
+    echo "[2/2]Once this version is released on F-Droid, monitor its build here: https://monitor.f-droid.org/builds/log/com.bringyour.network/$WARP_VERSION_CODE"
 )
 error_trap 'android github arm64-v8a reproducible pre-release'
 
 # Every APK F-Droid verifies against is now published (each upload and release
 # above exits the run on failure), so mark this version as ready for F-Droid,
 # if F-Droid can reproduce those APKs (see fdroid_build_path_check). A version
-# it cannot reproduce keeps its releases and gets no -fdroid tag.
+# it cannot reproduce keeps its releases and gets no -fdroid-ready tag.
 if fdroid_build_path_check \
     "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-armeabi-v7a-release.apk" \
     "$BUILD_HOME/android/app/app/build/outputs/apk/github/release/com.bringyour.network-${EXTERNAL_WARP_VERSION}-github-arm64-v8a-release.apk"; then
 (cd $BUILD_HOME &&
-    git_tag_fdroid)
-error_trap 'push fdroid tag'
-builder_message "android fdroid tag \`v${EXTERNAL_WARP_VERSION}-fdroid\` pushed"
+    git_tag_fdroid_ready)
+error_trap 'push fdroid ready tag'
+builder_message "android: F-Droid can rebuild \`${EXTERNAL_WARP_VERSION}\` (tag \`v${EXTERNAL_WARP_VERSION}-fdroid-ready\` pushed); F-Droid builds it once the version is released"
 else
-builder_message "warning: no \`v${EXTERNAL_WARP_VERSION}-fdroid\` tag: F-Droid could not reproduce these APKs, which were not built at \`${FDROID_BUILD_PATH}\` (errors above). The releases stay published."
+builder_message "warning: no \`v${EXTERNAL_WARP_VERSION}-fdroid-ready\` tag, so this version can't be released on F-Droid: it could not reproduce these APKs, which were not built at \`${FDROID_BUILD_PATH}\` (errors above). The releases stay published."
 fi
 
 
@@ -5044,7 +5200,7 @@ fi
 # warpctl names the image after that directory and checks the binaries with
 # govulncheck before it publishes, as it does for the service images; they are
 # checked here first, so a refusal records no publication intent. The release
-# is GitHub's latest by now (published above, before the F-Droid tag), so
+# is GitHub's latest by now (published above, before the F-Droid ready tag), so
 # promote.sh then moves the tags operators follow (latest, beta-latest and
 # g1-latest to g4-latest) to it, in step with the providers that update
 # themselves. A refused or failed image leaves the tags on the last image and
