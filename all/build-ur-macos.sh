@@ -6,12 +6,14 @@
 #      as Contents/embedded.provisionprofile; and the local engine's helper, ur-engine.app, id
 #      network.ur.cli.engine, at Contents/Helpers/ur-engine.app (Contents/Info.plist from
 #      ur/macos/ur-engine-Info.plist, Contents/MacOS/ur-engine; DESIGN-COMPUTE §6.5, Appendix D's §4.10
-#      row).
-#   2. ur-engine.app first: codesign with the same identity, the hardened runtime, a timestamp
-#      and ur/macos/ur-engine.entitlements (the App Sandbox, read-only on the engine and model
-#      directories, library validation off for it alone), and codesign --verify; then ur.app around it:
+#      row); and the root program of ur tun, id network.ur.tun-helper, at Contents/MacOS/ur-tun-helper
+#      (DESIGN.md §17.11.1).
+#   2. The two helpers first: codesign with the same identity, the hardened runtime and a timestamp,
+#      ur-engine.app with ur/macos/ur-engine.entitlements (the App Sandbox, read-only on the engine and
+#      model directories, library validation off for it alone) and ur-tun-helper with none, and codesign
+#      --verify; then ur.app around them:
 #      codesign with the Developer ID Application identity, the hardened runtime, a timestamp and
-#      ur/macos/ur.entitlements, which seals the helper's signature as nested code; codesign --verify;
+#      ur/macos/ur.entitlements, which seals the helpers' signatures as nested code; codesign --verify;
 #      notarize and staple (macos-notarize.zsh, run.sh's own); spctl --assess --type execute.
 #   3. ur-<version>-darwin-<arch>.tar.gz of the stapled bundle, by urarchive, with LICENSE and NOTICE.
 #   4. ur-<version>-darwin-<arch>.pkg: pkgbuild of the bundle at /usr/local/lib/ur/ur.app with a
@@ -82,10 +84,12 @@ for arch in amd64 arm64; do
     [[ -s "$binary" ]] || ur_macos_die "no darwin/$arch ur at $binary"
     engine="$UR_BIN_DIR/darwin/$arch/ur-engine"
     [[ -s "$engine" ]] || ur_macos_die "no darwin/$arch ur-engine at $engine"
+    tun_helper="$UR_BIN_DIR/darwin/$arch/ur-tun-helper"
+    [[ -s "$tun_helper" ]] || ur_macos_die "no darwin/$arch ur-tun-helper at $tun_helper"
     stage="$work/$arch"
     app="$stage/ur.app"
     print -r -- ">>> ur.app for darwin/$arch"
-    ur_macos_bundle "$app" "$binary" "$engine" "$application_identity" "$profile"
+    ur_macos_bundle "$app" "$binary" "$engine" "$tun_helper" "$application_identity" "$profile"
     macos_notarize_and_staple "$app"
     spctl --assess --type execute -vv "$app"
 

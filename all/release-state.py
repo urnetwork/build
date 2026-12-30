@@ -673,6 +673,10 @@ def allowed_transition(workspace, before, after, transition, version, origin):
         # likewise the newest OFAC crypto address list (server cryptosanctions)
         allowed = {"config": ["all/crypto/" + release]}
         removable = {"config": ["all/crypto"]}
+    elif transition == "skill-pack":
+        # what sidecar's cmd/skillpack keeps between builds. withdrawn.txt is a
+        # person's to write
+        allowed = {"build": ["skill-pack/standing.json", "skill-pack/verdicts.json"]}
     elif transition in ("onboarding", "reengagement"):
         allowed = {"config": ["main/" + transition + ".yml"]}
     elif transition in ("fdroid-prepare", "fdroid-restore"):

@@ -20,10 +20,12 @@ ur_macos_profile () {
     done
 }
 
-# ur_macos_bundle <ur.app> <ur> <ur-engine, or ''> <identity> <profile> — the bundle, its helper signed before it and
-# never with --deep, so each keeps its own entitlements.
+# ur_macos_bundle <ur.app> <ur> <ur-engine, or ''> <ur-tun-helper, or ''> <identity> <profile> — the bundle, its helpers
+# signed before it and never with --deep, so each keeps its own entitlements. ur-tun-helper, the root program that opens
+# ur tun's tunnel (DESIGN.md §17.11.1), takes none: ur copies it out of the bundle to root's folder, after a password,
+# where its signature has to name it by itself.
 ur_macos_bundle () {
-    local app="$1" binary="$2" engine="$3" identity="$4" profile="$5" engine_app
+    local app="$1" binary="$2" engine="$3" tun_helper="$4" identity="$5" profile="$6" engine_app
     mkdir -p "$app/Contents/MacOS"
     sed -e "s/@VERSION_BASE@/$VERSION_BASE/g" -e "s/@VERSION_RELEASE@/$VERSION_RELEASE/g" \
         "$here/ur/macos/Info.plist" > "$app/Contents/Info.plist"
@@ -41,6 +43,13 @@ ur_macos_bundle () {
         codesign --force --options runtime --timestamp --entitlements "$here/ur/macos/ur-engine.entitlements" \
             --sign "$identity" "$engine_app" || return $?
         codesign --verify --strict --verbose=2 "$engine_app" || return $?
+    fi
+    if [[ -n "$tun_helper" ]]; then
+        cp "$tun_helper" "$app/Contents/MacOS/ur-tun-helper"
+        chmod 0755 "$app/Contents/MacOS/ur-tun-helper"
+        codesign --force --options runtime --timestamp --identifier network.ur.tun-helper \
+            --sign "$identity" "$app/Contents/MacOS/ur-tun-helper" || return $?
+        codesign --verify --strict --verbose=2 "$app/Contents/MacOS/ur-tun-helper" || return $?
     fi
     codesign --force --options runtime --timestamp --entitlements "$here/ur/macos/ur.entitlements" \
         --sign "$identity" "$app" || return $?

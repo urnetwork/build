@@ -64,6 +64,9 @@ case "$*" in
             record sign-bare-engine
         fi
         ;;
+    "--force --options runtime --timestamp --identifier network.ur.tun-helper --sign ` + urMacosApplicationIdentity + ` "*/Contents/MacOS/ur-tun-helper)
+        if [ -x "$app" ]; then record sign-tun-helper; else record sign-no-tun-helper; fi
+        ;;
     "--force --options runtime --timestamp --entitlements "*" --sign ` + urMacosApplicationIdentity + ` "*)
         if [ "$entitlements" = ur.entitlements ] && [ -f "$app/Contents/embedded.provisionprofile" ] && [ -f "$app/Contents/MacOS/ur" ] && [ -f "$app/Contents/Info.plist" ]; then
             record sign-app
@@ -72,6 +75,7 @@ case "$*" in
         fi
         ;;
     "--verify --strict --verbose=2 "*ur-engine.app) record verify-engine ;;
+    "--verify --strict --verbose=2 "*ur-tun-helper) record verify-tun-helper ;;
     "--verify --strict --verbose=2 "*) record verify-app ;;
     *) record unexpected-codesign; exit 41 ;;
 esac
@@ -121,9 +125,9 @@ printf 'signed product\n' > "$(last "$@")"
 // The healthy chain: the identities and the ur profile once, then per architecture the bundle signed with
 // its profile, verified, notarized, stapled and assessed, packed, and the .pkg built, signed with the
 // Installer identity, notarized, stapled and assessed; the local engine's helper first, signed with its own
-// entitlements and verified before the bundle around it is signed (INFER-M11-05).
+// entitlements and verified before the bundle around it is signed (INFER-M11-05), and so is ur tun's root helper.
 var urMacosArchSteps = []string{
-	"sign-engine", "verify-engine", "sign-app", "verify-app", "notarize-app", "staple-app", "assess-app",
+	"sign-engine", "verify-engine", "sign-tun-helper", "verify-tun-helper", "sign-app", "verify-app", "notarize-app", "staple-app", "assess-app",
 	"pkgbuild", "productbuild", "productsign", "notarize-pkg", "staple-pkg", "assess-pkg",
 }
 
@@ -153,6 +157,7 @@ func newUrMacosHarness(t *testing.T) *urMacosHarness {
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur"), "#!/bin/sh\necho ur darwin/"+arch+"\n")
 		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur-engine"), "#!/bin/sh\necho ur-engine darwin/"+arch+"\n")
+		writeTestScript(t, filepath.Join(directory, "bin", "darwin", arch, "ur-tun-helper"), "#!/bin/sh\necho ur-tun-helper darwin/"+arch+"\n")
 	}
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "LICENSE"), "license\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
@@ -347,6 +352,28 @@ func TestUrMacosShipsTheEngineOnBothArchitectures(t *testing.T) {
 		result := missing.run()
 		if result.exitCode == 0 || strings.Count(result.events, "sign-engine") != writtenCount/2 || len(missing.written()) != writtenCount {
 			t.Errorf("the %s bundle went on with no helper: %+v %v", arch, result, missing.written())
+		}
+	}
+}
+
+// ur tun's root helper lies beside ur, where ur looks for it, each its own architecture's, and nothing is signed without it.
+func TestUrMacosShipsTheTunHelperOnBothArchitectures(t *testing.T) {
+	harness := newUrMacosHarness(t)
+	if result := harness.run(); result.exitCode != 0 {
+		t.Fatalf("build-ur-macos.sh failed: %+v", result)
+	}
+	for arch, writtenCount := range map[string]int{"amd64": 0, "arm64": 2} {
+		names := urMacosArchiveNames(t, filepath.Join(harness.out, "ur-"+urTestVersion+"-darwin-"+arch+".tar.gz"))
+		if !slices.Contains(names, "ur.app/Contents/MacOS/ur-tun-helper") {
+			t.Errorf("the %s bundle holds no tunnel helper: %v", arch, names)
+		}
+		missing := newUrMacosHarness(t)
+		if err := os.Remove(filepath.Join(missing.directory, "bin", "darwin", arch, "ur-tun-helper")); err != nil {
+			t.Fatal(err)
+		}
+		result := missing.run()
+		if result.exitCode == 0 || !strings.Contains(result.output, "no darwin/"+arch+" ur-tun-helper") || len(missing.written()) != writtenCount {
+			t.Errorf("the %s bundle went on with no tunnel helper: %+v %v", arch, result, missing.written())
 		}
 	}
 }
