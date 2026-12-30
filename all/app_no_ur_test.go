@@ -125,7 +125,7 @@ func TestFlatpakRefusesWhatItMustNotHold(t *testing.T) {
 	if !found {
 		t.Fatal("build-flatpak-container.sh has no refuse")
 	}
-	whole := []string{"bin/urnetwork-gui", "share/locale/ur/LC_MESSAGES/urnetwork.mo", "lib/urnetwork/ur-engine", "lib/urnetwork/go-apps/go-tool.wasm", "lib/urnetwork/go-apps/lib/fmt.a"}
+	whole := []string{"bin/urnetwork-gui", "share/locale/ur/LC_MESSAGES/urnetwork.mo", "lib/urnetwork/ur-engine", "lib/urnetwork/liblitert-lm.so", "lib/urnetwork/go-apps/go-tool.wasm", "lib/urnetwork/go-apps/lib/fmt.a"}
 	for _, c := range []struct {
 		name  string
 		files []string
@@ -135,8 +135,9 @@ func TestFlatpakRefusesWhatItMustNotHold(t *testing.T) {
 		{"with ur", append([]string{"bin/ur"}, whole...), "holds what it must not"},
 		{"with the native compiler", append([]string{"lib/urnetwork/ur-go-tool"}, whole...), "holds what it must not"},
 		{"with a second ur-engine", append([]string{"bin/ur-engine"}, whole...), "holds what it must not"},
-		{"without ur-engine", append([]string{}, whole[0], whole[3], whole[4]), "has no ur-engine"},
-		{"without the library", whole[:4], "is not the one it was given"},
+		{"without ur-engine", slices.Concat(whole[:2], whole[3:]), "has no ur-engine"},
+		{"without the engine's library", slices.Concat(whole[:3], whole[4:]), "liblitert-lm.so is not the one it was given"},
+		{"without the library", whole[:5], "go-apps is not the one it was given"},
 	} {
 		directory := t.TempDir()
 		for _, name := range c.files {
