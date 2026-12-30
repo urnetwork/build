@@ -53,7 +53,8 @@ func runUrxyzRegion(t *testing.T, buildHome, script string, regions []string, va
 // calls for, and its check refuses a record that is not committed.
 func runUrxyzChecks(t *testing.T, buildHome, record string) (string, error) {
 	t.Helper()
-	region := componentRegion(t, "error_trap 'early read-only deployment preflight'", "# license list gate:")
+	// the step before it is the Go apps' toolchain (go_apps_release_test.go)
+	region := componentRegion(t, "error_trap 'ur.io: the toolchain of Go apps'", "# license list gate:")
 	script := `
 builder_message() { print -r -- "$1"; }
 python3() { return 0; }
