@@ -4,9 +4,9 @@
 
 // §22.4's release fixture: the release's real code, over copies of the repositories, with each tag
 // served from a file proxy, then §4.9's consumers at those tags. run.sh's regions and functions run
-// as they stand, with four stand-ins that keep it local: commits and tags stay in the copies, a tag
-// also writes its module into the proxy, gVisor keeps its local path, and npm has nothing to do.
-// Nothing is pushed, and no value comes from vault.
+// as they stand, with five stand-ins that keep it local: commits and tags stay in the copies, a tag
+// also writes its module into the proxy, gVisor keeps its local path, npm has nothing to do, and no
+// Go version is settled. Nothing is pushed, and no value comes from vault.
 //
 // The real run goes on through run.sh's make check in the moved module, as the release does once
 // both tags exist, so a rule or test that only the release layout breaks stops a release here, while
@@ -141,6 +141,9 @@ error_trap () {
 }
 go_mod_edit_gvisor () { return 0 }
 npm_fork_update () { return 0 }
+# go_mod_settle asks origin for the release before this one and builds a project outside with each version. Here the
+# scratch module is that project. go_module_check_test.go tests the real function and where run.sh calls it.
+go_mod_settle () { return 0 }
 # connect's region checks that its provider scripts moved with the module, which is another test's matter
 provider_release_scripts=()
 require_build_artifacts () { return 0 }
