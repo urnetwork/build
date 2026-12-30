@@ -109,10 +109,11 @@ for binary in "${binaries[@]}"; do
     END { exit !found }' || ur_die "$binary does not link connect's sctp fork (go version -m shows no => to connect/sctp)"
 done
 
-echo ">>> TestHygieneReleaseBinary over the ten"
+echo ">>> TestHygieneReleaseBinary over the twelve"
 if ! (cd "$sidecar_module/check" &&
+  # it builds one more ur, as this host's go does by itself, which takes a busy host longer than go test's own ten minutes
   RELEASE_BINARIES="${binaries[*]}" GOFLAGS= GOWORK=off GOTOOLCHAIN=local \
-    "$GO" test -count=1 -v -tags sidecar_check -run '^TestHygieneReleaseBinary$' .) > "$work/hygiene.log" 2>&1; then
+    "$GO" test -count=1 -timeout 60m -v -tags sidecar_check -run '^TestHygieneReleaseBinary$' .) > "$work/hygiene.log" 2>&1; then
   cat "$work/hygiene.log" >&2
   ur_die "TestHygieneReleaseBinary refused a release binary"
 fi
