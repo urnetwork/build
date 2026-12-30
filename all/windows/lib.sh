@@ -35,10 +35,9 @@ win_init() {
   SSH_PORT="${SSH_PORT:-2222}"
   UEFI_CODE="${UEFI_CODE:-/opt/homebrew/share/qemu/edk2-aarch64-code.fd}"
   UEFI_VARS_TEMPLATE="${UEFI_VARS_TEMPLATE:-/opt/homebrew/share/qemu/edk2-arm-vars.fd}"
-  # 12 GiB: at 8 GiB the ARM64 pass right after the x64 pass ran out of
-  # compiler heap (C1060 in the App, C1090 PDB error 24 in the Service;
-  # 2026-12-17). The build host has 64 GiB.
-  MEM="${MEM:-12288}"
+  # The x64 release ran out of memory in both the WinUI and C++ compilers
+  # with 16 GiB on 2026-12-29. The same release passed with 24 GiB.
+  MEM="${MEM:-24576}"
   DISK_SIZE="${DISK_SIZE:-90G}"
   # The Windows ISO this VM stack REQUIRES: 11 24H2 == build 26100, Pro edition.
   # 25H2 (26200) installs fine and then hangs forever at the first boot of the

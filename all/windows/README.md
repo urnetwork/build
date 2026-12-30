@@ -132,6 +132,8 @@ value is rejected before QEMU starts. It is deliberately independent of
 inherited `GOMAXPROCS`, which budgets host-side Go work. Coupling the two can
 silently produce a one-vCPU guest and make the ARM64 link exceed its watchdog.
 
+The Windows guest defaults to 24 GiB of RAM. Set `MEM` in MiB to override it.
+
 ### Per release (automatic)
 
 `build/all/build-windows.sh` (run.sh's windows build part, which also runs
