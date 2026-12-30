@@ -81,6 +81,9 @@ git_tag_fdroid_ready
 // this form, and its users get it.
 var fdroidBuildsTag = regexp.MustCompile(`^.+-fdroid$`)
 
+// The tags of the modules in subfolders (smtpproof/v<version>) stand at the call
+// itself, the others in a variable before it.
+//
 // A build is not a release, so none of the tags that run.sh sets for a version
 // starts F-Droid's build.
 func TestRunSetsNoTagThatFdroidBuilds(t *testing.T) {
@@ -93,7 +96,7 @@ func TestRunSetsNoTagThatFdroidBuilds(t *testing.T) {
 	for _, way := range []struct {
 		uses, name *regexp.Regexp
 	}{
-		{regexp.MustCompile(`\brelease_git_tag "`), regexp.MustCompile(`local tag="(v\$\{EXTERNAL_WARP_VERSION\}[^"]*)"`)},
+		{regexp.MustCompile(`\brelease_git_tag "`), regexp.MustCompile(`(?:\blocal tag=|\brelease_git_tag )"((?:\w+/)*v\$\{EXTERNAL_WARP_VERSION\}[^"]*)"`)},
 		{regexp.MustCompile(`\bgit tag\b`), regexp.MustCompile(`\bgit tag -a (v\$\{EXTERNAL_WARP_VERSION\}\S*)`)},
 		{regexp.MustCompile(`tag_name\\":`), regexp.MustCompile(`tag_name\\":\\"(v\$\{EXTERNAL_WARP_VERSION\}[^"\\]*)`)},
 	} {
