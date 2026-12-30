@@ -8,6 +8,9 @@ package allbuild
 
 import (
 	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -37,7 +40,7 @@ win_ssh() {
         *sign-ur.ps1*)
             printf 'sign\n' >> "$UR_STUB_EVENTS"
             [ "${UR_STUB_SIGN:-}" = fail ] && return 1
-            for exe in amd64/ur.exe amd64/ur-engine.exe arm64/ur.exe arm64/ur-engine.exe; do
+            for exe in amd64/ur.exe amd64/ur-engine.exe amd64/ur-tun-helper.exe arm64/ur.exe arm64/ur-engine.exe arm64/ur-tun-helper.exe; do
                 [ -f "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe" ] || return 1
                 [ "${UR_STUB_SIGN:-}" = none ] || printf 'SIGNATURE' >> "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe"
             done
@@ -62,7 +65,16 @@ func newUrWindowsHarness(t *testing.T) *urWindowsHarness {
 	root := rolloutRoot(t)
 	all := filepath.Join(directory, "home", "all")
 	copyTestFile(t, filepath.Join(root, "build-ur-windows.sh"), filepath.Join(all, "build-ur-windows.sh"), 0o700)
-	copyTestFile(t, filepath.Join(root, "ur", "lib.sh"), filepath.Join(all, "ur", "lib.sh"), 0o600)
+	// the makers' zip is the test's own, and so is its pin; curl is a copy of it
+	wintun := self.writeWintun()
+	library, err := os.ReadFile(filepath.Join(root, "ur", "lib.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(library), urTestWintunPin) {
+		t.Fatal("ur/lib.sh doesn't hold Wintun to fetch-deps.ps1's pin")
+	}
+	copyTestContent(t, filepath.Join(all, "ur", "lib.sh"), strings.ReplaceAll(string(library), urTestWintunPin, fmt.Sprintf("%x", sha256.Sum256(wintun))))
 	copyTestFile(t, filepath.Join(root, "ur", "windows", "sign-ur.ps1"), filepath.Join(all, "ur", "windows", "sign-ur.ps1"), 0o600)
 	copyTestFile(t, filepath.Join(root, "ur", "windows", "README.txt"), filepath.Join(all, "ur", "windows", "README.txt"), 0o600)
 	copyTestContent(t, filepath.Join(all, "windows", "lib.sh"), urStubWindowsLib)
@@ -71,6 +83,7 @@ func newUrWindowsHarness(t *testing.T) *urWindowsHarness {
 	for _, arch := range []string{"amd64", "arm64"} {
 		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur.exe"), "MZ ur "+arch+"\n")
 		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur-engine.exe"), "MZ ur-engine "+arch+"\n")
+		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur-tun-helper.exe"), "MZ ur-tun-helper "+arch+"\n")
 	}
 	if err := os.MkdirAll(self.out, 0o700); err != nil {
 		t.Fatal(err)
@@ -78,10 +91,41 @@ func newUrWindowsHarness(t *testing.T) *urWindowsHarness {
 	return self
 }
 
+// windows/app/tools/fetch-deps.ps1's $WintunSha256.
+const urTestWintunPin = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+
+// Writes a zip laid out as Wintun's, and a curl that fetches it.
+func (self *urWindowsHarness) writeWintun() []byte {
+	self.t.Helper()
+	content := &bytes.Buffer{}
+	writer := zip.NewWriter(content)
+	for name, text := range map[string]string{"wintun/bin/amd64/wintun.dll": "MZ wintun amd64", "wintun/bin/arm64/wintun.dll": "MZ wintun arm64",
+		"wintun/LICENSE.txt": "Prebuilt Binaries License\n"} {
+		file, err := writer.Create(name)
+		if err == nil {
+			_, err = io.WriteString(file, text)
+		}
+		if err != nil {
+			self.t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		self.t.Fatal(err)
+	}
+	copyTestContent(self.t, filepath.Join(self.directory, "wintun.zip"), content.String())
+	path := filepath.Join(self.directory, "path", "curl")
+	copyTestContent(self.t, path, "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\nprintf 'curl\\n' >> \"$UR_STUB_EVENTS\"\ncp \""+filepath.Join(self.directory, "wintun.zip")+"\" \"$2\"\n")
+	if err := os.Chmod(path, 0o700); err != nil {
+		self.t.Fatal(err)
+	}
+	return content.Bytes()
+}
+
 func (self *urWindowsHarness) run(overrides ...string) componentResult {
 	self.t.Helper()
 	command := exec.Command("bash", filepath.Join(self.directory, "home", "all", "build-ur-windows.sh"))
 	command.Env = environmentWith(append([]string{
+		"PATH=" + filepath.Join(self.directory, "path") + ":" + os.Getenv("PATH"),
 		"UR_STUB_EVENTS=" + self.events,
 		"UR_STUB_GUEST=" + filepath.Join(self.directory, "guest"),
 		"UR_STUB_THUMBPRINT=0123456789ABCDEF0123456789ABCDEF01234567",
@@ -173,16 +217,18 @@ func TestZipHoldsTheHelpersByteEqual(t *testing.T) {
 			}
 		}
 	}
-	// the helper is the signed one, each zip's its own architecture's
+	// the helpers are the signed ones, each zip's its own architecture's
 	for _, arch := range []string{"amd64", "arm64"} {
-		if engine := harness.zipContents(arch)["ur-engine.exe"]; engine != "MZ ur-engine "+arch+"\nSIGNATURE" {
-			t.Errorf("%s's ur-engine.exe is %q, not the signed one", arch, engine)
+		for _, name := range []string{"ur-engine", "ur-tun-helper"} {
+			if content := harness.zipContents(arch)[name+".exe"]; content != "MZ "+name+" "+arch+"\nSIGNATURE" {
+				t.Errorf("%s's %s.exe is %q, not the signed one", arch, name, content)
+			}
 		}
 	}
 }
 
-// No wintun.dll until plan-BRIDGE-windows-tun-driver's checked loader takes one (reading 12).
-func TestZipHoldsNoWintun(t *testing.T) {
+// The zip has Wintun as its makers signed it, each architecture's own, with its license text (sidecar's owner decision 1704).
+func TestZipHoldsWintunUnchanged(t *testing.T) {
 	harness := newUrWindowsHarness(t)
 	if result := harness.run(); result.exitCode != 0 {
 		t.Fatalf("build-ur-windows.sh failed: %+v", result)
@@ -195,14 +241,12 @@ func TestZipHoldsNoWintun(t *testing.T) {
 				}
 			}
 		})
-		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur.exe"}
+		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur-tun-helper.exe", "ur.exe", "wintun-license.txt", "wintun.dll"}
 		if !slices.Equal(names, want) {
 			t.Errorf("%s's zip holds %v, want %v", arch, names, want)
 		}
-		for _, name := range names {
-			if strings.HasSuffix(strings.ToLower(name), ".dll") {
-				t.Errorf("%s's zip holds %s", arch, name)
-			}
+		if contents := harness.zipContents(arch); contents["wintun.dll"] != "MZ wintun "+arch || contents["wintun-license.txt"] != "Prebuilt Binaries License\n" {
+			t.Errorf("%s's zip has %q and %q", arch, contents["wintun.dll"], contents["wintun-license.txt"])
 		}
 	}
 	readme, err := os.ReadFile(filepath.Join(rolloutRoot(t), "ur", "windows", "README.txt"))
@@ -212,10 +256,21 @@ func TestZipHoldsNoWintun(t *testing.T) {
 	if !strings.Contains(string(readme), `%LOCALAPPDATA%\Programs\URnetwork\`) || !strings.Contains(string(readme), "PATH") {
 		t.Errorf("README.txt does not name the folder and the PATH step")
 	}
-	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "Go compiler", "https://github.com/urnetwork/sidecar/releases"} {
+	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "ur-tun-helper.exe", "wintun.dll", "wintun-license.txt", "Go compiler", "https://github.com/urnetwork/sidecar/releases"} {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("README.txt does not name %s", want)
 		}
+	}
+}
+
+// Another zip than the pinned one stops the step before the VM boots.
+func TestWindowsStepRefusesAnotherWintun(t *testing.T) {
+	harness := newUrWindowsHarness(t)
+	if err := os.WriteFile(filepath.Join(harness.directory, "wintun.zip"), []byte("another"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result := harness.run(); result.exitCode == 0 || strings.Contains(result.events, "boot") || !strings.Contains(result.output, "not the pinned Wintun") {
+		t.Fatalf("the step went on with another Wintun: %+v", result)
 	}
 }
 
@@ -235,7 +290,7 @@ func TestWindowsStepRefusesAnUnsignedExe(t *testing.T) {
 // Both zips hold the local engine's helper (DESIGN-COMPUTE §6.5): one missing binary stops the step before the VM boots,
 // and the README names the helper.
 func TestWindowsStepShipsTheEngineOnBothArchitectures(t *testing.T) {
-	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur-engine.exe", "windows/arm64/ur.exe"} {
+	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur-engine.exe", "windows/arm64/ur.exe", "windows/arm64/ur-tun-helper.exe"} {
 		missing := newUrWindowsHarness(t)
 		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {
 			t.Fatal(err)
@@ -255,7 +310,7 @@ func TestWindowsStepShipsTheEngineOnBothArchitectures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, exe := range []string{`"amd64\ur.exe"`, `"amd64\ur-engine.exe"`, `"arm64\ur.exe"`, `"arm64\ur-engine.exe"`} {
+	for _, exe := range []string{`"amd64\ur.exe"`, `"amd64\ur-engine.exe"`, `"amd64\ur-tun-helper.exe"`, `"arm64\ur.exe"`, `"arm64\ur-engine.exe"`, `"arm64\ur-tun-helper.exe"`} {
 		if !strings.Contains(string(script), exe) {
 			t.Errorf("sign-ur.ps1 does not sign %s", exe)
 		}
