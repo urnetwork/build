@@ -1,0 +1,3 @@
+# Skills that must go from the skill pack: a skill's name or its digest, one a
+# line, with why after a #. The next pack leaves them out (README.md, "Skill
+# pack").

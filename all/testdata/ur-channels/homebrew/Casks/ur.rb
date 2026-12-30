@@ -20,4 +20,13 @@ cask "ur" do
   binary "ur.app/Contents/MacOS/ur", target: "ur"
   binary "ur.app/Contents/MacOS/ur", target: "git-remote-ur"
   binary "ur.app/Contents/MacOS/ur", target: "git-credential-ur"
+
+  # ur tun's root helper, where a person had ur install it. Not in uninstall, which also runs before each upgrade:
+  # ur tun helper remove takes it away, or brew uninstall --zap.
+  zap launchctl: "network.ur.tun-helper.*",
+      delete:    [
+        "/Library/LaunchDaemons/network.ur.tun-helper.*.plist",
+        "/Library/PrivilegedHelperTools/network.ur.tun-helper",
+        "/var/log/network.ur.tun-helper.*.log",
+      ]
 end

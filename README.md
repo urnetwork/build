@@ -98,6 +98,39 @@ build host:
 If you want to join the test tracks to get regular test builds via TestFlight and Google Play, please send a request to <support@ur.io>.
 
 
+## Skill pack
+
+The skill pack is the library of public skills that agents search on the device
+(sidecar DESIGN-COMPUTE §60.4). Every release makes the next one in its
+`skill-pack` stage (`all/skill-pack.zsh`), from NVIDIA's public SkillHub, with
+sidecar's `cmd/skillpack`. It publishes nothing: where something changed, the
+release carries `urnetwork-skill-pack-<version>.zip`, which is signed and
+published on the release Mac. Until then the pack in force stays.
+
+The stage never stops a release. Its message in Slack says what it did:
+
+- **a pack to sign**, with what changed;
+- **nothing changed**;
+- **held**, when over 5% of the skills change, over 10% of the new ones are
+  flagged by the scan, or it is the first pack. After reading what changed, run
+  once with the id that the message gives: `SKILL_PACK_ACCEPT=<id>`. It accepts
+  that change and no other;
+- **not made**, with what failed.
+
+`skill-pack/` is what the tool keeps between builds. The stage commits
+`standing.json`, the pack in force, and `verdicts.json`, what the scan said of
+each skill. It finds out by itself that a pack was published. Two files are for
+a person to edit, on `main`:
+
+- `withdrawn.txt`: the skills that must go, one name or digest a line;
+- `verdicts.json`: a flagged skill that somebody has read is let in with
+  `"cleared": "<date>"` beside its `"flag"`.
+
+`BUILD_SKILL_PACK_ONLY=1` makes a pack and nothing else, to withdraw a skill or
+accept a change without waiting for a release. No release carries that pack: the
+message says where on the build host it is.
+
+
 ## The sidecar repository's release
 
 `all/run.sh` releases the sidecar repository after connect's and glog's tags and

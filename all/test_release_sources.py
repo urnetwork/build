@@ -361,6 +361,32 @@ class RealSourceProvenance(unittest.TestCase):
                     state.allowed_transition(self.root,before,self.snapshot(),"crypto-sanctions",VERSION,before)
                 self.git(self.root/"config","reset","-q","--hard",before["config"]["head"])
 
+    def test_skill_pack_transition_commits_the_tools_state_alone(self):
+        self.write(self.root/"build/skill-pack/withdrawn.txt","# none\n")
+        self.commit(self.root/"build")
+        before=self.snapshot()
+        def note():
+            for name in ("standing.json","verdicts.json"):
+                self.write(self.root/"build/skill-pack"/name,"{}\n")
+        note()
+        self.commit(self.root/"build")
+        state.allowed_transition(self.root,before,self.snapshot(),"skill-pack",VERSION,before)
+        # nothing new to keep is allowed too
+        same=self.snapshot()
+        state.allowed_transition(self.root,same,same,"skill-pack",VERSION,before)
+        cases={
+            "a person's file": lambda:self.write(self.root/"build/skill-pack/withdrawn.txt","one\n"),
+            "another folder": lambda:self.write(self.root/"build/all/other.sh","echo\n"),
+        }
+        for name,change in cases.items():
+            with self.subTest(name=name):
+                self.git(self.root/"build","reset","-q","--hard",before["build"]["head"])
+                note()
+                change()
+                self.commit(self.root/"build")
+                with self.assertRaisesRegex(state.Refusal,"unrelated path"):
+                    state.allowed_transition(self.root,before,self.snapshot(),"skill-pack",VERSION,before)
+
     def test_exact_remote_ref_is_revalidated_and_main_may_advance(self):
         repo=self.root/"config"
         remote=self.root/"remote.git"
