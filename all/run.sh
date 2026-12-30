@@ -722,6 +722,34 @@ ur_release_preflight () {
     fi
 }
 
+# Every app, ur and the site's programs carry the newest signed list of providers (sidecar DESIGN-COMPUTE §5.4), and a
+# device never takes an older one. Without it they build and start as well, but with no list of their own, so a release
+# without one stops here: before anything is built, and before a version is allocated.
+compute_policy_step="sign the list in factury/release (go run . compute-policy run --apply) and run the command it prints, which commits the list to sidecar's main; then start the release again"
+compute_policy_preflight () {
+    local name file
+    for name in compute-policy.json compute-policy.json.sig; do
+        file="$BUILD_HOME/sidecar/attest_policy_release/$name"
+        if [[ ! -f "$file" || -L "$file" || ! -s "$file" ]]; then
+            builder_message "error: sidecar/attest_policy_release/$name, the signed list of providers that the apps carry, is missing or empty: $compute_policy_step"
+            return 1
+        fi
+        if ! git -C "$BUILD_HOME/sidecar" cat-file -e "HEAD:attest_policy_release/$name" 2>/dev/null ||
+            ! git -C "$BUILD_HOME/sidecar" diff --quiet HEAD -- "attest_policy_release/$name"; then
+            builder_message "error: sidecar/attest_policy_release/$name, the signed list of providers that the apps carry, is not the one on sidecar's main: $compute_policy_step"
+            return 1
+        fi
+    done
+}
+# Whether a device would take that list today: signed by the release's keys or the build machine's, and not ended.
+compute_policy_check () {
+    if ! (cd "$BUILD_HOME/server/sidecarctl" && GOWORK=off GOFLAGS= CGO_ENABLED=0 go run -trimpath . compute policy verify \
+        "$BUILD_HOME/sidecar/attest_policy_release/compute-policy.json"); then
+        builder_message "error: no device would take sidecar/attest_policy_release/compute-policy.json, the list of providers that the apps carry: $compute_policy_step"
+        return 1
+    fi
+}
+
 export BUILD_HOME=`realpath ..`
 # shellcheck source=all/go-mips-env.sh
 source "$BUILD_HOME/all/go-mips-env.sh"
@@ -1206,6 +1234,8 @@ error_trap 'pull operator-core'
 error_trap 'pull sidecar'
 ur_release_preflight
 error_trap 'ur: release preflight'
+compute_policy_preflight
+error_trap 'the signed list of providers: preflight'
 # gVisor's Go-consumable source lives on the fork's go branch. Keep its
 # module/import path gvisor.dev/gvisor; release consumers use an immutable
 # fork revision, while local checkouts replace it with this sibling source.
@@ -1532,6 +1562,9 @@ release_disclosure_scan () {
     rm -rf -- "$matcher_dir"
     return $scan_result
 }
+compute_policy_check
+error_trap 'the signed list of providers: check'
+
 builder_message "scanning app localizations and ur's strings for staging-only identifiers"
 release_disclosure_scan
 error_trap 'release disclosure scan of app localizations and ur'
