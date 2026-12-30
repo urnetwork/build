@@ -183,19 +183,24 @@ func buildHostUr(t *testing.T) string {
 	return filepath.Join(out, runtime.GOOS, runtime.GOARCH, "ur")
 }
 
-// Run as git-remote-ur through a link, ur goes to its remote-helper dispatch on argv[0], never to its own
-// commands: until EVS1-M2-38 registers the helper, the dispatch says it is not built yet.
+// Run as git-remote-ur through a link, ur goes to its remote helper on argv[0], never to its own commands: it answers
+// git's capabilities with connect alone. It asks no daemon for that, and reads and writes only folders of the test.
 func TestGitRemoteUrOnThisHostReachesTheDispatchThroughALink(t *testing.T) {
 	binary := buildHostUr(t)
 	link := filepath.Join(t.TempDir(), "git-remote-ur")
 	if err := os.Symlink(binary, link); err != nil {
 		t.Fatal(err)
 	}
-	output, _ := exec.Command(link, "origin", "ur://example.invalid/repo").CombinedOutput()
-	if strings.Contains(string(output), "Usage: ur") || !strings.Contains(string(output), "git-remote-ur") {
-		t.Errorf("git-remote-ur through a link did not reach the dispatch:\n%s", output)
+	command := exec.CommandContext(t.Context(), link, "origin", "ur://link/id:00000000000000000000000000000001")
+	command.Env = environmentWith("HOME="+t.TempDir(), "GIT_DIR="+t.TempDir(), "XDG_STATE_HOME="+t.TempDir(),
+		"XDG_RUNTIME_DIR="+t.TempDir(), "UR_INSTANCE=link-test")
+	command.Stdin = strings.NewReader("capabilities\n\n")
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil || string(output) != "connect\n\n" {
+		t.Errorf("git-remote-ur through a link answered capabilities with %q: %v\n%s", output, err, stderr.String())
 	}
-	t.Logf("git-remote-ur through a link: %s", strings.TrimSpace(string(output)))
 }
 
 // REPO-M1-02: a local ur.app, ad hoc signed without the restricted entitlements, which need the
