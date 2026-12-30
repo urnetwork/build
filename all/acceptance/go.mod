@@ -124,12 +124,14 @@ require (
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
 	github.com/streamingfast/logging v1.2.2 // indirect
 	github.com/teambition/rrule-go v1.8.2 // indirect
+	github.com/tetratelabs/wazero v1.12.0 // indirect
 	github.com/theodorsm/covert-dtls v1.5.1 // indirect
 	github.com/urnetwork/glog v0.0.0 // indirect
 	github.com/urnetwork/goidenticons v0.0.0 // indirect
 	github.com/urnetwork/operator-core v0.0.0 // indirect
 	github.com/urnetwork/quic-go v0.0.0 // indirect
 	github.com/urnetwork/sidecar v0.0.0 // indirect
+	github.com/urnetwork/sidecar/smtpproof v0.0.0 // indirect
 	github.com/veraison/go-cose v1.3.0 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
@@ -140,6 +142,7 @@ require (
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
 	golang.org/x/image v0.48.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
@@ -167,6 +170,8 @@ replace github.com/urnetwork/quic-go => ../../../quic-go
 replace github.com/urnetwork/goidenticons => ../../../goidenticons
 
 replace github.com/urnetwork/sidecar => ../../../sidecar
+
+replace github.com/urnetwork/sidecar/smtpproof => ../../../sidecar/smtpproof
 
 replace gvisor.dev/gvisor => ../../../gvisor
 
