@@ -179,6 +179,17 @@ go_apps_whole() {
   diff -r "${UR_HELPER_DIR}/go-apps" "$1" && [ -z "$(find "$1" -type f -perm /111)" ]
 }
 
+# engine_files_whole <folder> — the engine's library lies beside ur-engine, byte
+# for byte as app-helpers.sh hands it over: ur-engine loads no other
+engine_files_whole() {
+  local file count=0
+  for file in "${UR_HELPER_DIR}"/*.so; do
+    cmp "${file}" "$1/${file##*/}" || return 1
+    count=$((count + 1))
+  done
+  [ "${count}" -gt 0 ]
+}
+
 # exclude_launcher_runs — the installed launcher executes and prints its usage.
 # --help returns before it looks at cgroups or systemd, so this runs anywhere.
 exclude_launcher_runs() {
@@ -260,6 +271,7 @@ else
     check "AppDir: usr/bin/urnetwork-gui"     test -x "${APPDIR}/usr/bin/urnetwork-gui"
     check "AppDir: holds no ur"               appdir_holds_no_ur
     helper_check "AppDir: ur-engine, beside the sdk" test -x "${APPDIR}/usr/lib/urnetwork/ur-engine"
+    helper_check "AppDir: the engine's library, unchanged" engine_files_whole "${APPDIR}/usr/lib/urnetwork"
     helper_check "AppDir: go-apps, whole and nothing to start" go_apps_whole "${APPDIR}/usr/lib/urnetwork/go-apps"
     check "AppDir: libURnetworkSdk.so"        test -f "${APPDIR}/usr/lib/urnetwork/libURnetworkSdk.so"
     check "AppDir: desktop entry"             test -f "${APPDIR}/${APP_ID}.desktop"

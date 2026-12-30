@@ -6,14 +6,15 @@
 #      sidecar/cli's `make build` (DESIGN-COMPUTE §58.3): CGO_ENABLED=0 -trimpath,
 #      GOEXPERIMENT=greenteagc, -ldflags "-w -s" (plan-REPO-small-readings #13); and ur-engine, the local
 #      engine's helper, by `make engine` with the same flags and the ur_engine tag, for the same six
-#      targets (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row; INFER-M11-05).
+#      targets (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row; INFER-M11-05). It puts the engine's library beside each
+#      ur-engine, from UR_ENGINE_FILES_DIR and only on the pins of infer_manifest.json (CO-274).
 #   2. Each binary must keep cli's gVisor fork and connect's sctp fork, read by go version -m: the
 #      release fixture strips every replace and cannot see this (reading 3).
 #   3. sidecar's TestHygieneReleaseBinary over all twelve, the row that refuses a release leg built with
 #      sidecar_testhooks.
 #   4. This host's ur runs --version, and on a release tree prints the release's version, and it has the compiler.
-#   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine,
-#      LICENSE and NOTICE.
+#   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine and its
+#      library, LICENSE and NOTICE.
 #   6. build-ur-macos.sh: the notarized ur.app's .tar.gz and .pkg (REPO-M1-02).
 #   7. build-ur-linux.sh: the .deb, .rpm and .pkg.tar.zst (REPO-M1-03).
 #   8. build-ur-windows.sh: the signed .zip (REPO-M1-03).
@@ -35,6 +36,8 @@
 #   OUT_DIR                where the artifacts land; this script's earlier ones in it are removed
 #                          first, so a caller never picks up a stale one
 #                          (default: ${BUILD_OUT:-$BUILD_HOME/out}/ur)
+#   UR_ENGINE_FILES_DIR    the local engine's libraries, <os>/<arch>/<file>, each signed for its platform before
+#                          infer_manifest.json pinned it, since a signature changes the file; nothing here signs one
 #   GO, MAKE               the go and make to run (default: go, make)
 #   UR_GO_APPS_DIR         what `make go-apps` wrote, for a release that has it already (default: made here)
 #   URARCHIVE              a built all/urarchive (default: built here)
@@ -52,6 +55,7 @@ OUT_DIR="${OUT_DIR:-${BUILD_OUT:-$BUILD_HOME/out}/ur}"
 export OUT_DIR
 GO="${GO:-go}"
 MAKE="${MAKE:-make}"
+[ -n "${UR_ENGINE_FILES_DIR:-}" ] || ur_die "set UR_ENGINE_FILES_DIR: ur ships with its local engine (sidecar's DESIGN-COMPUTE §6.5)"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -80,7 +84,7 @@ if [ -z "${UR_GO_APPS_DIR:-}" ]; then
 fi
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO" GO_APPS="$go_apps"
 echo ">>> ur-engine for the six targets"
-"$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO"
+"$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO" ENGINE_FILES="$UR_ENGINE_FILES_DIR"
 
 binaries=()
 for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
@@ -89,6 +93,7 @@ for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 wi
   case "$target" in windows/*) binary="$binary.exe" engine="$engine.exe" ;; esac
   [ -s "$binary" ] || ur_die "make build wrote no ur for $target at $binary"
   [ -s "$engine" ] || ur_die "make engine wrote no ur-engine for $target at $engine"
+  ur_engine_files "$work/bin/$target" > /dev/null || exit 1
   binaries+=("$binary" "$engine")
 done
 
@@ -142,8 +147,13 @@ esac
 echo ">>> $host_target: $version_line"
 
 for arch in amd64 arm64; do
+  library_entries=()
+  for name in $(ur_engine_files "$work/bin/linux/$arch"); do
+    library_entries+=("$name=$work/bin/linux/$arch/$name")
+  done
   "$URARCHIVE" tar -o "$OUT_DIR/ur-$EXTERNAL_WARP_VERSION-linux-$arch.tar.gz" -mtime "$SOURCE_DATE_EPOCH" \
     "ur=$work/bin/linux/$arch/ur" "git-remote-ur@ur" "git-credential-ur@ur" "ur-engine=$work/bin/linux/$arch/ur-engine" \
+    "${library_entries[@]}" \
     "LICENSE=$sidecar_module/LICENSE" "NOTICE=$sidecar_module/NOTICE"
 done
 

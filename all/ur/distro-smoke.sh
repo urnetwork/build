@@ -26,6 +26,12 @@ smoke() {
         test \"\$(readlink -f \"\$(command -v \$cmd)\")\" = /usr/lib/ur/$version/ur
       done
       test -x /usr/lib/ur/$version/ur-engine
+      # the engine's library lies beside it, and the distribution has everything that it links to
+      for library in /usr/lib/ur/$version/*.so; do
+        test -s \"\$library\"
+        ldd \"\$library\" > /tmp/links
+        if grep 'not found' /tmp/links; then exit 1; fi
+      done
       # a folder that isn't there: a ur with the compiler of Go apps inside answers about the folder
       if ur go build /no-such-folder 2>&1 | grep 'came without the Go compiler'; then exit 1; fi
       $remove

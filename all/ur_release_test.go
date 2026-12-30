@@ -105,15 +105,17 @@ func writeTestScript(t *testing.T, path string, content string) {
 
 // make: build writes the six targets' ur, engine their ur-engine (UR_STUB_ENGINE_TARGETS in place of
 // them where set), each a script printing its name and target; go-apps the toolchain, without which
-// build stops. ur go says $UR_STUB_GO_SAYS.
+// build stops. engine copies each target's library from ENGINE_FILES, as the real one does. ur go says $UR_STUB_GO_SAYS.
 const urStubMake = `#!/bin/sh
 printf 'make %s\n' "$*" >> "$UR_STUB_LOG"
 out=""
 goal=build
 go_apps=""
+engine_files=""
 for argument in "$@"; do
     case "$argument" in
         OUT=*) out="${argument#OUT=}" ;;
+        ENGINE_FILES=*) engine_files="${argument#ENGINE_FILES=}" ;;
         GO_APPS=*) go_apps="${argument#GO_APPS=}" ;;
         build | engine | go-apps) goal="$argument" ;;
     esac
@@ -139,8 +141,23 @@ for target in $targets; do
     mkdir -p "$out/$target"
     printf '#!/bin/sh\n[ "$1" != go ] || { echo "${UR_STUB_GO_SAYS:-no such folder}" >&2; exit 1; }\necho "%s %s"\n' "$base" "$target" > "$out/$target/$name"
     chmod 0755 "$out/$target/$name"
+    [ "$goal" != engine ] || [ ! -d "$engine_files/$target" ] || cp "$engine_files/$target"/* "$out/$target/"
 done
 `
+
+// The local engine's libraries as a release has them, <os>/<arch>/<file>, for every target but those of without, in directory.
+func writeTestEngineFiles(t *testing.T, directory string, without ...string) string {
+	t.Helper()
+	for target, name := range map[string]string{
+		"darwin/amd64": "liblitert-lm.dylib", "darwin/arm64": "liblitert-lm.dylib", "linux/amd64": "liblitert-lm.so",
+		"linux/arm64": "liblitert-lm.so", "windows/amd64": "litert-lm.dll", "windows/arm64": "litert-lm.dll",
+	} {
+		if !slices.Contains(without, target) {
+			copyTestContent(t, filepath.Join(directory, filepath.FromSlash(target), name), "library "+target+"\n")
+		}
+	}
+	return directory
+}
 
 // go: version -m with or without each fork's => line, and test, which passes.
 const urStubGo = `#!/bin/sh
@@ -241,6 +258,7 @@ func buildTestUrarchive(t *testing.T) string {
 
 func (self *urBuildHome) run(overrides ...string) (int, string) {
 	self.t.Helper()
+	engineFiles := writeTestEngineFiles(self.t, self.t.TempDir())
 	command := exec.Command("bash", filepath.Join(self.directory, "all", "build-ur.sh"))
 	command.Env = environmentWith(append([]string{
 		"BUILD_HOME=" + self.directory,
@@ -251,6 +269,7 @@ func (self *urBuildHome) run(overrides ...string) (int, string) {
 		"MAKE=" + filepath.Join(self.bin, "make"),
 		"URARCHIVE=" + buildTestUrarchive(self.t),
 		"UR_STUB_LOG=" + self.log,
+		"UR_ENGINE_FILES_DIR=" + engineFiles,
 		"SOURCE_DATE_EPOCH=1",
 	}, overrides...)...)
 	output, err := command.CombinedOutput()
@@ -320,6 +339,25 @@ func TestBuildUrShipsTheEngineForEachTarget(t *testing.T) {
 		code, output := home.run("UR_STUB_ENGINE_TARGETS=" + targets)
 		if code == 0 || !strings.Contains(output, "ur-engine for") {
 			t.Fatalf("make engine for %q went on: %d\n%s", targets, code, output)
+		}
+		if written := home.written(); len(written) != 0 {
+			t.Errorf("a refused build wrote %v", written)
+		}
+	}
+}
+
+// ur ships with the engine's library beside every ur-engine (DESIGN-COMPUTE §6.5, CO-274): a release without the folder, or
+// with one that lacks a target's, stops before any package is made.
+func TestBuildUrShipsTheEnginesLibraryForEachTarget(t *testing.T) {
+	for _, c := range []struct{ folder, says string }{
+		{"", "set UR_ENGINE_FILES_DIR"},
+		{writeTestEngineFiles(t, t.TempDir(), "windows/arm64"), "no library of the local engine beside ur-engine in "},
+		{writeTestEngineFiles(t, t.TempDir(), "darwin/amd64"), "no library of the local engine beside ur-engine in "},
+	} {
+		home := newUrBuildHome(t)
+		code, output := home.run("UR_ENGINE_FILES_DIR=" + c.folder)
+		if code == 0 || !strings.Contains(output, c.says) {
+			t.Errorf("with the engine's files %q the build went on: %d\n%s", c.folder, code, output)
 		}
 		if written := home.written(); len(written) != 0 {
 			t.Errorf("a refused build wrote %v", written)
@@ -401,17 +439,17 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine"}, header.Name) {
 			t.Errorf("%s has the mode %o", header.Name, header.Mode)
 		}
-		if header.Name == "ur" || header.Name == "ur-engine" {
+		if want := map[string]string{"ur": "ur linux/arm64", "ur-engine": "ur-engine linux/arm64", "liblitert-lm.so": "library linux/arm64"}[header.Name]; want != "" {
 			content, err := io.ReadAll(reader)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(content), header.Name+" linux/arm64") {
+			if !strings.Contains(string(content), want) {
 				t.Errorf("the arm64 archive holds another target's %s: %q", header.Name, content)
 			}
 		}
 	}
-	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
+	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "liblitert-lm.so", "ur", "ur-engine"}; !slices.Equal(names, want) {
 		t.Errorf("the archive holds %v, want %v", names, want)
 	}
 }
@@ -672,7 +710,7 @@ func TestRunRejectsStaleUrArtifacts(t *testing.T) {
 // The preflight fails on a missing script or a cli without its build, before any work.
 func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 	preflight := componentFunctions(t, "ur_artifact_names", "ur_release_preflight")
-	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile", "the cloud images' folder", "the cloud's values", ""} {
+	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile", "the cloud images' folder", "the cloud's values", "the engine's folder", "the engine's pinned files", ""} {
 		home := t.TempDir()
 		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh"} {
 			if script != missing {
@@ -683,18 +721,28 @@ func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 		if missing != "cli Makefile" {
 			copyTestContent(t, filepath.Join(home, "sidecar", "cli", "Makefile"), "build:\n\ttrue\n")
 		}
-		check, images := "[[ \"$1\" == source ]]\n", t.TempDir()
+		check, images, engineFiles := "[[ \"$1\" == source ]]\n", t.TempDir(), t.TempDir()
+		// in place of sidecar's cmd/enginefiles, which says whether the folder has what the manifest pins
+		writeTestScript(t, filepath.Join(home, "stub-bin", "go"), `#!/bin/sh
+[ -f "$PWD/cli/Makefile" ] && [ "$*" = "run ./cmd/enginefiles -manifest infer_manifest.json -dir $UR_ENGINE_FILES_DIR" ] && [ -z "$UR_STUB_OFF_PINS" ]
+`)
+		offPins := ""
 		switch missing {
 		case "the cloud's values":
 			check = "exit 1\n"
 		case "the cloud images' folder":
 			images = ""
+		case "the engine's folder":
+			engineFiles = ""
+		case "the engine's pinned files":
+			offPins = "1"
 		}
 		copyTestContent(t, filepath.Join(home, "cloud", "release-check.zsh"), check)
 		command := exec.Command("zsh", "-c", `builder_message() { print -r -- "$1" }
 eval "$1"
 ur_release_preflight`, "preflight", preflight)
-		command.Env = environmentWith("BUILD_HOME="+home, "UR_CLOUD_IMAGES="+images)
+		command.Env = environmentWith("BUILD_HOME="+home, "UR_CLOUD_IMAGES="+images, "UR_ENGINE_FILES_DIR="+engineFiles, "UR_STUB_OFF_PINS="+offPins,
+			"PATH="+filepath.Join(home, "stub-bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 		output, err := command.CombinedOutput()
 		if missing == "" {
 			if err != nil {

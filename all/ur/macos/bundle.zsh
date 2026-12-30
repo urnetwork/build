@@ -20,10 +20,13 @@ ur_macos_profile () {
     done
 }
 
-# ur_macos_bundle <ur.app> <ur> <ur-engine, or ''> <identity> <profile> — the bundle, its helper signed before it and
-# never with --deep, so each keeps its own entitlements.
+# ur_macos_bundle <ur.app> <ur> <ur-engine, or ''> <identity> <profile> [<the engine's library>...] — the bundle, its
+# helper signed before it and never with --deep, so each keeps its own entitlements. The engine's libraries go beside
+# ur-engine in its own bundle, which the App Sandbox lets it read (DESIGN-COMPUTE §6.5, CO-274). They were signed before ur
+# was built, which holds their SHA-256: signing one here would change it, so each is compared after the bundle is signed.
 ur_macos_bundle () {
-    local app="$1" binary="$2" engine="$3" identity="$4" profile="$5" engine_app
+    local app="$1" binary="$2" engine="$3" identity="$4" profile="$5" engine_app library
+    shift 5
     mkdir -p "$app/Contents/MacOS"
     sed -e "s/@VERSION_BASE@/$VERSION_BASE/g" -e "s/@VERSION_RELEASE@/$VERSION_RELEASE/g" \
         "$here/ur/macos/Info.plist" > "$app/Contents/Info.plist"
@@ -38,9 +41,17 @@ ur_macos_bundle () {
             "$here/ur/macos/ur-engine-Info.plist" > "$engine_app/Contents/Info.plist"
         cp "$engine" "$engine_app/Contents/MacOS/ur-engine"
         chmod 0755 "$engine_app/Contents/MacOS/ur-engine"
+        for library in "$@"; do
+            cp "$library" "$engine_app/Contents/MacOS/${library:t}"
+            chmod 0644 "$engine_app/Contents/MacOS/${library:t}"
+            codesign --verify --strict --verbose=2 "$library" || return $?
+        done
         codesign --force --options runtime --timestamp --entitlements "$here/ur/macos/ur-engine.entitlements" \
             --sign "$identity" "$engine_app" || return $?
         codesign --verify --strict --verbose=2 "$engine_app" || return $?
+        for library in "$@"; do
+            cmp "$library" "$engine_app/Contents/MacOS/${library:t}" || return $?
+        done
     fi
     codesign --force --options runtime --timestamp --entitlements "$here/ur/macos/ur.entitlements" \
         --sign "$identity" "$app" || return $?

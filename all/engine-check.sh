@@ -6,12 +6,13 @@
 #   macOS     zsh engine-check.zsh
 #   Windows   powershell -ExecutionPolicy Bypass -File engine-check.ps1
 #
-# Each writes engine-check-<os>-<arch>.txt in the folder: yes or no first, then what was measured. They download the engine and
-# the smaller model (2.5 GB) from their publishers, or take them from `-from <folder>`.
+# Each writes engine-check-<os>-<arch>.txt in the folder: yes or no first, then what was measured. The engine is in the folder
+# (CO-274). They download the smaller model (2.5 GB) from its publisher, or take it from `-from <folder>`.
 #
 # Pure Go, so any host makes it. The folder must not be there.
 #
-# Inputs (env): BUILD_HOME (default: this script's parent folder); GO, MAKE (default: go, make)
+# Inputs (env): UR_ENGINE_FILES_DIR, the engine's signed libraries, as build-ur.sh takes them; BUILD_HOME (default: this
+# script's parent folder); GO, MAKE (default: go, make)
 #
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
@@ -26,6 +27,7 @@ targets="darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
 
 [ "$#" -eq 1 ] || ur_die "usage: engine-check.sh <folder>"
 [ ! -e "$1" ] || ur_die "$1 is there already"
+[ -n "${UR_ENGINE_FILES_DIR:-}" ] || ur_die "set UR_ENGINE_FILES_DIR: the check runs the release's own engine"
 mkdir -p "$1"
 folder="$(cd "$1" && pwd)"
 
@@ -36,7 +38,7 @@ for candidate in "$BUILD_HOME"/sidecar/v*/; do
 done
 [ -d "$module/cmd/enginecheck" ] || ur_die "no cmd/enginecheck in $BUILD_HOME/sidecar"
 
-"$MAKE" -C "$BUILD_HOME/sidecar/cli" engine ENGINE_TARGETS="$targets" OUT="$folder" GO="$GO"
+"$MAKE" -C "$BUILD_HOME/sidecar/cli" engine ENGINE_TARGETS="$targets" OUT="$folder" GO="$GO" ENGINE_FILES="$UR_ENGINE_FILES_DIR"
 for target in $targets; do
   suffix=''
   case "$target" in windows/*) suffix=.exe ;; esac
@@ -46,6 +48,7 @@ for target in $targets; do
   for name in ur-engine enginecheck; do
     [ -s "$folder/$target/$name$suffix" ] || ur_die "no $name for $target"
   done
+  ur_engine_files "$folder/$target" > /dev/null || exit 1
 done
 cp "$here/ur/macos/engine-check.zsh" "$here/ur/macos/ur-engine-Info.plist" "$here/ur/macos/ur-engine.entitlements" \
   "$here/ur/windows/engine-check.ps1" "$folder/"

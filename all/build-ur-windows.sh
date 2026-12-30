@@ -4,7 +4,9 @@
 # go to the build VM (build/all/windows's helpers), where ur/windows/sign-ur.ps1 signs each with the
 # Authenticode certificate behind the VM's URN_SIGN_THUMBPRINT and verifies it (signtool verify /pa /all).
 # Then each ur-<version>-windows-<arch>.zip holds the signed ur.exe, git-remote-ur.exe and
-# git-credential-ur.exe copied from it, the signed ur-engine.exe, LICENSE, NOTICE and README.txt.
+# git-credential-ur.exe copied from it, the signed ur-engine.exe with the engine's .dll beside it, LICENSE, NOTICE and
+# README.txt. The .dll was signed before ur was built, which holds its SHA-256 (DESIGN-COMPUTE §6.5, CO-274): the VM verifies
+# its signature and leaves it as it is.
 #
 # Signing is the gate (owner decision 77): unlike windows/app/build.ps1, which skips signing when no
 # thumbprint is set, this fails. The copies are made only after signing, so all four exes are the signed bytes,
@@ -28,6 +30,7 @@ for arch in amd64 arm64; do
   for name in ur ur-engine; do
     [ -s "$UR_BIN_DIR/windows/$arch/$name.exe" ] || ur_die "no windows/$arch $name.exe at $UR_BIN_DIR/windows/$arch/$name.exe"
   done
+  ur_engine_files "$UR_BIN_DIR/windows/$arch" > /dev/null || exit 1
 done
 
 # shellcheck source=windows/lib.sh
@@ -47,9 +50,12 @@ for arch in amd64 arm64; do
   for name in ur ur-engine; do
     win_scp_to "$UR_BIN_DIR/windows/$arch/$name.exe" "$guest/$arch/$name.exe"
   done
+  for name in $(ur_engine_files "$UR_BIN_DIR/windows/$arch"); do
+    win_scp_to "$UR_BIN_DIR/windows/$arch/$name" "$guest/$arch/$name"
+  done
 done
 win_ssh "powershell -NoProfile -ExecutionPolicy Bypass -File $guest/sign-ur.ps1 -Directory $guest" ||
-  ur_die "sign-ur.ps1 did not sign and verify ur.exe and ur-engine.exe"
+  ur_die "sign-ur.ps1 did not sign and verify ur.exe and ur-engine.exe, or the engine's .dll came unsigned"
 
 for arch in amd64 arm64; do
   mkdir -p "$work/$arch"
@@ -65,11 +71,16 @@ for arch in amd64 arm64; do
   for helper in git-remote-ur git-credential-ur; do
     cp "$work/$arch/ur.exe" "$work/$arch/$helper.exe"
   done
+  library_entries=()
+  for library in $(ur_engine_files "$UR_BIN_DIR/windows/$arch"); do
+    library_entries+=("$library=$UR_BIN_DIR/windows/$arch/$library")
+  done
   name="ur-$EXTERNAL_WARP_VERSION-windows-$arch.zip"
   rm -f "$OUT_DIR/$name"
   "$URARCHIVE" zip -o "$OUT_DIR/$name" -mtime "$SOURCE_DATE_EPOCH" \
     "ur.exe=$work/$arch/ur.exe" "git-remote-ur.exe=$work/$arch/git-remote-ur.exe" \
     "git-credential-ur.exe=$work/$arch/git-credential-ur.exe" "ur-engine.exe=$work/$arch/ur-engine.exe" \
+    "${library_entries[@]}" \
     "LICENSE=$sidecar_module/LICENSE" "NOTICE=$sidecar_module/NOTICE" "README.txt=$here/ur/windows/README.txt"
   echo ">>> $name"
 done

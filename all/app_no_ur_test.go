@@ -161,13 +161,18 @@ func TestAppHelpersLaysOutEachTarget(t *testing.T) {
 		home := t.TempDir()
 		writeTestScript(t, filepath.Join(home, "tools", "make"), `#!/bin/sh
 for argument in "$@"; do
-	case "$argument" in OUT=*) out="${argument#OUT=}" ;; ENGINE_TARGETS=*) engines="${argument#ENGINE_TARGETS=}" ;; esac
+	case "$argument" in
+	OUT=*) out="${argument#OUT=}" ;;
+	ENGINE_TARGETS=*) engines="${argument#ENGINE_TARGETS=}" ;;
+	ENGINE_FILES=*) files="${argument#ENGINE_FILES=}" ;;
+	esac
 done
 case "$3" in
 engine)
 	for target in $engines; do
 		case "$target" in windows/*) name=ur-engine.exe ;; *) name=ur-engine ;; esac
 		mkdir -p "$out/$target"; [ "$BROKEN" = ur-engine ] || echo "$target" > "$out/$target/$name"
+		[ "$BROKEN" = library ] || cp "$files/$target"/* "$out/$target/"
 	done ;;
 go-apps)
 	mkdir -p "$out/go-apps/lib/net" "$out/go-apps/native/linux-amd64"
@@ -180,7 +185,11 @@ esac
 `)
 		folder := filepath.Join(home, "helpers")
 		command := exec.Command("bash", append([]string{filepath.Join(rolloutRoot(t), "app-helpers.sh"), folder}, targets...)...)
-		command.Env = environmentWith("BUILD_HOME="+home, "BROKEN="+broken, "PATH="+filepath.Join(home, "tools")+string(os.PathListSeparator)+os.Getenv("PATH"))
+		engineFiles := ""
+		if broken != "UR_ENGINE_FILES_DIR" {
+			engineFiles = writeTestEngineFiles(t, filepath.Join(home, "engine-files"))
+		}
+		command.Env = environmentWith("BUILD_HOME="+home, "BROKEN="+broken, "UR_ENGINE_FILES_DIR="+engineFiles, "PATH="+filepath.Join(home, "tools")+string(os.PathListSeparator)+os.Getenv("PATH"))
 		output, err := command.CombinedOutput()
 		return folder, string(output), err
 	}
@@ -212,17 +221,19 @@ esac
 		for _, name := range []string{"LICENSE", "go-tool.wasm", "lib/fmt.a", "lib/net/http.a", "manifest.json"} {
 			want = append(want, target+"/go-apps/"+name)
 		}
-		name := "ur-engine"
+		names := []string{"liblitert-lm.so", "ur-engine"}
 		if strings.HasPrefix(target, "windows/") {
-			name = "ur-engine.exe"
+			names = []string{"litert-lm.dll", "ur-engine.exe"}
 		}
-		want = append(want, target+"/"+name)
+		for _, name := range names {
+			want = append(want, target+"/"+name)
+		}
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the helpers are %q, want %q", got, want)
 	}
 
-	for _, broken := range []string{"ur-engine", "manifest.json", "go-tool.wasm", "LICENSE", "lib"} {
+	for _, broken := range []string{"ur-engine", "library", "UR_ENGINE_FILES_DIR", "manifest.json", "go-tool.wasm", "LICENSE", "lib"} {
 		if _, output, err := run(broken, "linux/amd64"); err == nil {
 			t.Errorf("it went on without %s:\n%s", broken, output)
 		}

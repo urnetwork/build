@@ -718,6 +718,16 @@ ur_release_preflight () {
         builder_message "error: sidecar/cli/Makefile has no build target, so ur cannot be built"
         return 1
     fi
+    # ur and the desktop apps ship with their local engine (sidecar DESIGN-COMPUTE 6.5), whose files are made and signed
+    # before a release and pinned in sidecar. A file off its pin would run nowhere.
+    if [[ ! -d "${UR_ENGINE_FILES_DIR:-}" ]]; then
+        builder_message "error: UR_ENGINE_FILES_DIR names no folder with the local engine's signed libraries, so ur would run no local model"
+        return 1
+    fi
+    if ! (cd "$BUILD_HOME/sidecar" && GOWORK=off GOFLAGS=-mod=readonly go run ./cmd/enginefiles -manifest infer_manifest.json -dir "$UR_ENGINE_FILES_DIR"); then
+        builder_message "error: UR_ENGINE_FILES_DIR has not the libraries that sidecar's infer_manifest.json pins"
+        return 1
+    fi
     # own cloud (build/cloud/README.md): a version whose apps can't make a computer there is a test version
     if [[ ! -d "${UR_CLOUD_IMAGES:-}" ]]; then
         builder_message "error: UR_CLOUD_IMAGES names no folder for the cloud images, without which this is no release"

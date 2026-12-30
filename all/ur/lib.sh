@@ -66,6 +66,19 @@ ur_artifact_names() {
   done < "$table"
 }
 
+# The local engine's files that `make engine` put beside ur-engine in the folder $1, one name a line (DESIGN-COMPUTE §6.5,
+# CO-274): its library, and Dawn's where the platform has one. A folder without a library is no release's, so take the answer
+# with `|| exit 1`.
+ur_engine_files() {
+  local file found=0
+  for file in "$1"/*.dylib "$1"/*.so "$1"/*.dll; do
+    [ -s "$file" ] || continue
+    basename "$file"
+    found=1
+  done
+  [ "$found" = 1 ] || ur_die "no library of the local engine beside ur-engine in $1"
+}
+
 # SOURCE_DATE_EPOCH is the sidecar commit's time, never the caller's (REPO-M1-01).
 ur_source_date_epoch() {
   SOURCE_DATE_EPOCH="$(git -C "$BUILD_HOME/sidecar" log -1 --format=%ct HEAD)" ||

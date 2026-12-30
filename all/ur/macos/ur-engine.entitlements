@@ -2,13 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- ur-engine.app's entitlements (DESIGN-COMPUTE §6.5, D-INFER-2, Appendix D's §4.10 row; INFER-M11-05): the local
      engine's helper, inside ur.app at Contents/Helpers/ur-engine.app, signed with these, the hardened runtime and a
-     timestamp before ur.app is signed around it (build-ur-macos.sh). The App Sandbox confines it to reading its engine
-     and model files, read-only, which one exception names home-relative: <ur>/_local, the folder beside the instance
+     timestamp before ur.app is signed around it (build-ur-macos.sh). The App Sandbox confines it to reading its model
+     files and the classifier's runtime, read-only, which one exception names home-relative: <ur>/_local, the folder beside the instance
      state directories that holds each instance's engine and model directories and nothing else (sidecar's
      InferDesktopLocalDirectory; question infer-m11-05-macos-instance-directories, option 1), never the home and never
      an instance's state. No network entitlement, so no network; no app group and no keychain access group, so nothing
      of ur's. Library validation is off for it alone, so it loads
-     LiteRT-LM's libraries, which another team signs; ur.entitlements never takes it, so the daemon that holds the keys
+     the classifier's runtime, which another team signs; the engine's own library lies beside it in this bundle, signed by us,
+     and needs no exception (CO-274). ur.entitlements never takes it, so the daemon that holds the keys
      keeps library validation. Every value is unrestricted, so no profile is embedded in the helper. -->
 <plist version="1.0">
 <dict>

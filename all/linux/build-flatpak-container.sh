@@ -65,5 +65,8 @@ found="$(find build-flatpak/files ! -type d \( -name ur -o -name ur-go-tool -o \
 [ -z "${found}" ] || refuse "the Flatpak holds what it must not: ${found}"
 if [ -n "${UR_HELPER_DIR:-}" ]; then
   [ -x "${place}/ur-engine" ] || refuse "the Flatpak has no ur-engine in /app/lib/urnetwork"
+  for file in "${UR_HELPER_DIR}"/*.so; do
+    cmp "${file}" "${place}/${file##*/}" || refuse "the Flatpak's ${file##*/} is not the one it was given"
+  done
   diff -r "${UR_HELPER_DIR}/go-apps" "${place}/go-apps" || refuse "the Flatpak's go-apps is not the one it was given"
 fi

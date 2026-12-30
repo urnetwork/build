@@ -41,6 +41,9 @@ win_ssh() {
                 [ -f "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe" ] || return 1
                 [ "${UR_STUB_SIGN:-}" = none ] || printf 'SIGNATURE' >> "$UR_STUB_GUEST/Windows/Temp/ur-sign/$exe"
             done
+            for arch in amd64 arm64; do
+                grep -q SIGNED "$UR_STUB_GUEST/Windows/Temp/ur-sign/$arch/litert-lm.dll" || return 1
+            done
             ;;
         *) printf 'unexpected win_ssh %s\n' "$*" >&2; return 41 ;;
     esac
@@ -71,6 +74,7 @@ func newUrWindowsHarness(t *testing.T) *urWindowsHarness {
 	for _, arch := range []string{"amd64", "arm64"} {
 		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur.exe"), "MZ ur "+arch+"\n")
 		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "ur-engine.exe"), "MZ ur-engine "+arch+"\n")
+		copyTestContent(t, filepath.Join(directory, "bin", "windows", arch, "litert-lm.dll"), "MZ library "+arch+" SIGNED\n")
 	}
 	if err := os.MkdirAll(self.out, 0o700); err != nil {
 		t.Fatal(err)
@@ -173,10 +177,13 @@ func TestZipHoldsTheHelpersByteEqual(t *testing.T) {
 			}
 		}
 	}
-	// the helper is the signed one, each zip's its own architecture's
+	// the helper is the signed one, each zip's its own architecture's, and the engine's library the very file that came
 	for _, arch := range []string{"amd64", "arm64"} {
 		if engine := harness.zipContents(arch)["ur-engine.exe"]; engine != "MZ ur-engine "+arch+"\nSIGNATURE" {
 			t.Errorf("%s's ur-engine.exe is %q, not the signed one", arch, engine)
+		}
+		if library := harness.zipContents(arch)["litert-lm.dll"]; library != "MZ library "+arch+" SIGNED\n" {
+			t.Errorf("%s's litert-lm.dll is %q, not the file that ur pins", arch, library)
 		}
 	}
 }
@@ -195,12 +202,12 @@ func TestZipHoldsNoWintun(t *testing.T) {
 				}
 			}
 		})
-		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "ur-engine.exe", "ur.exe"}
+		want := []string{"LICENSE", "NOTICE", "README.txt", "git-credential-ur.exe", "git-remote-ur.exe", "litert-lm.dll", "ur-engine.exe", "ur.exe"}
 		if !slices.Equal(names, want) {
 			t.Errorf("%s's zip holds %v, want %v", arch, names, want)
 		}
 		for _, name := range names {
-			if strings.HasSuffix(strings.ToLower(name), ".dll") {
+			if strings.HasSuffix(strings.ToLower(name), ".dll") && name != "litert-lm.dll" {
 				t.Errorf("%s's zip holds %s", arch, name)
 			}
 		}
@@ -212,10 +219,29 @@ func TestZipHoldsNoWintun(t *testing.T) {
 	if !strings.Contains(string(readme), `%LOCALAPPDATA%\Programs\URnetwork\`) || !strings.Contains(string(readme), "PATH") {
 		t.Errorf("README.txt does not name the folder and the PATH step")
 	}
-	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "Go compiler", "https://github.com/urnetwork/sidecar/releases"} {
+	for _, want := range []string{"git-remote-ur.exe", "git-credential-ur.exe", "ur-engine.exe", "litert-lm.dll", "Go compiler", "https://github.com/urnetwork/sidecar/releases"} {
 		if !strings.Contains(string(readme), want) {
 			t.Errorf("README.txt does not name %s", want)
 		}
+	}
+}
+
+// A library that came unsigned stops the step: a signature now would change the bytes that ur pins.
+func TestWindowsStepRefusesAnUnsignedLibrary(t *testing.T) {
+	harness := newUrWindowsHarness(t)
+	copyTestContent(t, filepath.Join(harness.directory, "bin", "windows", "arm64", "litert-lm.dll"), "MZ library arm64\n")
+	if result := harness.run(); result.exitCode == 0 || !strings.Contains(result.output, "the engine's .dll came unsigned") {
+		t.Errorf("an unsigned library was zipped: %+v", result)
+	}
+	if entries, _ := os.ReadDir(harness.out); len(entries) != 0 {
+		t.Errorf("a refused step wrote %d files", len(entries))
+	}
+	script, err := os.ReadFile(filepath.Join(rolloutRoot(t), "ur", "windows", "sign-ur.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "signtool verify /pa /all $library.FullName") || strings.Contains(string(script), "/td SHA256 $library") {
+		t.Error("sign-ur.ps1 does not verify the engine's libraries, or signs them")
 	}
 }
 
@@ -235,7 +261,7 @@ func TestWindowsStepRefusesAnUnsignedExe(t *testing.T) {
 // Both zips hold the local engine's helper (DESIGN-COMPUTE §6.5): one missing binary stops the step before the VM boots,
 // and the README names the helper.
 func TestWindowsStepShipsTheEngineOnBothArchitectures(t *testing.T) {
-	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur-engine.exe", "windows/arm64/ur.exe"} {
+	for _, name := range []string{"windows/amd64/ur-engine.exe", "windows/arm64/ur-engine.exe", "windows/arm64/ur.exe", "windows/arm64/litert-lm.dll"} {
 		missing := newUrWindowsHarness(t)
 		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {
 			t.Fatal(err)
