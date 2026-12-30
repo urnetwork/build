@@ -2916,7 +2916,8 @@ go_mod_settle () {
         builder_message "WARNING: all/go-retracted.txt is unreadable, so \`$module\` \`$version\` doesn't name the older broken versions"
     before=$(go_mod_retracted_before "$dir") ||
         builder_message "WARNING: the previous release's go.mod is unreadable, so \`$module\` \`$version\` may not name every broken version"
-    printf '%s\n%s\n' "$known" "$before" | awk 'NF == 2' | sort -u | while read -r line; do
+    # in the order of the bytes, so that every machine writes the same go.mod
+    printf '%s\n%s\n' "$known" "$before" | awk 'NF == 2' | LC_ALL=C sort -u | while read -r line; do
         go_mod_retract "$dir" ${=line}
     done
 
