@@ -104,7 +104,7 @@ func writeTestScript(t *testing.T, path string, content string) {
 }
 
 // make: build writes the six targets' ur, engine their ur-engine (UR_STUB_ENGINE_TARGETS in place of
-// them where set), each a script printing its name and target; go-apps the toolchain, without which
+// them where set), tun-helper the two Macs' ur-tun-helper (UR_STUB_TUN_HELPER_TARGETS), each a script printing its name and target; go-apps the toolchain, without which
 // build stops. ur go says $UR_STUB_GO_SAYS.
 const urStubMake = `#!/bin/sh
 printf 'make %s\n' "$*" >> "$UR_STUB_LOG"
@@ -115,7 +115,7 @@ for argument in "$@"; do
     case "$argument" in
         OUT=*) out="${argument#OUT=}" ;;
         GO_APPS=*) go_apps="${argument#GO_APPS=}" ;;
-        build | engine | go-apps) goal="$argument" ;;
+        build | engine | tun-helper | go-apps) goal="$argument" ;;
     esac
 done
 base=ur
@@ -123,6 +123,10 @@ targets="darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows
 if [ "$goal" = engine ]; then
     base=ur-engine
     targets="${UR_STUB_ENGINE_TARGETS:-$targets}"
+fi
+if [ "$goal" = tun-helper ]; then
+    base=ur-tun-helper
+    targets="${UR_STUB_TUN_HELPER_TARGETS:-darwin/amd64 darwin/arm64}"
 fi
 if [ "$goal" = go-apps ]; then
     mkdir -p "$out/go-apps"
@@ -291,21 +295,22 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := strings.Split(strings.TrimSpace(string(log)), "\n")
-	if len(steps) != 7 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli go-apps OUT=") ||
+	if len(steps) != 8 || !strings.HasPrefix(steps[0], "make -C "+home.directory+"/sidecar/cli go-apps OUT=") ||
 		!strings.HasPrefix(steps[1], "make -C "+home.directory+"/sidecar/cli build OUT=") || !strings.HasPrefix(steps[2], "make -C "+home.directory+"/sidecar/cli engine OUT=") ||
-		!strings.HasPrefix(steps[3], "go test ") || steps[4] != "macos" || steps[5] != "linux" || steps[6] != "windows" {
+		!strings.HasPrefix(steps[3], "make -C "+home.directory+"/sidecar/cli tun-helper OUT=") ||
+		!strings.HasPrefix(steps[4], "go test ") || steps[5] != "macos" || steps[6] != "linux" || steps[7] != "windows" {
 		t.Errorf("build-ur.sh ran %q", steps)
 	}
-	// a ur and a ur-engine for each of the six targets (DESIGN-COMPUTE §6.5's desktop row)
-	binaries := strings.Fields(strings.TrimPrefix(steps[3], "go test "))
+	// a ur and a ur-engine for each of the six targets (DESIGN-COMPUTE §6.5's desktop row), and the Macs' tunnel helpers
+	binaries := strings.Fields(strings.TrimPrefix(steps[4], "go test "))
 	engines := []string{}
 	for _, binary := range binaries {
 		if name := filepath.Base(binary); strings.HasPrefix(name, "ur-engine") {
 			engines = append(engines, filepath.Base(filepath.Dir(filepath.Dir(binary)))+"/"+filepath.Base(filepath.Dir(binary)))
 		}
 	}
-	if len(binaries) != 12 || !slices.Equal(engines, []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}) {
-		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur and the six ur-engine", binaries)
+	if len(binaries) != 14 || !strings.HasSuffix(binaries[12], "/darwin/amd64/ur-tun-helper") || !strings.HasSuffix(binaries[13], "/darwin/arm64/ur-tun-helper") || !slices.Equal(engines, []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}) {
+		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur, the six ur-engine and the two ur-tun-helper", binaries)
 	}
 }
 
@@ -323,6 +328,17 @@ func TestBuildUrShipsTheEngineForEachTarget(t *testing.T) {
 		}
 		if written := home.written(); len(written) != 0 {
 			t.Errorf("a refused build wrote %v", written)
+		}
+	}
+}
+
+// So does a Mac without its tunnel helper.
+func TestBuildUrShipsTheTunHelperForEachMac(t *testing.T) {
+	for _, target := range []string{"darwin/amd64", "darwin/arm64"} {
+		home := newUrBuildHome(t)
+		code, output := home.run("UR_STUB_TUN_HELPER_TARGETS=" + target)
+		if written := home.written(); code == 0 || !strings.Contains(output, "no ur-tun-helper for") || len(written) != 0 {
+			t.Errorf("make tun-helper for %s alone went on: %d, wrote %v\n%s", target, code, written, output)
 		}
 	}
 }
