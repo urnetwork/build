@@ -21,7 +21,7 @@ func TestRunAppliesVersionedMainStateBeforeServiceRollout(t *testing.T) {
 	deployGuard := `if [ "$WARP_SKIP_DEPLOY" = "" ]; then`
 	buildTrap := "error_trap 'build bringyourctl'"
 	migrate := `BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_BINARY" \
-        "$MAIN_BRINGYOURCTL_DIR/run-main-lan.sh" db migrate
+        retry_lock_timeout "$MAIN_BRINGYOURCTL_DIR/run-main-lan.sh" db migrate
     error_trap 'Main database migration before service rollout'`
 	grafana := `BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_BINARY" \
         "$MAIN_BRINGYOURCTL_DIR/run-main-lan.sh" grafana load-defaults

@@ -267,6 +267,30 @@ error_trap () {
     fi
 }
 
+# Run the command "$@", and again a minute apart, 5 times in all, while it ends
+# at a Postgres lock bound (SQLSTATE 55P03): the migration that waited too long
+# for its lock rolled back whole, and the next run goes on with it. The panic
+# that ended the command decides, not an earlier line about a lock. Any other
+# failure returns at once.
+retry_lock_timeout () {
+    local lock_timeout_log
+    local -i attempt=1 code
+    lock_timeout_log="$(mktemp)" || return 1
+    while true; do
+        "$@" 2>&1 | tee "$lock_timeout_log"
+        code=${pipestatus[1]}
+        if (( code == 0 || attempt == 5 )) ||
+            [[ "$(grep -a '^panic: ' "$lock_timeout_log" | tail -n 1)" != *'(SQLSTATE 55P03)'* ]]; then
+            break
+        fi
+        builder_message "warning: a migration waited too long for a lock and changed nothing (try ${attempt} of 5); it runs again in 60 s"
+        attempt+=1
+        sleep 60
+    done
+    rm -f "$lock_timeout_log"
+    return $code
+}
+
 # Require concrete nonempty outputs even when a component reports success.
 require_build_artifacts () {
     if [ "$#" -eq 0 ]; then
@@ -4810,7 +4834,7 @@ if [ "$WARP_SKIP_DEPLOY" = "" ]; then
     error_trap 'dynamic preflight immediately before Main mutations'
 
     BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_BINARY" \
-        "$MAIN_BRINGYOURCTL_DIR/run-main-lan.sh" db migrate
+        retry_lock_timeout "$MAIN_BRINGYOURCTL_DIR/run-main-lan.sh" db migrate
     error_trap 'Main database migration before service rollout'
 
     BRINGYOURCTL_BINARY="$MAIN_BRINGYOURCTL_BINARY" \
