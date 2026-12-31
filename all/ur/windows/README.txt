@@ -9,10 +9,14 @@ This zip holds:
                          repository that ur serves on this computer
   ur-engine.exe          the local model engine, which ur starts in an
                          AppContainer
+  ur-tun-helper.exe      the small program that opens the tunnel of ur tun. ur
+                         asks before it installs it, and Windows does too
+  wintun.dll             the driver of that tunnel, by WireGuard LLC
+  wintun-license.txt     its license
   LICENSE                the Mozilla Public License 2.0, which ur is under
   NOTICE                 the notices of the code ur includes
 
-To install, put the .exe files in
+To install, put the .exe files and wintun.dll in
 
   %LOCALAPPDATA%\Programs\URnetwork\
 
@@ -27,11 +31,12 @@ and add that folder to your PATH, so that you and git can run them:
 Keep git-remote-ur.exe and git-credential-ur.exe beside ur.exe: git finds them
 on PATH by their names, and ur acts as the helper when it runs under that name.
 Keep ur-engine.exe beside ur.exe too: ur looks for it there to run local models.
+So it does for ur-tun-helper.exe and wintun.dll, when you first run ur tun.
 
 Every .exe is signed. To check a signature, right-click the file, choose
 Properties, then Digital Signatures.
 
 On Windows ur does not replace itself. ur update --check says when a newer
-release is out. To update, replace the .exe files with those of its zip,
+release is out. To update, replace the files with those of its zip,
 from
 https://github.com/urnetwork/sidecar/releases
