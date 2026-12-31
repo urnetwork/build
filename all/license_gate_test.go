@@ -57,7 +57,7 @@ go() {
     fi
 }
 `
-	steps := []string{"bootstrap", "bootstrap-security", "license-sdk", "license-android", "warp-version-code", "license-apple", "license-web", "license-extension", "release-continued"}
+	steps := []string{"bootstrap", "bootstrap-security", "license-sdk", "license-android", "warp-version-code", "license-apple", "license-web", "license-extension", "license-ur", "release-continued"}
 	for _, test := range []struct {
 		name, fail, artifacts string
 		wantExit, stepCount   int
@@ -71,6 +71,7 @@ go() {
 		{"Apple license failure", "license-apple", "complete", 37, 6},
 		{"web license failure", "license-web", "complete", 37, 7},
 		{"extension license failure", "license-extension", "complete", 37, 8},
+		{"ur license failure", "license-ur", "complete", 37, 9},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := runComponent(t, source, setup, "FAIL_STEP="+test.fail, "ARTIFACT_MODE="+test.artifacts)

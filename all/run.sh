@@ -1732,9 +1732,11 @@ error_trap 'retain mmm candidate gate evidence'
 # from the sibling checkouts and fails on anything missing or stale. The fix is
 # `go run ./licenses` in the sdk repo and a commit of license.yml. The site
 # checkout lives under WARP_HOME, outside the build repository's siblings.
-builder_message "checking the license list against every app's dependencies"
+# ur's own list, which `ur licenses` prints, is sidecar/cli/licenses.json.gz: its
+# fix is `go run ./licenses -ur` in the sdk repo and a commit in sidecar.
+builder_message "checking the license lists against the dependencies of every app and of ur"
 (cd $BUILD_HOME/sdk &&
-    for target in sdk android apple web extension; do
+    for target in sdk android apple web extension ur; do
         go run ./licenses -check "$target" -mmm-dir "$WARP_HOME/mmm" || exit $?
     done)
 error_trap 'license list check'
