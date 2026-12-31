@@ -4,8 +4,9 @@
 # ur-<version>-<pkgarch>.pkg.tar.zst from the one template ur/nfpm.yaml, by nfpm v2.47.0 in
 # build/all/linux's daemon image, which pins and checksums it and which build-linux.sh builds earlier in
 # the same release. Each holds /usr/bin/ur and the git helper links, with ur and ur-engine in /usr/lib/ur/<version>/,
-# the local engine's helper (DESIGN-COMPUTE §6.5), and LICENSE and NOTICE under /usr/share/doc/ur; no
-# dependency, maintainer script or unit (Q-CORE-3). Then
+# the local engine's helper (DESIGN-COMPUTE §6.5), and LICENSE and NOTICE under /usr/share/doc/ur; and
+# ur tun's root helper in /usr/libexec/urnetwork with its two unit templates, switched off (DESIGN.md
+# §17.11.1); no dependency, maintainer script or unit of the daemon's (Q-CORE-3). Then
 # ur/distro-smoke.sh installs each on its distributions with no network, and removes it.
 #
 # Traps from linux/packaging: VERSION splits at its last hyphen into nfpm's version and release, or nfpm
@@ -45,6 +46,8 @@ ur_nfpm_render() {
     -e "s|@VERSION_RELEASE@|$VERSION_RELEASE|g" \
     -e "s|@BINARY@|/stage/ur|g" \
     -e "s|@ENGINE@|/stage/ur-engine|g" \
+    -e "s|@TUN_HELPER@|/stage/ur-tun-helper|g" \
+    -e "s|@TUN_HELPER_UNITS@|/stage|g" \
     -e "s|@LICENSE@|/stage/LICENSE|g" \
     -e "s|@NOTICE@|/stage/NOTICE|g" \
     "$here/ur/nfpm.yaml"
@@ -63,7 +66,10 @@ for arch in amd64 arm64; do
   [ -s "$UR_BIN_DIR/linux/$arch/ur-engine" ] || ur_die "no linux/$arch ur-engine at $UR_BIN_DIR/linux/$arch/ur-engine"
   cp "$UR_BIN_DIR/linux/$arch/ur" "$stage/ur"
   cp "$UR_BIN_DIR/linux/$arch/ur-engine" "$stage/ur-engine"
-  chmod 0755 "$stage/ur" "$stage/ur-engine"
+  [ -s "$UR_BIN_DIR/linux/$arch/ur-tun-helper" ] || ur_die "no linux/$arch ur-tun-helper at $UR_BIN_DIR/linux/$arch/ur-tun-helper"
+  cp "$UR_BIN_DIR/linux/$arch/ur-tun-helper" "$stage/ur-tun-helper"
+  cp "$sidecar_module/cli/ur-tun-helper/units/ur-tun-helper@.socket" "$sidecar_module/cli/ur-tun-helper/units/ur-tun-helper@.service" "$stage/"
+  chmod 0755 "$stage/ur" "$stage/ur-engine" "$stage/ur-tun-helper"
   cp "$sidecar_module/LICENSE" "$sidecar_module/NOTICE" "$stage/"
   ur_nfpm_render "$arch" > "$stage/nfpm.yaml"
   for packager in deb rpm archlinux; do

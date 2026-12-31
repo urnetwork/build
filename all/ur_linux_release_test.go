@@ -67,9 +67,13 @@ func newUrLinuxHarness(t *testing.T) *urLinuxHarness {
 	for _, arch := range []string{"amd64", "arm64"} {
 		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur"), "binary "+arch+"\n")
 		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur-engine"), "engine "+arch+"\n")
+		writeTestScript(t, filepath.Join(directory, "bin", "linux", arch, "ur-tun-helper"), "tunnel helper "+arch+"\n")
 	}
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "LICENSE"), "license\n")
 	copyTestContent(t, filepath.Join(directory, "home", "sidecar", "NOTICE"), "notice\n")
+	for _, unit := range []string{"ur-tun-helper@.socket", "ur-tun-helper@.service"} {
+		copyTestContent(t, filepath.Join(directory, "home", "sidecar", "cli", "ur-tun-helper", "units", unit), "unit\n")
+	}
 	for _, path := range []string{self.capture, self.out} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
@@ -191,15 +195,16 @@ func TestRpmAndArchSpellTheirArch(t *testing.T) {
 	}
 }
 
-// The binary is static and the daemon runs as the person (Q-CORE-3), so the packages carry no
-// dependency, maintainer script or unit: ur, the git-remote-ur link and the documents.
-func TestPackageShipsNoUnitOrScript(t *testing.T) {
+// The binaries are static and the daemon runs as the person (Q-CORE-3), so the packages carry no
+// dependency, no maintainer script and no unit of the daemon's. They install exactly what the list
+// names; its only units are the two of ur tun's helper, and no script switches them on.
+func TestPackageShipsNoScriptAndNoUnitOfTheDaemon(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(rolloutRoot(t), "ur", "nfpm.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	template := string(data)
-	for _, forbidden := range []string{"\nscripts:", "\ndepends:", "\nrecommends:", "\nsuggests:", ".service", "systemd", "postinstall", "preremove"} {
+	for _, forbidden := range []string{"\nscripts:", "\ndepends:", "\nrecommends:", "\nsuggests:", "postinstall", "preremove"} {
 		if strings.Contains(template, forbidden) {
 			t.Errorf("nfpm.yaml holds %q", forbidden)
 		}
@@ -211,7 +216,9 @@ func TestPackageShipsNoUnitOrScript(t *testing.T) {
 		}
 	}
 	base := "/usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@"
-	want := []string{"/usr/share/doc/ur", "/usr/lib/ur", base, base + "/ur", "/usr/bin/ur", "/usr/bin/git-credential-ur", "/usr/bin/git-remote-ur", base + "/ur-engine", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
+	want := []string{"/usr/share/doc/ur", "/usr/lib/ur", base, base + "/ur", "/usr/bin/ur", "/usr/bin/git-credential-ur", "/usr/bin/git-remote-ur", base + "/ur-engine",
+		"/usr/libexec/urnetwork", "/usr/libexec/urnetwork/ur-tun-helper", "/usr/lib/systemd/system/ur-tun-helper@.socket",
+		"/usr/lib/systemd/system/ur-tun-helper@.service", "/usr/share/doc/ur/LICENSE", "/usr/share/doc/ur/NOTICE"}
 	if !slices.Equal(destinations, want) {
 		t.Errorf("the packages install %v, want %v", destinations, want)
 	}
@@ -306,9 +313,20 @@ func TestLinuxPackagesShipTheEngineAndTheGoCompiler(t *testing.T) {
 				t.Errorf("the %s template does not install %s beside ur:\n%s", arch, name, rendered)
 			}
 		}
+		// ur tun's root helper, in a folder of root's own, with its units switched off (DESIGN.md §17.11.1)
+		for source, to := range map[string]string{
+			"ur-tun-helper":          "/usr/libexec/urnetwork/ur-tun-helper\n    file_info:\n      mode: 0755\n",
+			"ur-tun-helper@.socket":  "/usr/lib/systemd/system/ur-tun-helper@.socket\n    file_info:\n      mode: 0644\n",
+			"ur-tun-helper@.service": "/usr/lib/systemd/system/ur-tun-helper@.service\n    file_info:\n      mode: 0644\n",
+		} {
+			if !strings.Contains(rendered, "  - src: \"/stage/"+source+"\"\n    dst: "+to) {
+				t.Errorf("the %s template does not install %s:\n%s", arch, source, rendered)
+			}
+		}
 	}
 	for name, says := range map[string]string{
 		"linux/amd64/ur": "no linux/amd64 ur", "linux/arm64/ur-engine": "no linux/arm64 ur-engine",
+		"linux/amd64/ur-tun-helper": "no linux/amd64 ur-tun-helper",
 	} {
 		missing := newUrLinuxHarness(t)
 		if err := os.Remove(filepath.Join(missing.directory, "bin", name)); err != nil {

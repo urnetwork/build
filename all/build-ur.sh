@@ -7,15 +7,15 @@
 #      GOEXPERIMENT=greenteagc, -ldflags "-w -s" (plan-REPO-small-readings #13); and ur-engine, the local
 #      engine's helper, by `make engine` with the same flags and the ur_engine tag, for the same six
 #      targets (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row; INFER-M11-05); and ur-tun-helper, the root
-#      program of ur tun, by `make tun-helper` for macOS alone so far (DESIGN.md §17.11.1).
+#      program of ur tun, by `make tun-helper` for the same six (DESIGN.md §17.11.1).
 #   2. Each binary must keep cli's gVisor fork and connect's sctp fork, read by go version -m: the
 #      release fixture strips every replace and cannot see this (reading 3).
 #      ur-tun-helper links neither.
-#   3. sidecar's TestHygieneReleaseBinary over all fourteen, the row that refuses a release leg built with
+#   3. sidecar's TestHygieneReleaseBinary over all eighteen, the row that refuses a release leg built with
 #      sidecar_testhooks.
 #   4. This host's ur runs --version, and on a release tree prints the release's version, and it has the compiler.
 #   5. The Linux .tar.gz of each arch: ur, git-remote-ur and git-credential-ur as links to it, ur-engine,
-#      LICENSE and NOTICE.
+#      ur-tun-helper, LICENSE and NOTICE.
 #   6. build-ur-macos.sh: the notarized ur.app's .tar.gz and .pkg (REPO-M1-02).
 #   7. build-ur-linux.sh: the .deb, .rpm and .pkg.tar.zst (REPO-M1-03).
 #   8. build-ur-windows.sh: the signed .zip (REPO-M1-03).
@@ -83,7 +83,7 @@ fi
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" build OUT="$work/bin" GO="$GO" GO_APPS="$go_apps"
 echo ">>> ur-engine for the six targets"
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" engine OUT="$work/bin" GO="$GO"
-echo ">>> ur-tun-helper for macOS"
+echo ">>> ur-tun-helper for the six targets"
 "$MAKE" -C "$BUILD_HOME/sidecar/cli" tun-helper OUT="$work/bin" GO="$GO"
 
 binaries=()
@@ -113,9 +113,11 @@ for binary in "${binaries[@]}"; do
     END { exit !found }' || ur_die "$binary does not link connect's sctp fork (go version -m shows no => to connect/sctp)"
 done
 
-for target in darwin/amd64 darwin/arm64; do
-  [ -s "$work/bin/$target/ur-tun-helper" ] || ur_die "make tun-helper wrote no ur-tun-helper for $target"
-  binaries+=("$work/bin/$target/ur-tun-helper")
+for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+  helper="$work/bin/$target/ur-tun-helper"
+  case "$target" in windows/*) helper="$helper.exe" ;; esac
+  [ -s "$helper" ] || ur_die "make tun-helper wrote no ur-tun-helper for $target"
+  binaries+=("$helper")
 done
 
 echo ">>> TestHygieneReleaseBinary over the ${#binaries[@]}"
@@ -154,6 +156,7 @@ echo ">>> $host_target: $version_line"
 for arch in amd64 arm64; do
   "$URARCHIVE" tar -o "$OUT_DIR/ur-$EXTERNAL_WARP_VERSION-linux-$arch.tar.gz" -mtime "$SOURCE_DATE_EPOCH" \
     "ur=$work/bin/linux/$arch/ur" "git-remote-ur@ur" "git-credential-ur@ur" "ur-engine=$work/bin/linux/$arch/ur-engine" \
+    "ur-tun-helper=$work/bin/linux/$arch/ur-tun-helper" \
     "LICENSE=$sidecar_module/LICENSE" "NOTICE=$sidecar_module/NOTICE"
 done
 

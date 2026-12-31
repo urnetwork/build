@@ -7,9 +7,10 @@
 # 2026.7.6~985989570, which sorts below the base. @ARCH@ is amd64 or arm64, which nfpm spells x86_64
 # and aarch64 for rpm and pacman.
 #
-# ur is static (CGO_ENABLED=0), so the packages depend on nothing. They carry no maintainer script and
-# no unit: the daemon runs as the person (Q-CORE-3), and `ur install-daemon` writes its unit
-# (CORE-M1-12). git-remote-ur is a link to ur, which dispatches on argv[0]. ur-engine, the local
+# ur is static (CGO_ENABLED=0), so the packages depend on nothing. They carry no maintainer script, and
+# no unit of the daemon's: it runs as the person (Q-CORE-3), and `ur install-daemon` writes its unit
+# (CORE-M1-12). ur-tun-helper, the root program of ur tun, comes with its two unit templates switched
+# off (DESIGN.md §17.11.1): `ur tun helper install` switches one person's socket on. git-remote-ur is a link to ur, which dispatches on argv[0]. ur-engine, the local
 # engine's helper, sits beside ur, where the daemon starts it; it confines itself with Landlock and a
 # seccomp filter before it loads anything, and pulls its engine's libraries at first use, so it too
 # depends on nothing the package names (DESIGN-COMPUTE §6.5, Appendix D's §4.10 row; INFER-M11-05).
@@ -68,6 +69,30 @@ contents:
     dst: /usr/lib/ur/@VERSION_BASE@-@VERSION_RELEASE@/ur-engine
     file_info:
       mode: 0755
+      owner: root
+      group: root
+  - dst: /usr/libexec/urnetwork
+    type: dir
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: "@TUN_HELPER@"
+    dst: /usr/libexec/urnetwork/ur-tun-helper
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: "@TUN_HELPER_UNITS@/ur-tun-helper@.socket"
+    dst: /usr/lib/systemd/system/ur-tun-helper@.socket
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: "@TUN_HELPER_UNITS@/ur-tun-helper@.service"
+    dst: /usr/lib/systemd/system/ur-tun-helper@.service
+    file_info:
+      mode: 0644
       owner: root
       group: root
   - src: "@LICENSE@"

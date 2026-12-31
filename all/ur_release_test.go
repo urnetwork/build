@@ -104,8 +104,8 @@ func writeTestScript(t *testing.T, path string, content string) {
 }
 
 // make: build writes the six targets' ur, engine their ur-engine (UR_STUB_ENGINE_TARGETS in place of
-// them where set), tun-helper the two Macs' ur-tun-helper (UR_STUB_TUN_HELPER_TARGETS), each a script printing its name and target; go-apps the toolchain, without which
-// build stops. ur go says $UR_STUB_GO_SAYS.
+// them where set), tun-helper their ur-tun-helper (UR_STUB_TUN_HELPER_TARGETS), each a script printing its name and target;
+// go-apps the toolchain, without which build stops. ur go says $UR_STUB_GO_SAYS.
 const urStubMake = `#!/bin/sh
 printf 'make %s\n' "$*" >> "$UR_STUB_LOG"
 out=""
@@ -126,7 +126,7 @@ if [ "$goal" = engine ]; then
 fi
 if [ "$goal" = tun-helper ]; then
     base=ur-tun-helper
-    targets="${UR_STUB_TUN_HELPER_TARGETS:-darwin/amd64 darwin/arm64}"
+    targets="${UR_STUB_TUN_HELPER_TARGETS:-$targets}"
 fi
 if [ "$goal" = go-apps ]; then
     mkdir -p "$out/go-apps"
@@ -301,16 +301,16 @@ func TestBuildUrWritesEveryTargetsName(t *testing.T) {
 		!strings.HasPrefix(steps[4], "go test ") || steps[5] != "macos" || steps[6] != "linux" || steps[7] != "windows" {
 		t.Errorf("build-ur.sh ran %q", steps)
 	}
-	// a ur and a ur-engine for each of the six targets (DESIGN-COMPUTE §6.5's desktop row), and the Macs' tunnel helpers
+	// a ur, a ur-engine (DESIGN-COMPUTE §6.5's desktop row) and a ur-tun-helper (DESIGN.md §17.11.1) for each of the six targets
 	binaries := strings.Fields(strings.TrimPrefix(steps[4], "go test "))
-	engines := []string{}
+	targets := map[string][]string{}
 	for _, binary := range binaries {
-		if name := filepath.Base(binary); strings.HasPrefix(name, "ur-engine") {
-			engines = append(engines, filepath.Base(filepath.Dir(filepath.Dir(binary)))+"/"+filepath.Base(filepath.Dir(binary)))
-		}
+		name := strings.TrimSuffix(filepath.Base(binary), ".exe")
+		targets[name] = append(targets[name], filepath.Base(filepath.Dir(filepath.Dir(binary)))+"/"+filepath.Base(filepath.Dir(binary)))
 	}
-	if len(binaries) != 14 || !strings.HasSuffix(binaries[12], "/darwin/amd64/ur-tun-helper") || !strings.HasSuffix(binaries[13], "/darwin/arm64/ur-tun-helper") || !slices.Equal(engines, []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}) {
-		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur, the six ur-engine and the two ur-tun-helper", binaries)
+	six := []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}
+	if len(binaries) != 18 || !slices.Equal(targets["ur"], six) || !slices.Equal(targets["ur-engine"], six) || !slices.Equal(targets["ur-tun-helper"], six) {
+		t.Errorf("TestHygieneReleaseBinary read %v, not the six ur, the six ur-engine and the six ur-tun-helper", binaries)
 	}
 }
 
@@ -332,13 +332,14 @@ func TestBuildUrShipsTheEngineForEachTarget(t *testing.T) {
 	}
 }
 
-// So does a Mac without its tunnel helper.
-func TestBuildUrShipsTheTunHelperForEachMac(t *testing.T) {
-	for _, target := range []string{"darwin/amd64", "darwin/arm64"} {
+// So does a target without its tunnel helper.
+func TestBuildUrShipsTheTunHelperForEachTarget(t *testing.T) {
+	targets := []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"}
+	for i, target := range targets {
 		home := newUrBuildHome(t)
-		code, output := home.run("UR_STUB_TUN_HELPER_TARGETS=" + target)
-		if written := home.written(); code == 0 || !strings.Contains(output, "no ur-tun-helper for") || len(written) != 0 {
-			t.Errorf("make tun-helper for %s alone went on: %d, wrote %v\n%s", target, code, written, output)
+		code, output := home.run("UR_STUB_TUN_HELPER_TARGETS=" + strings.Join(slices.Delete(slices.Clone(targets), i, i+1), " "))
+		if written := home.written(); code == 0 || !strings.Contains(output, "no ur-tun-helper for "+target) || len(written) != 0 {
+			t.Errorf("make tun-helper for all but %s went on: %d, wrote %v\n%s", target, code, written, output)
 		}
 	}
 }
@@ -414,7 +415,7 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 		if strings.HasPrefix(header.Name, "git-") && (header.Typeflag != tar.TypeSymlink || header.Linkname != "ur") {
 			t.Errorf("%s is %c to %q, not a link to ur", header.Name, header.Typeflag, header.Linkname)
 		}
-		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine"}, header.Name) {
+		if executable := header.Mode&0o111 != 0; header.Typeflag == tar.TypeReg && executable != slices.Contains([]string{"ur", "ur-engine", "ur-tun-helper"}, header.Name) {
 			t.Errorf("%s has the mode %o", header.Name, header.Mode)
 		}
 		if header.Name == "ur" || header.Name == "ur-engine" {
@@ -427,7 +428,7 @@ func TestBuildUrLinuxArchiveLinksGitsHelpers(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine"}; !slices.Equal(names, want) {
+	if want := []string{"LICENSE", "NOTICE", "git-credential-ur", "git-remote-ur", "ur", "ur-engine", "ur-tun-helper"}; !slices.Equal(names, want) {
 		t.Errorf("the archive holds %v, want %v", names, want)
 	}
 }

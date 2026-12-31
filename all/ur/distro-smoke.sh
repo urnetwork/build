@@ -26,10 +26,16 @@ smoke() {
         test \"\$(readlink -f \"\$(command -v \$cmd)\")\" = /usr/lib/ur/$version/ur
       done
       test -x /usr/lib/ur/$version/ur-engine
+      # ur tun's helper, whose units nothing has switched on
+      test -x /usr/libexec/urnetwork/ur-tun-helper
+      test -s /usr/lib/systemd/system/ur-tun-helper@.socket
+      test -s /usr/lib/systemd/system/ur-tun-helper@.service
+      if ls /etc/systemd/system/*.wants/ur-tun-helper@* 2>/dev/null; then exit 1; fi
       # a folder that isn't there: a ur with the compiler of Go apps inside answers about the folder
       if ur go build /no-such-folder 2>&1 | grep 'came without the Go compiler'; then exit 1; fi
       $remove
-      for path in /usr/lib/ur /usr/bin/ur /usr/bin/git-credential-ur /usr/bin/git-remote-ur /usr/share/doc/ur; do
+      for path in /usr/lib/ur /usr/bin/ur /usr/bin/git-credential-ur /usr/bin/git-remote-ur /usr/share/doc/ur \
+        /usr/libexec/urnetwork /usr/lib/systemd/system/ur-tun-helper@.socket /usr/lib/systemd/system/ur-tun-helper@.service; do
         if [ -e \"\$path\" ] || [ -L \"\$path\" ]; then echo \"\$path is left after the removal\" >&2; exit 1; fi
       done
     "

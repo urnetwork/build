@@ -76,6 +76,19 @@ ur_source_date_epoch() {
   export SOURCE_DATE_EPOCH
 }
 
+# Wintun, ur tun's driver on Windows, into $1/wintun: its makers' own zip, unchanged, held to the pin that
+# windows/app/tools/fetch-deps.ps1 has for the app (owner decision 1722 of sidecar's DESIGN.md).
+ur_wintun() {
+  local url="https://www.wintun.net/builds/wintun-0.14.1.zip" arch name
+  local pin="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+  curl -fsSL --retry 3 -o "$1/wintun.zip" "$url" || ur_die "cannot fetch $url"
+  [ "$(shasum -a 256 "$1/wintun.zip" | cut -d ' ' -f 1)" = "$pin" ] || ur_die "$url is not the pinned Wintun 0.14.1"
+  unzip -q -o "$1/wintun.zip" -d "$1" || ur_die "cannot unpack Wintun"
+  for name in bin/amd64/wintun.dll bin/arm64/wintun.dll LICENSE.txt; do
+    [ -s "$1/wintun/$name" ] || ur_die "Wintun's zip has no $name"
+  done
+}
+
 # A built urarchive: URARCHIVE when the caller built one, else one built here into $1.
 ur_urarchive() {
   if [ -n "${URARCHIVE:-}" ]; then
