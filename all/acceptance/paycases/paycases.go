@@ -62,7 +62,7 @@ const maxResponseBytes = 1024 * 1024
 // and the mint is USDC (usdcpay.UsdcMintMainnet). It is pinned here rather than
 // read from any config, so a server that quotes another address fails the case
 // loudly instead of being paid.
-const officialMerchantAddress = "4Fj9RCwJqHLdLNK28DwWHunHqWapxKbbzeYZLmreSYCM"
+const officialMerchantAddress = "4Hvvk6Ax7JXKXUCf8HCosJKMqYyoyNMPMPu4D9x3vTjj"
 
 // The address x402 settles Solana payments to (vault x402.yml pay_to.solana, a
 // Stripe crypto deposit address, not the merchant), pinned like the merchant.

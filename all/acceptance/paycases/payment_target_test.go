@@ -31,7 +31,7 @@ import (
 const (
 	// the official merchant's address by its sha256 (hex), as the server and
 	// ur.io tests pin it
-	officialMerchantSha256 = "b6fed7b0a3462afeda2f9703ecc17076b664bb8b1129bb0b62c70304bd50ab2c"
+	officialMerchantSha256 = "d96e730ffd632873dd96bfe6e08f88d2c616625545a6301eab52b86760f09e04"
 
 	// what the fake API quotes
 	testSubscriptionAmountUsd = 40.004317
