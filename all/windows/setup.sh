@@ -168,7 +168,7 @@ echo ">>> preflight: checking tools + firmware"
 win_require_host_tools \
   || win_die "missing tools above — install qemu with: brew install qemu (on Linux, see README.md \"Windows on a Linux host\")"
 [ -f "$UEFI_CODE" ] || win_die "UEFI code firmware not found: $UEFI_CODE (brew install qemu, or pass --uefi-code)"
-[ -f "$UEFI_VARS_TEMPLATE" ] || win_die "UEFI vars template not found: $UEFI_VARS_TEMPLATE (override with UEFI_VARS_TEMPLATE=...)"
+[ -f "$UEFI_VARS_TEMPLATE" ] || win_die "UEFI vars template not found: $UEFI_VARS_TEMPLATE (brew install qemu, or override with UEFI_VARS_TEMPLATE=...)"
 
 win_ensure_ssh_key
 

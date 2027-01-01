@@ -17,7 +17,7 @@ func runVMHost(t *testing.T, host, script string, environment ...string) (string
 	t.Helper()
 	command := exec.Command("bash", "-c", "set -euo pipefail\nsource \"$1\"\nwin_init\n"+script, "vm-host-test",
 		filepath.Join(windowsBuildRoot(t), "lib.sh"))
-	command.Env = environmentWithout("WINDOWS_VM_HOST", "IMAGE", "SSH_PORT", "SSH_KEY", "UEFI_CODE", "UEFI_VARS_TEMPLATE", "MEM", "CPUS",
+	command.Env = environmentWithout("WINDOWS_VM_HOST", "IMAGE", "SSH_PORT", "SSH_KEY", "UEFI_CODE", "UEFI_VARS_TEMPLATE", "QEMU_SHARE", "MEM", "CPUS",
 		"WIN_VNC_PORT", "WIN_REQUIRED_BUILD", "WIN_QEMU_IMAGE", "WIN_QEMU_CONTAINER")
 	if host != "" {
 		command.Env = append(command.Env, "WINDOWS_VM_HOST="+host)

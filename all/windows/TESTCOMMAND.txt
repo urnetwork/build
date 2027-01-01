@@ -15,8 +15,6 @@ source "$here/lib.sh"
 
 ISO=/Users/brien/urnetwork/xops/windows/Win11_25H2_English_Arm64_v2.iso
 VIRTIO=/Users/brien/urnetwork/xops/windows/virtio-win-0.1.285.iso
-UEFI_CODE=/opt/homebrew/share/qemu/edk2-aarch64-code.fd
-UEFI_VARS_TEMPLATE=/opt/homebrew/share/qemu/edk2-arm-vars.fd
 win_init
 UEFI_VARS="$UEFI_VARS_TEMPLATE"
 

@@ -42,8 +42,8 @@ variable "uefi_code" {
 }
 variable "uefi_vars_template" {
   type        = string
-  default     = "/opt/homebrew/share/qemu/edk2-arm-vars.fd"
-  description = "aarch64 UEFI variable-store template (copied to a writable per-build file)."
+  default     = "/opt/homebrew/share/qemu/edk2-aarch64-vars.fd"
+  description = "aarch64 UEFI variable-store template (copied to a writable per-build file). QEMU before 11.2: edk2-arm-vars.fd."
 }
 variable "ssh_public_key" {
   type        = string

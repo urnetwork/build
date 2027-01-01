@@ -21,6 +21,16 @@ win_is_positive_integer() {
   [ "$1" -gt 0 ] 2>/dev/null
 }
 
+# The empty variable store for aarch64 among QEMU's files in the directory $1. QEMU 11.2 calls it edk2-aarch64-vars.fd, earlier ones
+# edk2-arm-vars.fd. Without either it is the newer name, and win_assert_image_ready says what to install.
+win_uefi_vars_template() {
+  local name
+  for name in edk2-aarch64-vars.fd edk2-arm-vars.fd; do
+    [ -f "$1/$name" ] && { printf '%s\n' "$1/$name"; return 0; }
+  done
+  printf '%s\n' "$1/edk2-aarch64-vars.fd"
+}
+
 win_init() {
   local requested_cpus="${CPUS:-}"
 
@@ -33,8 +43,9 @@ win_init() {
   IMAGE="${IMAGE:-$WIN_HERE/output/windows-arm64.qcow2}"
   SSH_KEY="${SSH_KEY:-$WIN_HERE/.ssh/id_ed25519}"
   SSH_PORT="${SSH_PORT:-2222}"
-  UEFI_CODE="${UEFI_CODE:-/opt/homebrew/share/qemu/edk2-aarch64-code.fd}"
-  UEFI_VARS_TEMPLATE="${UEFI_VARS_TEMPLATE:-/opt/homebrew/share/qemu/edk2-arm-vars.fd}"
+  QEMU_SHARE="${QEMU_SHARE:-/opt/homebrew/share/qemu}"
+  UEFI_CODE="${UEFI_CODE:-$QEMU_SHARE/edk2-aarch64-code.fd}"
+  UEFI_VARS_TEMPLATE="${UEFI_VARS_TEMPLATE:-$(win_uefi_vars_template "$QEMU_SHARE")}"
   # The x64 release ran out of memory in both the WinUI and C++ compilers
   # with 16 GiB on 2026-12-29. The same release passed with 24 GiB.
   MEM="${MEM:-24576}"
@@ -221,6 +232,7 @@ win_assert_image_ready() {
   for required in "$SSH_KEY" "$UEFI_CODE" "$UEFI_VARS_TEMPLATE"; do
     if [ ! -f "$required" ] || [ ! -r "$required" ] || [ ! -s "$required" ]; then
       echo "Windows build input is missing, empty or unreadable: $required" >&2
+      [ "$required" = "$SSH_KEY" ] || echo "It comes with QEMU: brew install qemu, or brew reinstall qemu. For a QEMU elsewhere set UEFI_CODE and UEFI_VARS_TEMPLATE." >&2
       return 1
     fi
   done

@@ -106,3 +106,37 @@ func TestStandaloneImageReadinessPrecedesVMAndKeepsGuestChecks(t *testing.T) {
 		t.Fatalf("required readiness/guest ordering: %d %d %d %d %d", readiness, boot, guest, cmake, sync)
 	}
 }
+
+// Homebrew's QEMU 11.2 came without the file that the build asked for: it has another name there. Neither file is named to the
+// person without what to install.
+func TestVariableStoreIsFoundByTheNameThatThisQemuHas(t *testing.T) {
+	const newer, older = "edk2-aarch64-vars.fd", "edk2-arm-vars.fd"
+	for _, test := range []struct {
+		there []string
+		found string
+	}{
+		{there: []string{newer}, found: newer},
+		{there: []string{older}, found: older},
+		{there: []string{newer, older}, found: newer},
+		{there: nil, found: newer},
+	} {
+		share := t.TempDir()
+		for _, name := range append([]string{"edk2-aarch64-code.fd", "image", "key"}, test.there...) {
+			if err := os.WriteFile(filepath.Join(share, name), []byte("made up\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		command := exec.Command("bash", "-c", `source "$1"; win_init
+win_provision_contract_fingerprint() { :; }; win_image_provision_contract_matches() { :; }
+echo "$UEFI_VARS_TEMPLATE"; win_assert_image_ready 1.27.5 2>&1 && echo ready`, "variable-store", filepath.Join(windowsBuildRoot(t), "lib.sh"))
+		command.Env = []string{"PATH=/usr/bin:/bin", "QEMU_SHARE=" + share, "IMAGE=" + filepath.Join(share, "image"), "SSH_KEY=" + filepath.Join(share, "key")}
+		output, _ := command.CombinedOutput()
+		found, answer, _ := strings.Cut(string(output), "\n")
+		if found != filepath.Join(share, test.found) {
+			t.Errorf("with %q it takes %s", test.there, found)
+		}
+		if ready := answer == "ready\n"; ready != (test.there != nil) || !ready && !strings.Contains(answer, "brew install qemu") {
+			t.Errorf("with %q it says %q", test.there, answer)
+		}
+	}
+}
