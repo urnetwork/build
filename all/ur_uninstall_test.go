@@ -38,10 +38,14 @@ func newUninstallFixture(t *testing.T, platform string) *uninstallFixture {
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "PATH=\"$ROOT/tools\"",
 		"prefix=/usr/local", "prefix=\"$ROOT/local\"",
 		"package=/usr/bin", "package=\"$ROOT/package\"",
+		"library=/Library", "library=\"$ROOT/system-library\"",
+		"logs=/var/log", "logs=\"$ROOT/logs\"",
+		"systemd=/etc/systemd/system", "systemd=\"$ROOT/systemd\"",
+		"libexec=/usr/local/libexec/urnetwork", "libexec=\"$ROOT/libexec\"",
 		"system_update=/etc/ur/update.json", "system_update=\"$ROOT/update.json\"",
 		"/dev/tty", "$ROOT/no-terminal",
 	).Replace(readTestFile(t, public))
-	for _, unexpected := range []string{"/usr/", "/etc/", "/dev/tty", "/bin/sudo", "/sbin/"} {
+	for _, unexpected := range []string{"/usr/", "/etc/", "/var/", "=/Library", "/dev/tty", "/bin/sudo", "/sbin/"} {
 		if strings.Contains(source, unexpected) {
 			t.Fatalf("script still names %s", unexpected)
 		}
@@ -60,9 +64,10 @@ echo "sudo $*" >> "$EVENTS"
 case "$1" in
     rm|rmdir)
         for value in "$@"; do
-            case "$value" in rm|rmdir|-f|-rf|"$ROOT"/local/*) ;; *) exit 91 ;; esac
+            case "$value" in rm|rmdir|-f|-rf|"$ROOT"/local/*|"$ROOT"/systemd/*|"$ROOT"/libexec/*) ;; *) exit 91 ;; esac
         done
         exec "$@" ;;
+    systemctl) exec "$@" ;;
     apt-get|dpkg|dnf|rpm|pacman|pkgutil) exit 0 ;;
     *) exit 92 ;;
 esac
@@ -261,6 +266,49 @@ func TestUninstallScriptPartialInstall(t *testing.T) {
 	}
 	if readTestFile(t, engine) != engineContent {
 		t.Fatal("changed", engine)
+	}
+}
+
+// ur tun's root helper on Linux goes with its two units and the link of each account that has it: an account's socket is
+// stopped before its link goes, and the program goes last. A file that isn't the helper's stays.
+func TestUninstallScriptTunHelper(t *testing.T) {
+	f := newUninstallFixture(t, "Linux")
+	f.install(t, false)
+	units := filepath.Join(f.root, "systemd")
+	account := filepath.Join(units, "sockets.target.wants", "ur-tun-helper@501.socket")
+	socket := filepath.Join(units, "ur-tun-helper@.socket")
+	service := filepath.Join(units, "ur-tun-helper@.service")
+	program := filepath.Join(f.root, "libexec", "ur-tun-helper")
+	neighbor := filepath.Join(units, "another@.socket")
+	for _, path := range []string{socket, service, program, neighbor} {
+		copyTestContent(t, path, "x\n")
+	}
+	f.link(t, socket, account)
+	output, _ := f.run(t, "--dry-run")
+	for _, path := range []string{account, socket, service, program} {
+		if !strings.Contains(output, "Remove "+path+", ur tun's helper") {
+			t.Errorf("the plan leaves out %s:\n%s", path, output)
+		}
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("a dry run: %v", err)
+		}
+	}
+	output, events := f.run(t, "--yes")
+	at := -1
+	for _, step := range []string{"systemctl disable --now ur-tun-helper@501.socket\n", "sudo rm -f " + account + "\n", "sudo rm -f " + program + "\n", "systemctl daemon-reload\n"} {
+		next := strings.Index(events, "\n"+step)
+		if next <= at {
+			t.Fatalf("no %q where it belongs:\n%s\n%s", step, events, output)
+		}
+		at = next
+	}
+	for _, path := range []string{account, socket, service, program} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("left %s:\n%s", path, output)
+		}
+	}
+	if readTestFile(t, neighbor) != "x\n" {
+		t.Error("changed a unit that isn't ur's")
 	}
 }
 
