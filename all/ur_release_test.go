@@ -728,7 +728,7 @@ func TestRunRejectsStaleUrArtifacts(t *testing.T) {
 // The preflight fails on a missing script or a cli without its build, before any work.
 func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 	preflight := componentFunctions(t, "ur_artifact_names", "ur_release_preflight")
-	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile", "the cloud images' folder", "the cloud's values", "the engine's folder", "the engine's pinned files", ""} {
+	for _, missing := range []string{"build-ur-windows.sh", "macos-notarize.zsh", "cli Makefile", "the cloud images' folder", "the cloud's values", "the engine's folder", "the engine's pinned files", "apple/CLiteRTLM.xcframework.zip", "apple/CLiteRTLM_mac.xcframework.zip", "android/arm64/liblitert-lm.so", ""} {
 		home := t.TempDir()
 		for _, script := range []string{"build-ur.sh", "build-ur-macos.sh", "build-ur-linux.sh", "build-ur-windows.sh", "ur/distro-smoke.sh", "macos-notarize.zsh"} {
 			if script != missing {
@@ -755,6 +755,12 @@ func TestRunPreflightRefusesAMissingUrScript(t *testing.T) {
 		case "the engine's pinned files":
 			offPins = "1"
 		}
+		// the apps' own builds read these, hours later
+		for _, name := range []string{"apple/CLiteRTLM.xcframework.zip", "apple/CLiteRTLM_mac.xcframework.zip", "android/arm64/liblitert-lm.so"} {
+			if engineFiles != "" && name != missing {
+				copyTestContent(t, filepath.Join(engineFiles, filepath.FromSlash(name)), "library\n")
+			}
+		}
 		copyTestContent(t, filepath.Join(home, "cloud", "release-check.zsh"), check)
 		command := exec.Command("zsh", "-c", `builder_message() { print -r -- "$1" }
 eval "$1"
@@ -768,8 +774,8 @@ ur_release_preflight`, "preflight", preflight)
 			}
 			continue
 		}
-		if err == nil {
-			t.Errorf("the preflight passed without %s:\n%s", missing, output)
+		if err == nil || strings.Contains(missing, "/CLite") && !strings.Contains(string(output), missing) {
+			t.Errorf("the preflight passed without %s, or didn't name it:\n%s", missing, output)
 		}
 	}
 }

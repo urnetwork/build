@@ -727,7 +727,7 @@ ur_release_commit () {
 # ur's step needs its scripts and sidecar's cli build before hours of other
 # work, so a release that cannot ship ur stops at its start.
 ur_release_preflight () {
-    local script
+    local script file
     for script in build-ur.sh build-ur-macos.sh build-ur-linux.sh build-ur-windows.sh ur/distro-smoke.sh macos-notarize.zsh; do
         if [ ! -x "$BUILD_HOME/all/$script" ] && [[ "$script" != *.zsh || ! -r "$BUILD_HOME/all/$script" ]]; then
             builder_message "error: all/$script is missing or not executable, so ur cannot be released"
@@ -752,6 +752,13 @@ ur_release_preflight () {
         builder_message "error: UR_ENGINE_FILES_DIR has not the libraries that sidecar's infer_manifest.json pins"
         return 1
     fi
+    # the phones' and the Mac app's, which their own builds hold to their pins much later
+    for file in apple/CLiteRTLM.xcframework.zip apple/CLiteRTLM_mac.xcframework.zip android/arm64/liblitert-lm.so; do
+        if [[ ! -s "$UR_ENGINE_FILES_DIR/$file" ]]; then
+            builder_message "error: UR_ENGINE_FILES_DIR has no $file, so an app would run no local model"
+            return 1
+        fi
+    done
     # own cloud (build/cloud/README.md): a version whose apps can't make a computer there is a test version
     if [[ ! -d "${UR_CLOUD_IMAGES:-}" ]]; then
         builder_message "error: UR_CLOUD_IMAGES names no folder for the cloud images, without which this is no release"
@@ -4628,6 +4635,9 @@ error_trap 'the Apple apps: the toolchain of Go apps'
 # xcodebuild can't open the project without it. Built from its publisher's source, once a version: the checkout keeps it
 "$BUILD_HOME/apple/app/URnetworkSafetyCheck/build.sh"
 error_trap 'the Apple apps: ONNX Runtime'
+# the engine for local models, from UR_ENGINE_FILES_DIR on the pins of the app's own script; Xcode needs it there as well
+"$BUILD_HOME/apple/app/URnetworkLocalEngine/engine.sh"
+error_trap 'the Apple apps: the engine for local models'
 if release_build ios "$BUILD_HOME/apple/app/build/URnetwork.ipa"; then
 (cd $BUILD_HOME/apple/app &&
     rm -f build/URnetwork.ipa &&
