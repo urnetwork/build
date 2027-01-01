@@ -1464,6 +1464,52 @@ func TestRolloutStagesProxyWithStageWaitsBetweenWaves(t *testing.T) {
 	}
 }
 
+// A release from PROXY_BY_HAND_FROM on rolls every service but the hosted
+// proxies, which are rolled by hand after it, and says so once. The release right
+// before it, and one whose version names no date, roll them in every wave.
+func TestRolloutLeavesProxyToTheHandRollFromItsDateOn(t *testing.T) {
+	const notice = "message\tmain proxy: left out on purpose, its groups stay on the version they run; it is rolled by hand after this release, one group at a time"
+	for _, test := range []struct {
+		version string
+		byHand  bool
+	}{
+		{version: "2026.12.31+1139400000", byHand: false},
+		{version: "2027.1.1+1140200000", byHand: true},
+		{version: "2027.2.14+1178900000", byHand: true},
+		{version: "test", byHand: false},
+	} {
+		result := runRollout(t, "FAKE_WARP_VERSION="+test.version)
+		if result.exitCode != 0 {
+			t.Fatalf("%s: rollout exit = %d, want 0; output=%s", test.version, result.exitCode, result.output)
+		}
+		promotions := map[string]int{}
+		notices := 0
+		for _, event := range result.events {
+			if fields := strings.Split(event, "\t"); len(fields) > 3 && fields[0] == "warpctl" && fields[1] == "deploy" {
+				promotions[fields[3]] += 1
+			}
+			if event == notice {
+				notices += 1
+			}
+		}
+		wantProxy, wantNotices := 4, 0
+		if test.byHand {
+			wantProxy, wantNotices = 0, 1
+		}
+		if promotions["proxy"] != wantProxy || notices != wantNotices {
+			t.Errorf("%s: proxy promotions = %d and notices = %d, want %d and %d", test.version, promotions["proxy"], notices, wantProxy, wantNotices)
+		}
+		for _, service := range []string{"mmm", "lb", "taskworker", "api", "web", "app", "mcp"} {
+			if promotions[service] != 4 {
+				t.Errorf("%s: %s promotions = %d, want one per wave", test.version, service, promotions[service])
+			}
+		}
+		if promotions["gossip"] != 1 || promotions["config-updater"] != 1 || promotions["grafana"] != 1 || promotions["connect"] == 0 {
+			t.Errorf("%s: promotions = %v, want gossip, config-updater and grafana once, and connect", test.version, promotions)
+		}
+	}
+}
+
 // Pin the gossip image to its versioned Server Makefile before the canonical
 // rollout is entered. The Server repository separately tests that the Makefile
 // produces the binary copied by its Dockerfile.

@@ -901,6 +901,27 @@ connect_waves_apply() {
     (( parts[1] * 10000 + parts[2] * 100 + parts[3] >= CONNECT_WAVES_FROM ))
 }
 
+# Hosted proxies by hand, for releases from this date on. A hosted proxy that
+# starts again opens all of its exits at once, so a restart is rolled after the
+# build, one group at a time and each group watched before the next. The waves
+# leave proxy out: its image is built, checked, tagged and published in the
+# release's version as every other, and its groups stay on the version they run
+# until the hand roll. A wave restarts a quarter of the groups together; proxy
+# goes back into the waves, by removing this date, once that has been measured.
+PROXY_BY_HAND_FROM=20270101
+
+# Whether this release leaves the hosted proxies to be rolled by hand (see
+# PROXY_BY_HAND_FROM). A version without a date rolls them in the waves.
+proxy_by_hand_applies() {
+    local base="${WARP_VERSION%%+*}"
+    local -a parts
+    parts=("${(@s:.:)base}")
+    if (( ${#parts} != 3 )) || [[ ! "${parts[1]}${parts[2]}${parts[3]}" =~ '^[0-9]+$' ]]; then
+        return 1
+    fi
+    (( parts[1] * 10000 + parts[2] * 100 + parts[3] >= PROXY_BY_HAND_FROM ))
+}
+
 # Read connect's blocks, in warpctl's order, and the version each block's
 # deployment selector holds, into connect_wave_blocks and
 # connect_wave_versions.
@@ -1462,6 +1483,10 @@ warp_rollout() {
     if connect_waves_apply; then
         connect_waves=yes
         staged_services=("${(@)staged_services:#connect}")
+    fi
+    if proxy_by_hand_applies; then
+        staged_services=("${(@)staged_services:#proxy}")
+        builder_message "$BUILD_ENV proxy: left out on purpose, its groups stay on the version they run; it is rolled by hand after this release, one group at a time"
     fi
     # Gossip has no status route and stays a single pass at 100%. smtpedge,
     # host-pinned and unexposed, deploys in one pass too (D-OPS-11), and so does
