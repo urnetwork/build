@@ -176,6 +176,43 @@ func TestUninstallScriptConsent(t *testing.T) {
 	}
 }
 
+// A ur that holds copies of repositories with work that is nowhere else refuses the purge until its own flag says that they
+// may go. The script takes that flag and hands it on: without it the instance stays whole, its data with it, and with it the
+// data goes. The flag alone asks for no data to go.
+func TestUninstallScriptHandsOnTheWorkingCopiesFlag(t *testing.T) {
+	for _, c := range []struct {
+		args  []string
+		asked string
+		whole bool
+		gone  bool
+	}{
+		{args: []string{"--yes", "--purge"}, asked: "uninstall-daemon --purge\n", whole: true},
+		{args: []string{"--yes", "--purge", "--delete-working-copies"}, asked: "uninstall-daemon --purge --delete-working-copies\n", gone: true},
+		{args: []string{"--yes", "--delete-working-copies"}, asked: "uninstall-daemon\n"},
+	} {
+		f := newUninstallFixture(t, "Linux")
+		f.install(t, false)
+		writeTestScript(t, filepath.Join(f.prefix, "lib", "ur", "0.0.1-1", "ur"), "#!/bin/sh\n# Go buildinf:\n# path\t"+f.program+`
+echo "ur $*" >> "$EVENTS"
+case "$2 $3 $4" in
+"uninstall-daemon --purge --delete-working-copies") rm -rf "$ROOT/state/ur/default" ;;
+"uninstall-daemon --purge "*) echo "uninstall stopped: a working copy" >&2; exit 1 ;;
+esac
+exit 0
+`)
+		cmd := exec.Command("/bin/sh", append([]string{f.script}, c.args...)...)
+		cmd.Dir = f.root
+		cmd.Env = []string{"ROOT=" + f.root, "EVENTS=" + f.log, "HOME=" + f.root, "PATH=" + filepath.Join(f.root, "other"), "XDG_STATE_HOME=" + filepath.Join(f.root, "state")}
+		output, err := cmd.CombinedOutput()
+		if events := readTestFile(t, f.log); !strings.Contains(events, "ur --instance=default "+c.asked) || (err != nil) != c.whole || strings.Contains(string(output), "Instance default, whole") != c.whole {
+			t.Errorf("%q: %v, ran\n%s\n%s", c.args, err, events, output)
+		}
+		if _, err := os.Stat(filepath.Join(f.state, "sidecar.json")); os.IsNotExist(err) != c.gone {
+			t.Errorf("%q: wrong data decision: %v\n%s", c.args, err, output)
+		}
+	}
+}
+
 // A broken installation cannot sign out or assess a store. Leave data and unrelated browser entries in place.
 func TestUninstallScriptBrokenCommand(t *testing.T) {
 	f := newUninstallFixture(t, "Linux")
